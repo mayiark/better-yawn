@@ -1,0 +1,1146 @@
+import Foundation
+import Security
+import Testing
+import YawnCore
+import dnssd
+@preconcurrency import XPC
+@testable import YawnPower
+
+// Lease.swift, HelperServer.swift and Wire.swift here are links to the real helper's files, because an executable's
+// code can't be imported without adding it to Package.swift. No test touches this Mac's sleep.
+
+/// Stands in for macOS. `disabled` outlives any one `Lease`, like the real setting outlives the helper.
+private final class FakeMac: PowerControl, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _disabled = false, _broken = false, _changes = 0, _sleeps: [Bool] = [], _time = 1000.0
+    private func locked<T>(_ body: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return body() }
+
+    var disabled: Bool { get { locked { _disabled } } set { locked { _disabled = newValue } } }
+    /// Changes fail while this is true.
+    var broken: Bool { get { locked { _broken } } set { locked { _broken = newValue } } }
+    var changes: Int { locked { _changes } }
+    /// For each sleep, whether normal sleep was off at that moment.
+    var sleeps: [Bool] { locked { _sleeps } }
+    var time: Double { get { locked { _time } } set { locked { _time = newValue } } }
+
+    private var _marker = false, _markerFails = false
+    /// Outlives the helper too, like the real file.
+    var marker: Bool { get { locked { _marker } } set { locked { _marker = newValue } } }
+    var markerFails: Bool { get { locked { _markerFails } } set { locked { _markerFails = newValue } } }
+    func hasMarker() -> Bool { marker }
+    func setMarker(_ present: Bool) -> Bool { locked { if !_markerFails { _marker = present }; return !_markerFails } }
+    private var _danger = Danger(battery: .none, criticalHeat: false)
+    var now: Danger { get { locked { _danger } } set { locked { _danger = newValue } } }
+    func danger() -> Danger { now }
+    func isSleepDisabled() -> Bool? { disabled }
+    func setSleepDisabled(_ value: Bool) -> Bool {
+        Thread.sleep(forTimeInterval: delay)
+        return locked {
+            _changes += 1
+            _alwaysGuarded = _alwaysGuarded && _alarm
+            if !_broken { _disabled = value }
+            return !_broken
+        }
+    }
+    /// The helper's own hang alarm: whether it was running during every change, and whether it runs now.
+    private var _alarm = false, _alwaysGuarded = true
+    var alarm: Bool { get { locked { _alarm } } set { locked { _alarm = newValue } } }
+    var alwaysGuarded: Bool { locked { _alwaysGuarded } }
+    func sleepNow() -> Bool { locked { _sleeps.append(_disabled); return !_disabled } }
+    private var _lid = false, _delay = 0.0
+    /// Closed.
+    var lid: Bool { get { locked { _lid } } set { locked { _lid = newValue } } }
+    func shouldSleepWithLid() -> Bool { lid && !display }
+    private var _display = false
+    var display: Bool { get { locked { _display } } set { locked { _display = newValue } } }
+    func lidIsClosed() -> Bool? { lid }
+    /// How long each change really takes.
+    var delay: Double { get { locked { _delay } } set { locked { _delay = newValue } } }
+    func lease<H>(_: H.Type) -> Lease<H> { Lease(power: self, now: { self.time }) }
+}
+
+private func eventually(_ condition: () -> Bool) async -> Bool {
+    for _ in 0..<300 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+@Suite struct LeaseTests {
+    private let mac = FakeMac()
+
+    @Test func limitsFitInsideThirtySeconds() {
+        // App hangs just after renewing: lease + one tick + slowest change.
+        #expect(Lease<Int>.seconds + 1 + Lease<Int>.slowestChange < 30)
+        // The same, until a closed Mac is asked to sleep.
+        #expect(Lease<Int>.seconds + 1 + Lease<Int>.beforeSleep < 30)
+        // And a renewal every 10 s, as the contract asks, never leaves a gap.
+        #expect(Lease<Int>.seconds > 10)
+    }
+
+    @Test func hangRestoresSleepWhenTheLeaseRunsOut() {
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        #expect(lease.hold(1))
+        mac.time += 14
+        lease.tick()
+        #expect(mac.disabled)
+        mac.time += 1
+        lease.tick()
+        #expect(!mac.disabled)
+        mac.time += 20
+        lease.tick()
+        #expect(!lease.needsTicks)
+    }
+
+    @Test func renewingKeepsHoldingWithoutChangingTheSettingAgain() {
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        for _ in 0..<20 {
+            #expect(lease.hold(1))
+            mac.time += 10
+            lease.tick()
+            #expect(mac.disabled)
+        }
+        #expect(mac.changes == 1)
+    }
+
+    @Test func helperCrashRestoresSleepOnRestart() {
+        let crashed = mac.lease(Int.self)
+        crashed.recover()
+        #expect(crashed.hold(1))
+        let restarted = mac.lease(Int.self)
+        restarted.recover()
+        #expect(!mac.disabled)
+    }
+
+    @Test func everyChangeIsMarkedBeforeItHappens() {
+        let lease = mac.lease(Int.self)
+        mac.markerFails = true
+        #expect(!lease.hold(1))
+        #expect(!mac.disabled)             // no marker, no block
+        mac.markerFails = false
+        #expect(lease.hold(1) && mac.marker)
+        #expect(lease.release(1) && !mac.marker)
+    }
+
+    @Test func anotherAppsBlockIsLeftAlone() {
+        mac.disabled = true
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        #expect(lease.hold(1))
+        #expect(!mac.marker)
+        #expect(lease.release(1))
+        mac.lease(Int.self).recover()      // a crash or restart doesn't touch it either
+        #expect(mac.disabled && mac.changes == 0)
+    }
+
+    @Test func yawnTakesOverIfTheOtherAppStops() {
+        mac.disabled = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        mac.disabled = false
+        #expect(lease.hold(1) && mac.disabled && mac.marker)
+        #expect(lease.release(1) && !mac.disabled)
+    }
+
+    @Test func aMarkedBlockIsClearedEvenIfItLooksOff() {
+        mac.marker = true                  // crashed between the marker and the change taking effect
+        mac.lease(Int.self).recover()
+        #expect(mac.changes == 1 && !mac.marker)
+    }
+
+    @Test func normalStartChangesNothing() {
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        #expect(mac.changes == 0)
+        #expect(!lease.needsTicks)
+    }
+
+    @Test func failedRestoreIsTriedAgainUntilItWorks() {
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        #expect(lease.hold(1))
+        mac.broken = true
+        #expect(!lease.release(1))
+        lease.tick()
+        #expect(lease.needsTicks)
+        mac.broken = false
+        lease.tick()
+        #expect(!mac.disabled)
+        #expect(!lease.needsTicks)
+    }
+
+    @Test func failedHoldIsReportedAndCleanedUp() {
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        mac.broken = true
+        #expect(!lease.hold(1))
+        #expect(lease.needsTicks)          // it may have half worked, so it still gets turned off
+        mac.broken = false
+        lease.tick()
+        #expect(!mac.disabled)
+        #expect(!lease.needsTicks)
+    }
+
+    @Test func holdIsPutBackIfSomethingElseClearedIt() {
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        #expect(lease.hold(1))
+        mac.disabled = false
+        #expect(lease.hold(1))
+        #expect(mac.disabled)
+    }
+
+    @Test func onlyTheNewestConnectionCanEndTheHold() {
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        #expect(lease.hold(2))
+        #expect(lease.release(1))
+        #expect(!lease.sleepNow(1))
+        lease.lost(1)
+        mac.time += 14
+        lease.tick()
+        #expect(mac.disabled && mac.sleeps.isEmpty)
+        #expect(lease.release(2) && !mac.disabled)
+    }
+
+    /// Runs the clock in real steps and returns how long until the Mac was put to sleep.
+    private func secondsUntilSleep(_ lease: Lease<Int>, upTo limit: Double = 60) -> Double? {
+        let start = mac.time
+        while mac.time - start < limit {
+            if !mac.sleeps.isEmpty { return mac.time - start }
+            mac.time += 1
+            lease.tick()
+        }
+        return nil
+    }
+
+    @Test func aClosedMacSleepsIfYawnDies() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        lease.lost(1)
+        #expect(secondsUntilSleep(lease) == 15)
+        #expect(mac.sleeps == [false] && !lease.needsTicks)     // once, and only after normal sleep was back
+    }
+
+    @Test func aClosedMacSleepsIfYawnHangs() throws {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        #expect(try #require(secondsUntilSleep(lease)) < 30)
+    }
+
+    @Test func aClosedMacSleepsIfALimitEndsTheHold() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        mac.now = Danger(battery: .percent(5), criticalHeat: false)
+        lease.tick()
+        #expect(!lease.hold(1) && lease.release(1))             // Yawn hears it, tidies up, and may then crash
+        #expect(secondsUntilSleep(lease) == 10)
+    }
+
+    @Test func aClosedMacSleepsIfTheHelperCrashedAndYawnIsGone() {
+        mac.lid = true
+        #expect(mac.lease(Int.self).hold(1))
+        let restarted = mac.lease(Int.self)
+        restarted.recover()
+        #expect(!mac.disabled)
+        #expect(secondsUntilSleep(restarted) == 10)
+    }
+
+    @Test(arguments: [true, false])
+    func neverSleepsAnOpenMacOrAfterADeliberateRelease(open: Bool) {
+        mac.lid = !open
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        if !open { #expect(lease.release(1)) }
+        lease.lost(1)
+        #expect(secondsUntilSleep(lease) == nil)
+        #expect(!mac.disabled && !lease.needsTicks)
+    }
+
+    /// An update, a restart or a dropped connection. The new Yawn first asks if the helper works, then holds.
+    @Test func aReturningYawnIsNotPutToSleep() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        lease.lost(1)
+        for _ in 0..<8 { mac.time += 1; lease.tick() }
+        #expect(lease.release(2) && lease.hold(2))
+        for _ in 0..<14 { mac.time += 1; lease.tick() }
+        #expect(mac.sleeps.isEmpty && mac.disabled)
+    }
+
+    @Test func aReturningYawnWithNothingToDoLetsTheMacSleep() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        lease.lost(1)
+        #expect(lease.release(2))
+        #expect(secondsUntilSleep(lease) == 10)
+    }
+
+    @Test func aWakeLongAfterwardsIsNotUndone() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        lease.lost(1)
+        mac.time += 6
+        lease.tick()
+        mac.time += 3600                                        // the Mac slept by itself, and an iPhone wakes it
+        lease.tick()
+        #expect(mac.sleeps.isEmpty && !lease.needsTicks)
+    }
+
+    @Test func sleepWaitsUntilNormalSleepIsBack() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        mac.broken = true
+        lease.lost(1)
+        for _ in 0..<16 { mac.time += 1; lease.tick() }
+        #expect(mac.sleeps.isEmpty)
+        mac.broken = false
+        mac.time += 1
+        lease.tick()
+        #expect(mac.sleeps == [false])
+    }
+
+    @Test func theKernelDecidesAboutLidAndDisplay() {
+        #expect(SystemPower.shouldSleep(lidIsClosed: true, lidCausesSleep: true))
+        #expect(!SystemPower.shouldSleep(lidIsClosed: true, lidCausesSleep: false))    // external display
+        #expect(!SystemPower.shouldSleep(lidIsClosed: false, lidCausesSleep: true))
+        #expect(!SystemPower.shouldSleep(lidIsClosed: nil, lidCausesSleep: true) && !SystemPower.shouldSleep(lidIsClosed: true, lidCausesSleep: nil))
+    }
+
+    @Test(arguments: [Danger(battery: .percent(10), criticalHeat: false), Danger(battery: .percent(0), criticalHeat: false),
+                      Danger(battery: .percent(80), criticalHeat: true)])
+    func dangerDropsAndRefusesTheHoldHoweverOftenItIsRenewed(danger: Danger) {
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        mac.now = Danger(battery: .percent(11), criticalHeat: false)
+        #expect(lease.hold(1))
+        mac.now = danger
+        lease.tick()                       // the next second, with a fresh lease
+        #expect(!mac.disabled)
+        #expect(!lease.hold(1))
+        #expect(!mac.disabled)
+        mac.now = Danger(battery: .none, criticalHeat: false)
+        #expect(lease.hold(1))
+    }
+
+    @Test(arguments: [Danger(battery: .unreadable, criticalHeat: false), Danger(battery: .percent(80), criticalHeat: nil)])
+    func missingReadingsBecomeDangerAfterAShortTime(missing: Danger) {
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        mac.now = missing
+        lease.tick()
+        #expect(lease.hold(1) && mac.disabled)      // a short gap is fine
+        mac.time += 5
+        mac.now = Danger(battery: .percent(80), criticalHeat: false)
+        lease.tick()                                // one good reading starts the count again
+        mac.now = missing
+        lease.tick()
+        mac.time += 9
+        lease.tick()
+        #expect(mac.disabled)
+        mac.time += 1
+        lease.tick()
+        #expect(!mac.disabled)
+        #expect(!lease.hold(1))                     // renewing or releasing doesn't restart the count
+        #expect(lease.release(1) && !lease.hold(1))
+    }
+
+    @Test func readingsNeverMistakeAProblemForNoBattery() {
+        let battery: [String: Any] = ["Type": "InternalBattery", "Power Source State": "AC Power",
+                                      "Current Capacity": 7, "Max Capacity": 100]
+        #expect(SystemPower.battery(in: [battery], hasLid: true) == .percent(7))     // the charger makes no difference
+        #expect(SystemPower.battery(in: [["Type": "InternalBattery"]], hasLid: true) == .unreadable)
+        #expect(SystemPower.battery(in: [], hasLid: true) == .unreadable)
+        #expect(SystemPower.battery(in: [[:]], hasLid: false) == .unreadable)
+        #expect(SystemPower.battery(in: [], hasLid: false) == .none)
+        #expect([0, 1, 2, 3, 4].map(SystemPower.criticalHeat(level:)) == [false, false, false, true, true])
+    }
+
+    /// Renews every 10 s with a tick every 5. False as soon as a hold is refused or normal sleep is back for a moment.
+    private func holds(_ lease: Lease<Int>, hours: Double) -> Bool {
+        let end = mac.time + hours * 3600
+        while mac.time < end {
+            guard lease.hold(1), mac.disabled else { return false }
+            for _ in 0..<2 {
+                mac.time += 5
+                lease.tick()
+                guard mac.disabled else { return false }
+            }
+        }
+        return true
+    }
+
+    /// An agent may work for days. Only a missing renewal, the battery or the heat ends a hold.
+    @Test func aHoldLastsAsLongAsItIsRenewed() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(holds(lease, hours: 80) && mac.changes == 1)        // normal sleep was never back, not even for a moment
+        mac.now = Danger(battery: .percent(10), criticalHeat: false)
+        #expect(!lease.hold(1) && !mac.disabled)
+        mac.now = Danger(battery: .percent(80), criticalHeat: false)
+        #expect(holds(lease, hours: 80))
+        mac.time += 16
+        lease.tick()
+        #expect(!mac.disabled)
+    }
+
+    @Test func neverSleepsALidThatWasJustOpened() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        mac.lid = false
+        #expect(!lease.sleepNow(1) && !mac.disabled && mac.sleeps.isEmpty)
+        mac.lid = true
+        #expect(lease.sleepNow(1) && mac.sleeps == [false])
+    }
+
+    @Test func sleepNowReleasesFirstAndNeverSleepsWhileBlocked() {
+        mac.lid = true
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        #expect(lease.hold(1))
+        #expect(lease.sleepNow(1))
+        #expect(mac.sleeps == [false])
+        #expect(lease.hold(1))
+        mac.broken = true
+        #expect(!lease.sleepNow(1))
+        #expect(mac.sleeps == [false])
+    }
+}
+
+/// The real app side talking to the real helper side over a real XPC connection, inside this process.
+@Suite struct ConnectionTests {
+    private let mac = FakeMac(), keeping = FakeKeeping()
+
+    /// The code hash of the process running these tests.
+    private static let ownRequirement: String = {
+        var me: SecCode?, file: SecStaticCode?, info: CFDictionary?
+        SecCodeCopySelf([], &me)
+        SecCodeCopyStaticCode(me!, [], &file)
+        SecCodeCopySigningInformation(file!, [], &info)
+        let hash = (info as! [String: Any])[kSecCodeInfoUnique as String] as! Data
+        return "cdhash H\"" + hash.map { String(format: "%02x", $0) }.joined() + "\""
+    }()
+
+    private func start(requirement: String? = ownRequirement, user: uid_t? = getuid(),
+                       allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, XPCHelperLink) {
+        let (server, endpoint) = startServer(requirement: requirement, user: user, allows: allows)
+        return (server, XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) })
+    }
+
+    private func startServer(requirement: String? = ownRequirement, user: uid_t? = getuid(), leaving: Leaving? = nil,
+                             allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, Endpoint) {
+        let mac = mac, keeping = keeping
+        let queue = DispatchQueue(label: "test.helper")
+        let listener = xpc_connection_create(nil, queue)
+        let keeper = ConnectionKeeper(isReal: { keeping.isReal($0, $1) }, request: { keeping.request($0, $2) })
+        let server = HelperServer(listener: listener, queue: queue, lease: mac.lease(ObjectIdentifier.self), keeper: keeper, leaving: leaving,
+                                  rules: CallerRules(requirement: { requirement }, consoleUser: { user }, allows: allows),
+                                  tickEvery: 0.02, watchdog: { mac.alarm = $0 })
+        server.start()
+        return (server, Endpoint(xpc_endpoint_create(listener)))
+    }
+
+    @Test func holdAndRelease() async throws {
+        let (server, link) = start()
+        try await link.send(.hold)
+        #expect(mac.disabled)
+        try await link.send(.release)
+        #expect(!mac.disabled)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func hungAppLosesItsHoldWhileStillConnected() async throws {
+        let (server, link) = start()
+        try await link.send(.hold)
+        mac.time += 16
+        #expect(await eventually { !mac.disabled })
+        withExtendedLifetime((server, link)) {}
+    }
+
+    @Test func lostConnectionRestoresSleepSoon() async throws {
+        let (server, first) = start()
+        var link: XPCHelperLink? = first
+        try await link?.send(.hold)
+        #expect(mac.disabled)
+        _ = consume first
+        link = nil
+        #expect(await eventually { server.queue.sync { mac.time += 0.05 }; return !mac.disabled })
+        #expect(mac.time < 1000 + 14)    // before the lease itself ran out, so the closed connection ended it
+        withExtendedLifetime(server) {}
+    }
+
+    /// The change takes longer than one try waits. The late success is taken over, not undone and made again.
+    @Test func aSlowFirstTryEndsInTheRightState() async throws {
+        mac.lid = true
+        mac.delay = 0.25
+        let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
+        let link = XPCHelperLink(timeout: 3, holdTimeout: 0.15) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        try await blocker.setBlocked(true)
+        #expect(mac.disabled && mac.changes == 1)
+        try await Task.sleep(for: .milliseconds(100))           // the first connection's end has arrived by now
+        mac.time += 8
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(mac.disabled && mac.changes == 1)
+        try await blocker.setBlocked(false)
+        #expect(!mac.disabled && mac.changes == 2 && !mac.marker)
+        mac.time += 11
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(mac.sleeps.isEmpty)                             // Yawn released on purpose, so Yawn decides
+        withExtendedLifetime(server) {}
+    }
+
+    /// The first connection never answers. The next one gets two full tries, all within 4 s.
+    @Test func aStalledFirstTryStillHoldsInTime() async throws {
+        #expect(Double(HelperSleepBlocker.holdTries) * XPCHelperLink.holdTimeout * 1.1 < 4 && HelperSleepBlocker.holdTries >= 3)
+        let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
+        let silent = xpc_connection_create(nil, nil)
+        xpc_connection_set_event_handler(silent) { peer in
+            guard xpc_get_type(peer) == XPC_TYPE_CONNECTION else { return }
+            xpc_connection_set_event_handler(peer) { _ in }
+            xpc_connection_activate(peer)
+        }
+        xpc_connection_activate(silent)
+        let deaf = Endpoint(xpc_endpoint_create(silent)), used = Counter()
+        let link = XPCHelperLink { _ in xpc_connection_create_from_endpoint(used.next() == 1 ? deaf.value : endpoint.value) }
+        let began = ContinuousClock.now
+        try await HelperSleepBlocker(installer: FakeInstaller(.ready), link: link).setBlocked(true)
+        #expect(mac.disabled && ContinuousClock.now - began < .seconds(6))      // the line above on a busy Mac, but less than the normal 7 s
+        withExtendedLifetime((server, link)) {}
+        xpc_connection_cancel(silent)
+    }
+
+    @Test func stoppingTheHelperRestoresSleep() async throws {
+        let (server, link) = start()
+        try await link.send(.hold)
+        #expect(server.queue.sync { server.stop() })
+        #expect(!mac.disabled)
+        withExtendedLifetime(link) {}
+    }
+
+    /// If the helper itself hangs, the alarm kills it, and the restart restores sleep (tested below).
+    @Test func hangAlarmRunsWheneverTheMacMayBeHeld() async throws {
+        let (server, link) = start()
+        #expect(!mac.alarm)
+        try await link.send(.hold)
+        #expect(mac.alarm)
+        try await link.send(.release)
+        #expect(await eventually { !mac.alarm })
+        #expect(mac.changes == 2 && mac.alwaysGuarded)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func startingAfterACrashRestoresSleepBeforeListening() {
+        mac.disabled = true
+        mac.marker = true
+        let (server, link) = start()
+        #expect(!mac.disabled)
+        withExtendedLifetime((server, link)) {}
+    }
+
+    @Test(arguments: ["cdhash H\"0000000000000000000000000000000000000000\"", "not a requirement", nil])
+    func otherCodeIsIgnored(requirement: String?) async {
+        let (server, link) = start(requirement: requirement)
+        await #expect(throws: HelperError.noAnswer) { try await link.send(.hold) }
+        #expect(mac.changes == 0)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func senderInTheWrongPlaceIsIgnored() async {
+        let (server, link) = start(allows: { _ in false })
+        await #expect(throws: HelperError.noAnswer) { try await link.send(.hold) }
+        #expect(mac.changes == 0)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func answerCarriesTheVersion() async throws {
+        let (server, link) = start()
+        #expect(try await link.send(.release) == HelperWire.version)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test(arguments: [nil, 0, getuid() + 1])
+    func onlyTheUserAtTheMacCanHoldOrSleep(user: uid_t?) async throws {
+        let (server, link) = start(user: user)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.hold) }
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.sleepNow) }
+        #expect(mac.changes == 0 && mac.sleeps.isEmpty)
+        try await link.send(.release)
+        withExtendedLifetime(server) {}
+    }
+
+    /// An older or newer Yawn may say something this helper doesn't know. That ends the hold, like any lost connection.
+    @Test func anUnknownNumberEndsTheHold() async throws {
+        let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
+        let raw = xpc_connection_create_from_endpoint(endpoint.value)
+        xpc_connection_set_event_handler(raw) { _ in }
+        xpc_connection_activate(raw)
+        func send(_ op: UInt64) -> xpc_object_t {
+            let message = xpc_dictionary_create_empty()
+            xpc_dictionary_set_uint64(message, "op", op)
+            return xpc_connection_send_message_with_reply_sync(raw, message)
+        }
+        #expect(xpc_dictionary_get_bool(send(1), "ok") && mac.disabled)
+        #expect(xpc_get_type(send(9)) == XPC_TYPE_ERROR)
+        #expect(await eventually { server.queue.sync { mac.time += 0.05 }; return !mac.disabled })
+        #expect(mac.time < 1000 + 14)
+        withExtendedLifetime((server, raw)) {}
+    }
+
+    /// The user on screen hears "refused" when a safety limit says no.
+    @Test func aSafetyLimitIsNotMistakenForAnotherUser() async {
+        let (server, link) = start()
+        mac.now = Danger(battery: .percent(5), criticalHeat: false)
+        await #expect(throws: HelperError.refused) { try await link.send(.hold) }
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func anythingButTheKnownNumbersIsDropped() {
+        let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
+        for fill in [{ xpc_dictionary_set_uint64($0, "op", 4) }, { xpc_dictionary_set_string($0, "op", "1") },
+                     { xpc_dictionary_set_int64($0, "op", 1) }, { _ in }] as [(xpc_object_t) -> Void] {
+            let raw = xpc_connection_create_from_endpoint(endpoint.value)
+            xpc_connection_set_event_handler(raw) { _ in }
+            xpc_connection_activate(raw)
+            let message = xpc_dictionary_create_empty()
+            fill(message)
+            let reply = xpc_connection_send_message_with_reply_sync(raw, message)
+            #expect(xpc_get_type(reply) == XPC_TYPE_ERROR)
+            xpc_connection_cancel(raw)
+        }
+        #expect(mac.changes == 0)
+        withExtendedLifetime(server) {}
+    }
+
+    // MARK: Keeping a connection alive during sleep
+
+    private static let ends = YawnPower.ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001)
+    private static var other: YawnPower.ConnectionEnds { var new = ends; new.macPort += 1; return new }
+
+    @Test func oneConnectionIsKeptUntilYawnLetsGo() async throws {
+        let (server, link) = start()
+        try await link.send(.keepConnection, Self.ends)
+        #expect(keeping.asked == ["192.168.1.20:50123 104.18.0.1 for \(getpid())"] && keeping.running == 1)
+        try await link.send(.keepConnection, Self.ends)                 // the reminder every few minutes
+        #expect(keeping.asked.count == 1 && keeping.running == 1)
+        try await link.send(.keepConnection, Self.other)
+        #expect(keeping.asked.count == 2 && keeping.running == 1 && keeping.most == 1)
+        try await link.send(.keepConnection)
+        #expect(keeping.running == 0)
+        #expect(mac.changes == 0 && !mac.alarm)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func itEndsWithYawn() async throws {
+        let (server, first) = start()
+        var link: XPCHelperLink? = first
+        try await link?.send(.keepConnection, Self.ends)
+        _ = consume first
+        link = nil
+        #expect(await eventually { keeping.running == 0 })
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func theNewestYawnWinsAndTheOldOneCannotEndIt() async throws {
+        let (server, endpoint) = startServer()
+        let links = (0..<2).map { _ in XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) } }
+        try await links[0].send(.keepConnection, Self.ends)
+        try await links[1].send(.keepConnection, Self.other)
+        #expect(keeping.running == 1 && keeping.most == 1)
+        try await links[0].send(.keepConnection)
+        #expect(keeping.running == 1)
+        withExtendedLifetime((server, links)) {}
+    }
+
+    @Test func aConnectionThatIsNotYawnsIsRefusedAndTheOldOneEnds() async throws {
+        let (server, link) = start()
+        try await link.send(.keepConnection, Self.ends)
+        keeping.real = false
+        await #expect(throws: HelperError.refused) { try await link.send(.keepConnection, Self.other) }
+        #expect(keeping.asked.count == 1 && keeping.running == 0)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test(arguments: [nil, 0, getuid() + 1])
+    func onlyTheUserAtTheMacCanAskForIt(user: uid_t?) async throws {
+        let (server, link) = start(user: user)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.keepConnection, Self.ends) }
+        #expect(keeping.asked.isEmpty)
+        try await link.send(.keepConnection)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func otherCodeCannotAskForIt() async {
+        for (server, link) in [start(requirement: nil), start(allows: { _ in false })] {
+            await #expect(throws: HelperError.noAnswer) { try await link.send(.keepConnection, Self.ends) }
+            withExtendedLifetime(server) {}
+        }
+        #expect(keeping.asked.isEmpty)
+    }
+
+    /// Whatever macOS does with the request, holding the Mac awake goes on as before.
+    @Test func aRefusalNeverTouchesTheHold() async throws {
+        let (server, link) = start()
+        keeping.refuses = true
+        try await link.send(.hold)
+        await #expect(throws: HelperError.refused) { try await link.send(.keepConnection, Self.ends) }
+        try await link.send(.hold)
+        #expect(mac.disabled && mac.changes == 1)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func aStuckRequestNeverDelaysTheHold() async throws {
+        let (server, endpoint) = startServer()
+        let hold = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let keep = XPCHelperLink(timeout: 0.1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let stuck = DispatchSemaphore(value: 0)
+        keeping.stuck = stuck
+        await #expect(throws: HelperError.noAnswer) { try await keep.send(.keepConnection, Self.ends) }
+        let began = ContinuousClock.now
+        try await hold.send(.hold)
+        try await hold.send(.release)
+        #expect(ContinuousClock.now - began < .seconds(0.5) && !mac.disabled)
+        #expect(await eventually { !mac.alarm })
+        stuck.signal()
+        #expect(await eventually { keeping.asked.count == 1 && keeping.running == 0 }, "its Yawn had already hung up")
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func yawnCanAskAgainAfterMacOSDroppedIt() async throws {
+        let (server, link) = start()
+        try await link.send(.keepConnection, Self.ends)
+        keeping.dropAll()
+        #expect(keeping.running == 0)
+        try await link.send(.keepConnection, Self.ends)
+        #expect(keeping.asked.count == 2 && keeping.running == 1)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func onlyThreeNumbersInRangeNameAConnection() {
+        let (server, endpoint) = startServer()
+        func send(_ fill: (xpc_object_t) -> Void) -> xpc_object_t {
+            let raw = xpc_connection_create_from_endpoint(endpoint.value)
+            xpc_connection_set_event_handler(raw) { _ in }
+            xpc_connection_activate(raw)
+            defer { xpc_connection_cancel(raw) }
+            let message = xpc_dictionary_create_empty()
+            xpc_dictionary_set_uint64(message, "op", 3)
+            for (key, value) in [("mac", 0xC0A8_0114), ("port", 50_123), ("server", 0x6812_0001)] as [(String, UInt64)] {
+                xpc_dictionary_set_uint64(message, key, value)
+            }
+            fill(message)
+            return xpc_connection_send_message_with_reply_sync(raw, message)
+        }
+        #expect(xpc_dictionary_get_bool(send { _ in }, "ok"))
+        for fill in [{ xpc_dictionary_set_value($0, "server", nil) }, { xpc_dictionary_set_value($0, "mac", nil) },
+                     { xpc_dictionary_set_string($0, "server", "example.com") }, { xpc_dictionary_set_int64($0, "port", 50_123) },
+                     { xpc_dictionary_set_uint64($0, "port", 65_536) }, { xpc_dictionary_set_uint64($0, "mac", 1 << 32) },
+                     { xpc_dictionary_set_uint64($0, "server", .max) }] as [(xpc_object_t) -> Void] {
+            #expect(xpc_get_type(send(fill)) == XPC_TYPE_ERROR)
+        }
+        #expect(keeping.asked.count == 1)
+        withExtendedLifetime(server) {}
+    }
+
+    // MARK: Yawn in the Trash
+
+    @Test func theHelperLeavesWhenYawnIsMissingTwiceInARow() async throws {
+        #expect(Leaving.real.lookEvery == 600)
+        let app = FakeApp([false, false, true, true, true])
+        let (server, _) = startServer(leaving: app.leaving)
+        #expect(await eventually { app.left == 1 })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(app.left == 1 && app.looks == 4, "and then it stops looking")
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func anUpdateNeverMakesItLeave() async {
+        let app = FakeApp([true, false, true, false, false, true, false])   // it always looks in the middle of one
+        let (server, _) = startServer(leaving: app.leaving)
+        #expect(await eventually { app.looks > 10 } && app.left == 0)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func itStaysWhileAYawnIsConnected() async throws {
+        let app = FakeApp([false])
+        let (server, endpoint) = startServer(leaving: app.leaving)
+        var link: XPCHelperLink? = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        try await link?.send(.release)
+        app.missing = [true]
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(app.left == 0)
+        link = nil
+        #expect(await eventually { app.left == 1 })
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func aYawnThatWasThereInBetweenStartsItOver() async throws {
+        let app = FakeApp([true], every: 1000)
+        let (server, endpoint) = startServer(leaving: app.leaving)
+        #expect(await eventually { app.looks == 1 })
+        try await XPCHelperLink { _ in xpc_connection_create_from_endpoint(endpoint.value) }.send(.release)
+        #expect(await eventually { server.queue.sync { server.yawns.isEmpty } })
+        server.queue.sync { server.lookForApp() }
+        #expect(app.looks == 2 && app.left == 0)
+        server.queue.sync { server.lookForApp() }
+        #expect(app.left == 1)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func itNeverLeavesBeforeNormalSleepIsBack() async {
+        mac.disabled = true; mac.marker = true; mac.broken = true       // an earlier helper crashed
+        let app = FakeApp([true])
+        let (server, _) = startServer(leaving: app.leaving)
+        #expect(await eventually { app.looks > 5 } && app.left == 0)
+        mac.broken = false
+        #expect(await eventually { app.left == 1 } && !mac.disabled && !mac.marker && mac.alwaysGuarded)
+        withExtendedLifetime(server) {}
+    }
+
+    /// The folders were unsafe, or a file couldn't be deleted.
+    @Test func leavingIsTriedAgain() async {
+        let app = FakeApp([true], refusals: 2)
+        let (server, _) = startServer(leaving: app.leaving)
+        #expect(await eventually { app.left == 3 })
+        withExtendedLifetime(server) {}
+    }
+}
+
+/// Stands in for macOS and the kernel's list of connections.
+private final class FakeKeeping: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _asked: [String] = [], _running: [Int: () -> Void] = [:], _most = 0, _real = true, _refuses = false, _stuck: DispatchSemaphore?
+    private var process: pid_t = 0
+    var asked: [String] { lock.withLock { _asked } }
+    var running: Int { lock.withLock { _running.count } }
+    /// The most at the same time.
+    var most: Int { lock.withLock { _most } }
+    var real: Bool { get { lock.withLock { _real } } set { lock.withLock { _real = newValue } } }
+    var refuses: Bool { get { lock.withLock { _refuses } } set { lock.withLock { _refuses = newValue } } }
+    var stuck: DispatchSemaphore? { get { lock.withLock { _stuck } } set { lock.withLock { _stuck = newValue } } }
+
+    func isReal(_ ends: ConnectionEnds, _ process: pid_t) -> Bool { lock.withLock { self.process = process; return _real } }
+    func request(_ ends: ConnectionEnds, _ gone: @escaping () -> Void) -> (() -> Void)? {
+        stuck?.wait()
+        func text(_ address: UInt32) -> String { [24, 16, 8, 0].map { String(address >> $0 & 255) }.joined(separator: ".") }
+        return lock.withLock {
+            _asked.append("\(text(ends.mac)):\(ends.macPort) \(text(ends.server)) for \(process)")
+            if _refuses { return nil }
+            let id = _asked.count
+            _running[id] = gone
+            _most = max(_most, _running.count)
+            return { self.lock.withLock { self._running[id] = nil } }
+        }
+    }
+    func dropAll() { lock.withLock { Array(_running.values) }.forEach { $0() } }
+}
+
+/// Stands in for /Applications/Yawn.app and the helper's own files.
+private final class FakeApp: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _missing: [Bool], _left = 0, _looks = 0, refusals: Int
+    var missing: [Bool] { get { lock.withLock { _missing } } set { lock.withLock { _missing = newValue } } }
+    /// What each look finds. The last one repeats.
+    init(_ missing: [Bool], refusals: Int = 0, every: Double = 0.005) { _missing = missing; self.refusals = refusals; self.every = every }
+    private let every: Double
+    var left: Int { lock.withLock { _left } }
+    var looks: Int { lock.withLock { _looks } }
+    var leaving: Leaving {
+        Leaving(lookEvery: every,
+                appIsMissing: { self.lock.withLock { self._looks += 1; return self._missing[min(self._looks, self._missing.count) - 1] } },
+                leave: { self.lock.withLock { self._left += 1; self.refusals -= 1; return self.refusals < 0 } })
+    }
+}
+
+/// The real checks, on real connections inside this process.
+@Suite struct RealConnectionTests {
+    /// A connection from this process to itself, and its two ports.
+    private func connect() throws -> (near: Int32, far: Int32, nearPort: UInt16, farPort: UInt16) {
+        func port(_ socket: Int32) -> UInt16 {
+            var address = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = getsockname(socket, $0, &size) } }
+            return UInt16(bigEndian: address.sin_port)
+        }
+        let listener = socket(AF_INET, SOCK_STREAM, 0), near = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(listener) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET); address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+        let size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        try withUnsafeMutablePointer(to: &address) { address in
+            try address.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                try #require(bind(listener, $0, size) == 0 && listen(listener, 1) == 0)
+                address.pointee.sin_port = port(listener).bigEndian
+                try #require(Darwin.connect(near, $0, size) == 0)
+            }
+        }
+        return (near, accept(listener, nil, nil), port(near), port(listener))
+    }
+
+    @Test func onlyAnOpenConnectionOfThatProcessCounts() throws {
+        let (near, far, nearPort, farPort) = try connect()
+        defer { close(far) }
+        let home: UInt32 = 0x7F00_0001, ends = ConnectionEnds(mac: home, macPort: nearPort, server: home)
+        #expect(ends.belongs(to: getpid(), serverPort: farPort))
+        #expect(!ends.belongs(to: getppid(), serverPort: farPort) && !ends.belongs(to: 0, serverPort: farPort))
+        #expect(!ends.belongs(to: getpid()), "not port 443")
+        for wrong in [ConnectionEnds(mac: home, macPort: nearPort &+ 1, server: home), ConnectionEnds(mac: home + 1, macPort: nearPort, server: home),
+                      ConnectionEnds(mac: home, macPort: nearPort, server: home + 1)] {
+            #expect(!wrong.belongs(to: getpid(), serverPort: farPort))
+        }
+        close(near)
+        #expect(!ends.belongs(to: getpid(), serverPort: farPort))
+    }
+
+    @Test func oddAddressesAreNeverOrdinary() {
+        func ordinary(_ mac: UInt32, _ port: UInt16, _ server: UInt32) -> Bool { ConnectionEnds(mac: mac, macPort: port, server: server).isOrdinary }
+        #expect(ordinary(0xC0A8_0114, 50_000, 0x6812_0001))
+        #expect(!ordinary(0xC0A8_0114, 0, 0x6812_0001))
+        for odd: UInt32 in [0, 0x7F00_0001, 0xE000_00FB, 0xFFFF_FFFF] {
+            #expect(!ordinary(odd, 50_000, 0x6812_0001) && !ordinary(0xC0A8_0114, 50_000, odd))
+        }
+    }
+
+    /// Refusals come every minute, and each one left a socket open until the helper couldn't even start pmset any more.
+    /// This refusal is pretend, but the socket is real. It goes to macOS's Bonjour service and asks for nothing.
+    @Test func aRefusalLeavesNothingOpen() {
+        let ends = ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001)
+        func sockets() -> Int {
+            (0..<Int32(1024)).filter { file in
+                var address = sockaddr_un(), size = socklen_t(MemoryLayout<sockaddr_un>.size)
+                let found = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(file, $0, &size) } }
+                guard found == 0, address.sun_family == sa_family_t(AF_UNIX) else { return false }
+                return withUnsafeBytes(of: address.sun_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }.hasSuffix("mDNSResponder")
+            }.count
+        }
+        var control: DNSServiceRef?
+        #expect(DNSServiceCreateConnection(&control) == kDNSServiceErr_NoError && sockets() == 1, "this can see them")
+        for _ in 0..<5 {
+            let letGo = SleepKeepalive.request(ends, on: .main, gone: {}) { ref, _, _, _, _, _, _ in
+                DNSServiceCreateConnection(ref)
+                return DNSServiceErrorType(kDNSServiceErr_Refused)
+            }
+            #expect(letGo == nil)
+        }
+        #expect(sockets() == 1)
+        DNSServiceRefDeallocate(control)
+    }
+
+    /// Only looks the call up, and never makes it.
+    @Test func aMacOSWithoutTheCallOnlyMeansNo() {
+        #expect(SleepKeepalive.find("DNSServiceSomethingThatIsGone") == nil)
+        #expect(SleepKeepalive.find() != nil, "this macOS has it")
+        #expect(180...240 ~= SleepKeepalive.seconds)
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
+private struct Endpoint: @unchecked Sendable {
+    let value: xpc_endpoint_t
+    init(_ value: xpc_endpoint_t) { self.value = value }
+}
+
+private final class FakeInstaller: HelperInstalling, @unchecked Sendable {
+    var current: BlockerStatus
+    var afterInstall: BlockerStatus
+    var installError: (any Error)?
+    var removeWorks = true
+    var calls: [String] = []
+    init(_ status: BlockerStatus, after: BlockerStatus = .ready) { current = status; afterInstall = after }
+    func status() -> BlockerStatus { current }
+    func leftovers() -> Bool { current != .notInstalled }
+    func install() async throws {
+        calls.append("install")
+        current = afterInstall
+        if let installError { throw installError }
+    }
+    func remove() async throws { calls.append("remove"); if removeWorks { current = .notInstalled } }
+}
+
+private actor FakeLink: HelperLinking {
+    var sent: [HelperOp] = []
+    private var error: HelperError?
+    private var silentTries = 0
+    private var onSend: (@Sendable () async -> Void)?
+    func set(silentTries: Int, onSend: (@Sendable () async -> Void)? = nil) { self.silentTries = silentTries; self.onSend = onSend }
+    private var version = HelperWire.version
+    func set(error: HelperError?) { self.error = error }
+    func set(version: UInt64) { self.version = version }
+    var kept: [YawnPower.ConnectionEnds?] = []
+    func send(_ op: YawnPower.HelperOp, _ connection: YawnPower.ConnectionEnds?) async throws -> UInt64 {
+        if op == .keepConnection { kept.append(connection) }
+        sent.append(HelperOp(rawValue: op.rawValue)!)
+        if let error { throw error }
+        if op == .hold, silentTries > 0 {
+            silentTries -= 1
+            await onSend?()
+            throw HelperError.noAnswer
+        }
+        return version
+    }
+}
+
+private extension HelperSleepBlocker {
+    init(installer: any HelperInstalling, link: any HelperLinking) { self.init(installer: installer, link: link, keepLink: FakeLink()) }
+}
+
+@Suite struct BlockerTests {
+    private let link = FakeLink()
+
+    /// An older helper hangs up on the new request. That must not end a hold.
+    @Test func keepingAConnectionNeverUsesTheHoldsOwn() async throws {
+        let keep = FakeLink(), installer = FakeInstaller(.ready)
+        let blocker = HelperSleepBlocker(installer: installer, link: link, keepLink: keep)
+        let connection = try #require(KeptConnection(mac: "192.168.1.20", port: 50_123, server: "104.18.0.1", serverPort: 443))
+        try await blocker.setBlocked(true)
+        try await blocker.keep(connection)
+        try await blocker.keep(nil)
+        #expect(await keep.kept == [YawnPower.ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001), nil])
+        #expect(await link.sent == [.hold])
+        await keep.set(error: .noAnswer)
+        await #expect(throws: HelperError.noAnswer) { try await blocker.keep(connection) }
+        try await blocker.setBlocked(true)
+        #expect(await blocker.status() == .ready)
+        installer.current = .notInstalled
+        try await blocker.keep(connection)          // nobody to ask, and that's fine
+        #expect(await keep.sent.count == 3)
+    }
+
+    @Test func onlyIPv4ToPort443CanBeKept() {
+        #expect(KeptConnection(mac: "10.0.0.2", port: 1, server: "104.18.0.1", serverPort: 443) != nil)
+        for (mac, port, server, serverPort) in [("::1", 1, "104.18.0.1", 443), ("10.0.0.2", 1, "2606:4700::1", 443), ("10.0.0.2", 1, "example.com", 443),
+                                                ("10.0.0.2", 1, "104.18.0.1", 80), ("10.0.0.2", 0, "104.18.0.1", 443), ("127.0.0.1", 1, "127.0.0.1", 443),
+                                                ("", 1, "", 443)] as [(String, UInt16, String, UInt16)] {
+            #expect(KeptConnection(mac: mac, port: port, server: server, serverPort: serverPort) == nil)
+        }
+    }
+
+    @Test func readyNeedsARealAnswer() async {
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        #expect(await blocker.status() == .ready)
+        await link.set(error: .noAnswer)
+        #expect(await blocker.status() == .unavailable("Yawn's helper is installed but isn't answering."))
+    }
+
+    @Test func aHoldIsTriedThreeTimes() async throws {
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        await link.set(silentTries: 2)
+        try await blocker.setBlocked(true)
+        #expect(await link.sent == [.hold, .hold, .hold])
+        await link.set(silentTries: 3)
+        await #expect(throws: HelperError.noAnswer) { try await blocker.setBlocked(true) }
+        #expect(await link.sent.count == 6)
+    }
+
+    @Test func aHoldIsNeverTriedAgainAfterARelease() async {
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        await link.set(silentTries: 1) { try? await blocker.setBlocked(false) }
+        await #expect(throws: HelperError.noAnswer) { try await blocker.setBlocked(true) }
+        #expect(await link.sent == [.hold, .release])
+    }
+
+    @Test func aRefusalOrSleepIsNeverRepeated() async {
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        await link.set(error: .refused)
+        await #expect(throws: BlockerError.refused) { try await blocker.setBlocked(true) }
+        await link.set(error: .noAnswer)
+        await #expect(throws: HelperError.noAnswer) { try await blocker.sleepNow() }
+        #expect(await link.sent == [.hold, .sleepNow])
+    }
+
+    @Test(arguments: [(HelperError.refused, BlockerError.refused), (.notOnScreen, .notOnScreen)])
+    func aRefusalStillMeansTheHelperWorks(answer: HelperError, meaning: BlockerError) async {
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        await link.set(error: answer)
+        await #expect(throws: meaning) { try await blocker.setBlocked(true) }
+        #expect(await blocker.status() == .ready)
+    }
+
+    @Test func checkingStatusNeverEndsAHold() async throws {
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        try await blocker.setBlocked(true)
+        #expect(await blocker.status() == .ready)
+        #expect(await link.sent == [.hold])
+    }
+
+    @Test func realInstallFailuresAreReported() async {
+        let installer = FakeInstaller(.notInstalled, after: .notInstalled)
+        installer.installError = HelperError.cancelled
+        await #expect(throws: HelperError.cancelled) { try await HelperSleepBlocker(installer: installer, link: link).prepare() }
+    }
+
+    @Test func aDeadHelperIsInstalledAgain() async throws {
+        let installer = FakeInstaller(.ready)
+        await link.set(error: .noAnswer)
+        try await HelperSleepBlocker(installer: installer, link: link).prepare()
+        #expect(installer.calls == ["install"])
+    }
+
+    @Test func inTheWrongPlaceNothingIsInstalled() async {
+        let installer = FakeInstaller(.unavailable("Move Yawn"))
+        await #expect(throws: HelperUnavailable.self) { try await HelperSleepBlocker(installer: installer, link: link).prepare() }
+        #expect(installer.calls.isEmpty)
+    }
+
+    /// An app update with the same helper version asks for nothing. An older helper costs one password, not two.
+    @Test func onlyAnOlderHelperIsReplaced() async throws {
+        let installer = FakeInstaller(.ready)
+        let blocker = HelperSleepBlocker(installer: installer, link: link)
+        try await blocker.prepare()
+        await link.set(version: HelperWire.version + 1)
+        try await blocker.prepare()
+        #expect(installer.calls.isEmpty)
+        await link.set(version: HelperWire.version - 1)
+        #expect(await blocker.status() == .notInstalled)
+        try await blocker.prepare()
+        #expect(installer.calls == ["install"])
+    }
+
+    @Test func releasingWithoutAHelperIsFine() async throws {
+        try await HelperSleepBlocker(installer: FakeInstaller(.notInstalled), link: link).setBlocked(false)
+        #expect(await link.sent.isEmpty)
+    }
+
+    @Test func uninstallReleasesFirst() async throws {
+        let installer = FakeInstaller(.ready)
+        let blocker = HelperSleepBlocker(installer: installer, link: link)
+        try await blocker.setBlocked(true)
+        try await blocker.uninstall()
+        #expect(await link.sent == [.hold, .release])
+        #expect(installer.calls == ["remove"])
+        try await blocker.uninstall()          // nothing left, so nothing to ask for
+        #expect(installer.calls == ["remove"])
+    }
+
+    @Test func uninstallSaysIfAnythingIsLeft() async {
+        let installer = FakeInstaller(.ready)
+        installer.removeWorks = false
+        await #expect(throws: HelperError.leftBehind) { try await HelperSleepBlocker(installer: installer, link: link).uninstall() }
+    }
+}
+
+@Test func removingOnlyAsksForThePasswordIfTheHelperIsThere() throws {
+    let top = NSTemporaryDirectory() + "yawn-test-" + UUID().uuidString
+    defer { try? FileManager.default.removeItem(atPath: top) }
+    let files = YawnPower.RootFiles(top: top, owner: getuid())
+    let blocker = HelperSleepBlocker(installer: AdminInstaller(files: files), link: FakeLink())
+    #expect(!blocker.removingNeedsPassword)
+    try FileManager.default.createDirectory(atPath: files.toolsFolder, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: files.helper, contents: nil)
+    #expect(blocker.removingNeedsPassword)
+}

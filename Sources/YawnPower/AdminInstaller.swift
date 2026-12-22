@@ -1,0 +1,220 @@
+import Darwin.crt_externs
+import Foundation
+import MachO
+import YawnCore
+
+/// Copies the helper to folders only root can change, after macOS has asked for an admin password.
+struct AdminInstaller: HelperInstalling {
+    var files = RootFiles()
+    var app = Bundle.main.bundlePath
+    var script = AdminScript()
+    var expectedHash: String? = AdminScript.builtInHash
+    var runner: any AdminRunning = PasswordWindow()
+
+    func status() -> BlockerStatus {
+        guard app == HelperWire.appPath else { return .unavailable(HelperError.wrongPlace.errorDescription!) }
+        return files.areIntact() ? .ready : .notInstalled
+    }
+
+    func install() async throws {
+        guard app == HelperWire.appPath else { throw HelperError.wrongPlace }
+        guard let expectedHash, let text = script.install(hash: expectedHash) else { throw HelperError.noHelperInApp }
+        try await runner.run(text, explaining: """
+            Yawn wants to install a helper that keeps your Mac awake with the lid closed. It runs with administrator \
+            rights, and removing it needs your password again.
+            """)
+    }
+
+    func remove() async throws {
+        try await runner.run(script.remove(), explaining: """
+            Yawn wants to turn normal sleep back on and remove its helper.
+            """)
+    }
+
+    func leftovers() -> Bool {
+        [files.helper, files.plist, files.marker].contains(where: isPresent)
+    }
+}
+
+protocol AdminRunning: Sendable {
+    func run(_ script: String, explaining: String) async throws
+}
+
+/// macOS's own admin password window. The password goes to macOS and never to Yawn.
+struct PasswordWindow: AdminRunning {
+    @MainActor private(set) static var isOpen = false
+
+    /// AppleScript only works on the main thread, so Yawn's own windows pause while the password window is open.
+    @MainActor func run(_ script: String, explaining: String) async throws {
+        try Self.execute(Self.source(script, explaining: explaining))
+    }
+
+    static func source(_ script: String, explaining: String?) -> String {
+        "do shell script \(quoted(script))" + (explaining.map { " with prompt \(quoted($0)) with administrator privileges" } ?? "")
+    }
+
+    @MainActor static func execute(_ source: String) throws {
+        var problem: NSDictionary?
+        isOpen = true
+        defer { isOpen = false }
+        withoutEnvironment { _ = NSAppleScript(source: source)?.executeAndReturnError(&problem) }
+        guard let problem else { return }
+        throw Self.error(for: problem[NSAppleScript.errorNumber] as? Int ?? -1)
+    }
+
+    static func error(for code: Int) -> HelperError {
+        switch code {
+        // Pressed Cancel, or gave up after some wrong passwords.
+        case -128, -60005: .cancelled
+        case 10: .unsafeFolder
+        case 11: .wrongHelper
+        case 12: .macOSRefused
+        case 13: .sleepStillOff
+        default: .failed(code)
+        }
+    }
+
+    /// AppleScript hands the script to a shell, along with this app's environment. Whoever started Yawn chose that
+    /// environment, and some of it (SHELLOPTS with PS4, exported functions) is run by the shell as commands, before
+    /// the script itself can clean up. So for this moment there is no environment at all.
+    @MainActor private static func withoutEnvironment(_ body: () -> Void) {
+        let environment = _NSGetEnviron()!
+        let saved = environment.pointee
+        var nothing: [UnsafeMutablePointer<CChar>?] = [nil]
+        nothing.withUnsafeMutableBufferPointer {
+            environment.pointee = $0.baseAddress
+            body()
+            environment.pointee = saved
+        }
+    }
+
+    private static func quoted(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n") + "\""
+    }
+}
+
+extension HelperSleepBlocker {
+    /// macOS is asking for the password, and until that ends, nothing else gets its turn on the main thread.
+    @MainActor public static var isAskingForPassword: Bool { PasswordWindow.isOpen }
+}
+
+/// Everything that runs as root while installing or removing. All of it is fixed text from Yawn's signed code: the one
+/// thing taken from outside is the helper file, and that is copied to a root-only folder before its hash is checked.
+struct AdminScript {
+    /// Tests change these to a temporary folder, their own user and pretend tools.
+    var files = RootFiles()
+    var group: gid_t = 0
+    var helperInApp = HelperWire.appPath + "/Contents/MacOS/YawnHelper"
+    var launchctl = "/bin/launchctl", pmset = "/usr/bin/pmset", ioreg = "/usr/sbin/ioreg"
+
+    /// SHA-256 of the signed helper. The build puts it in this program's own signed code, not in a file beside it.
+    static let builtInHash: String? = {
+        var size: UInt = 0
+        let header = #dsohandle.assumingMemoryBound(to: mach_header_64.self)
+        guard let bytes = getsectiondata(header, "__TEXT", "__yawn_helper", &size) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: Int(size)), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }()
+
+    func install(hash: String) -> String? {
+        guard hash.count == 64, hash.allSatisfy({ "0123456789abcdef".contains($0) }) else { return nil }
+        return clean("""
+            \(start)
+            [ -e "$tools" ] || [ -L "$tools" ] || { mkdir -m 755 "$tools" && chown \(owner) "$tools"; }
+            only_root "$tools"
+            [ -f \(quoted(helperInApp)) ] || exit 11
+            work=$(mktemp -d "$tools/.yawn.XXXXXXXX")
+            trap 'rm -rf "$work"' EXIT
+            head -c 33554432 \(quoted(helperInApp)) > "$work/helper" || exit 11
+            [ "$(shasum -a 256 < "$work/helper")" = "\(hash)  -" ] || exit 11
+            printf '%s\\n' \(quoted(plist)) > "$work/plist"
+            chown \(owner) "$work/helper" "$work/plist"
+            chmod 755 "$work/helper"
+            chmod 644 "$work/plist"
+            for old in "$helper" "$plist"; do [ -L "$old" ] || [ ! -d "$old" ] || exit 10; done
+            stop
+            restore_sleep
+            mv -fh "$work/helper" "$helper"
+            mv -fh "$work/plist" "$plist"
+            "$launchctl" bootstrap system "$plist" >/dev/null 2>&1 && exit 0
+            stop
+            restore_sleep
+            rm -f "$helper" "$plist"
+            exit 12
+            """)
+    }
+
+    func remove() -> String {
+        clean("""
+            \(start)
+            if [ -e "$tools" ] || [ -L "$tools" ]; then only_root "$tools"; fi
+            stop
+            restore_sleep
+            rm -f "$helper" "$plist"
+            rmdir "$tools" 2>/dev/null || :
+            """)
+    }
+
+    /// `only_root` refuses links, other owners, folders others can write to, and extra access lists.
+    /// `stop` makes the helper put sleep back and delete its marker. If it couldn't, `restore_sleep` does it instead,
+    /// and nothing is deleted or replaced until that is confirmed.
+    private var start: String {
+        """
+        set -eu
+        umask 077
+        tools=\(quoted(files.toolsFolder)); daemons=\(quoted(files.daemonsFolder))
+        helper=\(quoted(files.helper)); plist=\(quoted(files.plist)); marker=\(quoted(files.marker))
+        launchctl=\(quoted(launchctl)); pmset=\(quoted(pmset)); ioreg=\(quoted(ioreg))
+        only_root() {
+          [ -n "$(find "$1" -maxdepth 0 -type d -user \(files.owner) ! -perm +022 ! -acl)" ] || exit 10
+        }
+        stop() {
+          "$launchctl" bootout system/\(HelperWire.installedLabel) >/dev/null 2>&1 || :
+          tries=0
+          while "$launchctl" print system/\(HelperWire.installedLabel) >/dev/null 2>&1; do
+            tries=$((tries + 1)); [ $tries -lt 150 ] || exit 12; sleep 0.1
+          done
+        }
+        restore_sleep() {
+          [ -e "$marker" ] || return 0
+          "$pmset" -a disablesleep 0 >/dev/null 2>&1 || :
+          tries=0
+          while ! "$ioreg" -r -d1 -n IOPMrootDomain | grep -q '"SleepDisabled" = No'; do
+            tries=$((tries + 1))
+            [ $tries -lt 30 ] || { "$launchctl" bootstrap system "$plist" >/dev/null 2>&1 || :; exit 13; }
+            sleep 0.1
+          done
+          rm -f "$marker"
+        }
+        only_root \(quoted(files.top + "/")); only_root \(quoted(files.top + "/Library")); only_root "$daemons"
+        """
+    }
+
+    private var owner: String { "\(files.owner):\(group)" }
+
+    /// Nothing from the user's environment reaches a root command.
+    private func clean(_ script: String) -> String {
+        "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c \(quoted(script))"
+    }
+
+    private func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    private var plist: String {
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+        	<key>Label</key><string>\(HelperWire.installedLabel)</string>
+        	<key>ProgramArguments</key><array><string>\(files.helper)</string></array>
+        	<key>MachServices</key><dict><key>\(HelperWire.installedLabel)</key><true/></dict>
+        	<key>KeepAlive</key><true/>
+        	<key>ThrottleInterval</key><integer>5</integer>
+        	<key>ExitTimeOut</key><integer>10</integer>
+        	<key>AssociatedBundleIdentifiers</key><string>\(HelperWire.appIdentifier)</string>
+        </dict>
+        </plist>
+        """
+    }
+}

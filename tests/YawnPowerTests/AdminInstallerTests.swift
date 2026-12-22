@@ -1,0 +1,317 @@
+import CryptoKit
+import Foundation
+import Testing
+@testable import YawnPower
+
+/// Runs the real install and remove scripts, but in a temporary folder, as the current user, with pretend launchctl,
+/// pmset and ioreg. Nothing here is root, shows a window or touches the Mac's own folders.
+@Suite struct AdminScriptTests {
+    private let top: String
+    private let script: AdminScript
+    private let hash: String
+    private var files: YawnPower.RootFiles { script.files }
+
+    init() throws {
+        top = NSTemporaryDirectory() + "yawn-test-" + UUID().uuidString
+        for folder in ["/Library/LaunchDaemons", "/private/var/db", "/fake", "/it's an app"] {
+            try FileManager.default.createDirectory(atPath: top + folder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o755])
+        }
+        var script = AdminScript()
+        script.files = YawnPower.RootFiles(top: top, owner: getuid())
+        script.group = getgid()
+        script.helperInApp = top + "/it's an app/YawnHelper"
+        script.launchctl = top + "/fake/launchctl"; script.pmset = top + "/fake/pmset"; script.ioreg = top + "/fake/ioreg"
+        self.script = script
+        let helper = Data("pretend helper".utf8)
+        hash = SHA256.hash(data: helper).map { String(format: "%02x", $0) }.joined()
+        try helper.write(to: URL(fileURLWithPath: script.helperInApp))
+
+        let state = top + "/fake", marker = script.files.marker
+        try tool("launchctl", """
+            echo "$1" >> '\(state)/calls'
+            case $1 in
+              bootstrap) [ ! -e '\(state)/refuse' ] && touch '\(state)/loaded' ;;
+              bootout) rm -f '\(state)/loaded'; [ -e '\(state)/killed' ] || rm -f '\(marker)' '\(state)/disabled' ;;
+              print) [ -e '\(state)/loaded' ] ;;
+            esac
+            """)
+        try tool("pmset", "echo \"$*\" >> '\(state)/calls'; [ -e '\(state)/stuck' ] || rm -f '\(state)/disabled'")
+        try tool("ioreg", "[ -e '\(state)/disabled' ] && echo '\"SleepDisabled\" = Yes' || echo '\"SleepDisabled\" = No'")
+    }
+
+    private func tool(_ name: String, _ body: String) throws {
+        try "#!/bin/sh\n\(body)\n".write(toFile: "\(top)/fake/\(name)", atomically: true, encoding: .utf8)
+        chmod("\(top)/fake/\(name)", 0o755)
+    }
+    private func set(_ name: String) { FileManager.default.createFile(atPath: "\(top)/fake/\(name)", contents: nil) }
+    private var calls: [String] {
+        ((try? String(contentsOfFile: top + "/fake/calls", encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+    private func run(_ text: String?, environment: [String: String] = [:]) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", try #require(text)]
+        process.environment = environment
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+    private func clean() { try? FileManager.default.removeItem(atPath: top) }
+
+    @Test func installsExactlyTwoRootOnlyFiles() throws {
+        defer { clean() }
+        #expect(!files.areIntact())
+        #expect(try run(script.install(hash: hash)) == 0)
+        #expect(files.areIntact())
+        #expect(try FileManager.default.contentsOfDirectory(atPath: files.toolsFolder) == [HelperWire.installedLabel])
+        #expect(try String(contentsOfFile: files.helper, encoding: .utf8) == "pretend helper")
+        let plist = try #require(NSDictionary(contentsOfFile: files.plist))
+        #expect(plist["Label"] as? String == HelperWire.installedLabel)
+        #expect(plist["ProgramArguments"] as? [String] == [files.helper])
+        #expect(plist["KeepAlive"] as? Bool == true)
+        for (path, mode) in [(files.helper, 0o755), (files.plist, 0o644), (files.toolsFolder, 0o755)] {
+            #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == mode)
+        }
+        #expect(calls.last == "bootstrap")
+    }
+
+    @Test func installingAgainReplacesTheOldOne() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        try "old".write(toFile: files.helper, atomically: false, encoding: .utf8)
+        #expect(try run(script.install(hash: hash)) == 0)
+        #expect(try String(contentsOfFile: files.helper, encoding: .utf8) == "pretend helper")
+        #expect(files.areIntact())
+    }
+
+    @Test(arguments: ["changed", "link", "missing"])
+    func anyOtherHelperIsRefused(how: String) throws {
+        defer { clean() }
+        if how == "changed" { try "evil".write(toFile: script.helperInApp, atomically: true, encoding: .utf8) }
+        if how != "changed" { unlink(script.helperInApp) }
+        if how == "link" { symlink("/etc/hosts", script.helperInApp) }
+        #expect(try run(script.install(hash: hash)) == 11)
+        #expect(!isPresent(files.helper) && !isPresent(files.plist) && calls.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: files.toolsFolder).isEmpty)
+    }
+
+    @Test(arguments: ["link", "writable", "access list", "owner"], ["/Library/PrivilegedHelperTools", "/Library/LaunchDaemons", "/Library"])
+    func unsafeFoldersAreRefused(how: String, folder: String) throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        var script = script
+        let path = top + folder
+        switch how {
+        case "link":
+            #expect(rename(path, top + "/moved") == 0)
+            symlink(top + "/moved", path)
+        case "writable": chmod(path, 0o775)
+        case "access list": #expect(try run("/bin/chmod +a 'everyone allow write' '\(path)'") == 0)
+        default: script.files.owner += 1
+        }
+        #expect(!script.files.areIntact())
+        let before = calls
+        #expect(try run(script.install(hash: hash)) == 10)
+        #expect(try run(script.remove()) == 10)
+        #expect(calls == before)
+    }
+
+    @Test func linksInPlaceOfTheFilesAreReplacedNotFollowed() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        let victim = top + "/victim"
+        try "keep me".write(toFile: victim, atomically: true, encoding: .utf8)
+        for path in [files.helper, files.plist] { unlink(path); symlink(victim, path) }
+        #expect(!files.areIntact())
+        #expect(try run(script.install(hash: hash)) == 0)
+        #expect(files.areIntact())
+        #expect(try String(contentsOfFile: victim, encoding: .utf8) == "keep me")
+    }
+
+    @Test func aFileOthersCanChangeIsNotIntact() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        chmod(files.helper, 0o777)
+        #expect(!files.areIntact())
+    }
+
+    @Test func refusedByLaunchdLeavesNothingBehind() throws {
+        defer { clean() }
+        set("refuse")
+        #expect(try run(script.install(hash: hash)) == 12)
+        #expect(!isPresent(files.helper) && !isPresent(files.plist))
+    }
+
+    @Test func theUsersEnvironmentNeverReachesRootCommands() throws {
+        defer { clean() }
+        let trap = ["PERL5OPT": "-Mno_such_module", "PATH": top + "/nowhere", "ENV": "/dev/null/x"]
+        #expect(try run(script.install(hash: hash), environment: trap) == 0)
+    }
+
+    /// An update finds a block the old helper couldn't undo, and then launchd refuses the new helper.
+    @Test func refusedUpdateStillPutsSleepBack() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        ["killed", "disabled", "refuse"].forEach(set)
+        FileManager.default.createFile(atPath: files.marker, contents: nil)
+        #expect(try run(script.install(hash: hash)) == 12)
+        #expect(!isPresent(top + "/fake/disabled") && !isPresent(files.marker))
+        #expect(!isPresent(files.helper) && !isPresent(files.plist))
+    }
+
+    @Test func updateChangesNothingIfSleepCannotBeConfirmed() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        try "old".write(toFile: files.helper, atomically: false, encoding: .utf8)
+        ["killed", "disabled", "stuck"].forEach(set)
+        FileManager.default.createFile(atPath: files.marker, contents: nil)
+        #expect(try run(script.install(hash: hash)) == 13)
+        #expect(try String(contentsOfFile: files.helper, encoding: .utf8) == "old")
+        #expect(files.areIntact() && isPresent(files.marker) && calls.last == "bootstrap")
+    }
+
+    @Test func removingLeavesNoFiles() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        #expect(try run(script.remove()) == 0)
+        #expect(!isPresent(files.helper) && !isPresent(files.plist) && !isPresent(files.toolsFolder))
+        #expect(!calls.contains { $0.hasPrefix("-a") })     // the helper put sleep back itself
+        #expect(try run(script.remove()) == 0)              // safe to repeat
+    }
+
+    // MARK: The helper's own way out
+
+    /// The helper's side of the same files.
+    private var own: RootFiles { RootFiles(top: top, owner: getuid()) }
+
+    @Test(arguments: [false, true]) func theHelperDeletesOnlyItsOwnTwoFiles(afterACrash: Bool) throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        let neighbour = files.toolsFolder + "/another.app.helper", target = top + "/precious"
+        FileManager.default.createFile(atPath: neighbour, contents: nil)
+        FileManager.default.createFile(atPath: target, contents: nil)
+        unlink(files.plist)     // half done before a crash, or replaced by a link
+        if !afterACrash { symlink(target, files.plist) }
+        #expect(own.deleteHelper())
+        #expect(!isPresent(files.helper) && !isPresent(files.plist) && isPresent(neighbour) && isPresent(target))
+        #expect(own.deleteHelper())
+    }
+
+    @Test func theHelperDeletesNothingInAnUnsafeFolder() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        chmod(files.toolsFolder, 0o777)
+        #expect(!own.deleteHelper() && isPresent(files.helper) && isPresent(files.plist))
+    }
+
+    @Test func onlyAnEmptyPlaceMeansYawnIsGone() throws {
+        defer { clean() }
+        let folder = top + "/Applications", app = folder + "/Yawn.app"
+        #expect(!Leaving.isMissing(app), "no Applications folder at all says nothing")
+        mkdir(folder, 0o755)
+        #expect(Leaving.isMissing(app))
+        symlink("/nowhere", app)
+        #expect(!Leaving.isMissing(app))
+        unlink(app); mkdir(app, 0o755)
+        #expect(!Leaving.isMissing(app))
+        rmdir(app)
+        chmod(folder, 0)                        // can't look
+        #expect(!Leaving.isMissing(app))
+        chmod(folder, 0o755)
+        #expect(Leaving.isMissing(app))
+    }
+
+    @Test func removingPutsSleepBackIfTheHelperCouldNot() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        ["killed", "disabled"].forEach(set)
+        FileManager.default.createFile(atPath: files.marker, contents: nil)
+        #expect(try run(script.remove()) == 0)
+        #expect(calls.contains("-a disablesleep 0"))
+        #expect(!isPresent(files.helper) && !isPresent(files.marker))
+    }
+
+    @Test func removingStopsIfSleepCannotBeConfirmed() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        ["killed", "disabled", "stuck"].forEach(set)
+        FileManager.default.createFile(atPath: files.marker, contents: nil)
+        #expect(try run(script.remove()) == 13)
+        #expect(files.areIntact() && isPresent(files.marker))
+        #expect(calls.last == "bootstrap")                  // the helper is back and keeps trying
+    }
+
+    /// The same AppleScript the password window uses, minus the words that show the window.
+    @MainActor @Test func appleScriptCarriesTheScriptUnchanged() throws {
+        defer { clean() }
+        try PasswordWindow.execute(PasswordWindow.source(try #require(script.install(hash: hash)), explaining: nil))
+        #expect(files.areIntact())
+        #expect(throws: HelperError.unsafeFolder) { try PasswordWindow.execute(PasswordWindow.source("exit 10", explaining: nil)) }
+    }
+
+    /// The shell AppleScript starts would run these as commands before reading a word of the script.
+    @MainActor @Test func theShellNeverSeesTheAppsEnvironment() throws {
+        defer { clean() }
+        let trap = top + "/trap", seen = top + "/seen"
+        let bad = ["SHELLOPTS": "xtrace", "PS4": "$(/usr/bin/touch '\(trap)')", "BASH_ENV": trap, "ENV": trap, "IFS": "/",
+                   "BASH_FUNC_true%%": "() { /usr/bin/touch '\(trap)'; }", "DYLD_YAWN_TEST": "x"]
+        for (name, value) in bad { setenv(name, value, 1) }
+        defer { for name in bad.keys { unsetenv(name) } }
+        try PasswordWindow.execute(PasswordWindow.source("true; /usr/bin/env > '\(seen)'", explaining: nil))
+        #expect(!isPresent(trap))
+        let names = try String(contentsOfFile: seen, encoding: .utf8).split(separator: "\n").map { $0.prefix { $0 != "=" } }
+        #expect(Set(names).isSubset(of: ["PWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"]))
+        #expect(getenv("PS4") != nil)                       // the app gets its own back
+    }
+
+    @Test func wrongPasswordsMeanNotNow() {
+        for code in [-128, -60005] { #expect(PasswordWindow.error(for: code) == .cancelled) }
+        #expect(PasswordWindow.error(for: 10) == .unsafeFolder && PasswordWindow.error(for: 1) == .failed(1))
+    }
+
+    @Test func onlyARealHashIsAccepted() {
+        defer { clean() }
+        for bad in ["", "abc", String(repeating: "A", count: 64), String(repeating: "'", count: 64)] {
+            #expect(script.install(hash: bad) == nil)
+        }
+    }
+}
+
+private final class FakeRunner: AdminRunning, @unchecked Sendable {
+    var asked: [String] = []
+    func run(_ script: String, explaining: String) async throws { asked.append(explaining) }
+}
+
+@Suite struct AdminInstallerTests {
+    private let runner = FakeRunner()
+
+    @Test func neverAsksForAPasswordWithoutAHelperOrOutsideApplications() async {
+        await #expect(throws: HelperError.noHelperInApp) {
+            try await AdminInstaller(app: HelperWire.appPath, expectedHash: nil, runner: runner).install()
+        }
+        await #expect(throws: HelperError.wrongPlace) {
+            try await AdminInstaller(app: "/tmp/Yawn.app", expectedHash: nil, runner: runner).install()
+        }
+        #expect(runner.asked.isEmpty)
+    }
+
+    @Test func saysPlainlyWhatItInstalls() async throws {
+        try await AdminInstaller(app: HelperWire.appPath, expectedHash: String(repeating: "a", count: 64), runner: runner).install()
+        #expect(runner.asked.count == 1)
+        #expect(runner.asked[0].contains("administrator rights") && runner.asked[0].contains("password again"))
+    }
+}
+
+/// People only get asked for their password again when the version goes up, so a changed helper must raise it.
+@Test func helperChangesNeedANewVersion() throws {
+    let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/YawnHelper")
+    var hash = SHA256()
+    for name in try FileManager.default.contentsOfDirectory(atPath: folder.path).filter({ $0.hasSuffix(".swift") }).sorted() {
+        for line in try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8).split(separator: "\n")
+        where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") { hash.update(data: Data(line.utf8)) }
+    }
+    let now = hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+    #expect(HelperWire.version == 3 && now == "c042dd810a0631de", "The helper changed. After a release, raise HelperWire.version. Then update this line.")
+}
