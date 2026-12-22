@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import YawnCore
 @testable import Yawn
+@testable import YawnPower
 
 // Nothing here touches the real Mac.
 
@@ -91,13 +92,15 @@ private struct Login: LoginItem {
 
 /// Yawn, opened again and again on the same Mac.
 @MainActor private final class Launches {
-    let mac = Mac(), parts = Parts(), clock = FastClock()
+    var mac = Mac()
+    let parts = Parts(), clock = FastClock()
     let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
     var agents: [AgentKind: AgentForm] = [.claude: .app, .codex: .app]
+    lazy var blocker: any RemovableBlocking = parts
 
     /// The first thing Yawn shows about itself in this many seconds.
     func popUp(within seconds: Double, then: (Controller) async -> Void = { _ in }) async -> PopUp? {
-        let app = Controller(Pieces(agents: mac, hooks: parts, installedAgents: { self.agents }, sensors: mac, blocker: parts,
+        let app = Controller(Pieces(agents: mac, hooks: parts, installedAgents: { self.agents }, sensors: mac, blocker: blocker,
                                     phone: nil, login: Login(), clock: clock, folder: folder, sleepIsOff: { false },
                                     open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
         await app.start()
@@ -164,5 +167,34 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     mac.parts.slow = nil
     mac.agents[.codex] = nil
     #expect(await mac.popUp(within: 20) == nil, "Codex was uninstalled")
+    mac.end()
+}
+
+private struct Installed: HelperInstalling {
+    func status() -> BlockerStatus { .ready }
+    func install() async throws {}
+    func remove() async throws {}
+    func leftovers() -> Bool { true }
+}
+
+/// The helper of the Yawn before this one.
+private actor OldHelper: HelperLinking {
+    private(set) var sent: [HelperOp] = []
+    func send(_ op: HelperOp, _ connection: ConnectionEnds?) -> UInt64 { sent.append(op); return HelperWire.version - 1 }
+}
+
+/// Yawn was updated, and an agent is already working when it opens again.
+@MainActor @Test func anOldHelperNeedsThePasswordWhileAnAgentWorks() async {
+    let mac = Launches(), old = OldHelper()
+    #expect(await mac.popUp(within: 5) == nil)      // the helper worked before
+    mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(), link: old, keepLink: old))
+    mac.mac = Mac()     // its list of agents can only be read once
+    mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+    let found = await mac.popUp(within: 60) { app in
+        #expect(app.status.decision == .hold(.agentsWorking) && app.steps[.keepAwake] == .waiting)
+        let sent = await old.sent
+        #expect(sent.contains(.hold) && !sent.drop { $0 != .hold }.contains(.release), "the old helper goes on until then")
+    }
+    #expect(found == .yawn(.password))
     mac.end()
 }

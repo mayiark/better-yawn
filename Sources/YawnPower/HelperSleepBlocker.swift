@@ -30,7 +30,7 @@ public actor HelperSleepBlocker: SleepBlocking {
     private var wantsHold = false
     /// Counts what was asked for, so an old hold is never tried again after a release.
     private var request = 0
-    private var helperAnswered = true
+    private var helperAnswered = true, helperIsOld = false
 
     public init() {
         self.init(installer: AdminInstaller(), link: XPCHelperLink(service: HelperWire.installedLabel),
@@ -64,6 +64,7 @@ public actor HelperSleepBlocker: SleepBlocking {
         // One that is old or silent, usually after an app update, is replaced.
         if status == .ready, await check() == .works { return }
         try await installer.install()
+        helperIsOld = false     // during a hold, only the next one asks again
     }
 
     /// Throws `BlockerError.refused` if the helper's own limits forbid it: battery at 10% or less, even on
@@ -99,7 +100,7 @@ public actor HelperSleepBlocker: SleepBlocking {
     private func hold(_ mine: Int) async throws {
         for left in (0..<Self.holdTries).reversed() {
             do {
-                try await link.send(.hold)
+                helperIsOld = try await link.send(.hold) < HelperWire.version
                 return
             } catch HelperError.noAnswer where left > 0 && request == mine {}
         }
@@ -132,9 +133,10 @@ public actor HelperSleepBlocker: SleepBlocking {
 
     /// Asking for a release is a harmless way to check, but only while nothing is meant to be held.
     private func check() async -> Check {
-        if wantsHold { return helperAnswered ? .works : .silent }
+        if wantsHold { return !helperAnswered ? .silent : helperIsOld ? .old : .works }
         do {
-            return try await link.send(.release) >= HelperWire.version ? .works : .old
+            helperIsOld = try await link.send(.release) < HelperWire.version
+            return helperIsOld ? .old : .works
         } catch {
             return error as? HelperError == .refused ? .works : .silent
         }

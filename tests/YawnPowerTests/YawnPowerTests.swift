@@ -1078,6 +1078,31 @@ private extension HelperSleepBlocker {
         #expect(await link.sent == [.hold])
     }
 
+    /// The hold itself says which version answers it. It goes on while the user is asked for the password.
+    @Test func anOldHelperIsNoticedDuringAHold() async throws {
+        let installer = FakeInstaller(.ready), blocker = HelperSleepBlocker(installer: installer, link: link)
+        await link.set(version: HelperWire.version - 1)
+        try await blocker.setBlocked(true)
+        #expect(await blocker.status() == .notInstalled)
+        try await blocker.prepare()
+        #expect(installer.calls == ["install"])
+        #expect(await blocker.status() == .ready, "the new one is in, even before the next hold")
+        #expect(await link.sent == [.hold])
+        await link.set(version: HelperWire.version)
+        try await blocker.setBlocked(true)
+        #expect(await blocker.status() == .ready)
+    }
+
+    @Test func anOldHelperStaysOldIfTheUserSaysNotNow() async throws {
+        let installer = FakeInstaller(.ready), blocker = HelperSleepBlocker(installer: installer, link: link)
+        installer.installError = HelperError.cancelled
+        await link.set(version: HelperWire.version - 1)
+        try await blocker.setBlocked(true)
+        await #expect(throws: HelperError.cancelled) { try await blocker.prepare() }
+        #expect(await blocker.status() == .notInstalled)
+        #expect(await link.sent == [.hold])
+    }
+
     @Test func realInstallFailuresAreReported() async {
         let installer = FakeInstaller(.notInstalled, after: .notInstalled)
         installer.installError = HelperError.cancelled
