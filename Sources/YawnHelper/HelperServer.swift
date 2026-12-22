@@ -38,10 +38,11 @@ final class HelperServer: @unchecked Sendable {
 
     /// Restores normal sleep first, then starts listening.
     func start(listening: Bool = true) {
-        queue.sync {
+        // As a work item, because Swift would build the length of this file's path into the helper for a plain closure.
+        queue.sync(execute: DispatchWorkItem { [self] in
             work { lease.recover() }
             if leaving != nil { lookForApp(in: 0) }
-        }
+        })
         guard listening else { return }
         xpc_connection_set_target_queue(listener, queue)
         xpc_connection_set_event_handler(listener) { [weak self] event in
