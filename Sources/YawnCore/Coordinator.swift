@@ -1,0 +1,549 @@
+import Foundation
+import Observation
+
+/// The time, and a way to wait. Tests use a fake one.
+public protocol TimeKeeping: Sendable {
+    /// What the clock says. It can be corrected at any moment, so nothing here measures time with it.
+    var now: Date { get }
+    /// Seconds that ignore such corrections. Time asleep counts, as in the helper: a limit may come early, never late.
+    var steady: Double { get }
+    /// Seconds this Mac has spent asleep since it started up. Growing means it really slept.
+    var timeAsleep: Double { get }
+    func sleep(_ seconds: Double) async throws
+}
+
+public struct SystemClock: TimeKeeping {
+    public init() {}
+    public var now: Date { Date() }
+    public var steady: Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+    /// The first clock keeps counting during sleep, the second doesn't.
+    public var timeAsleep: Double { steady - Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }
+    /// The continuous clock also counts time spent asleep, so an overdue wait ends as soon as the Mac wakes.
+    public func sleep(_ seconds: Double) async throws {
+        try await Task.sleep(for: .seconds(seconds), tolerance: .seconds(0.5), clock: .continuous)
+    }
+}
+
+/// Ties the app together: listens to the agents, the iPhone and the Mac, asks `decide`, and acts on the answer.
+///
+/// It runs on the main actor on purpose. If the app hangs, the renewals stop and the blocker restores normal sleep.
+@MainActor @Observable public final class Coordinator {
+    public private(set) var status = YawnStatus()
+    /// Runs after every change of `status`.
+    @ObservationIgnored public var statusChanged: () -> Void = {}
+
+    /// Whether a genuine message from the iPhone has ever arrived.
+    public var heardFromPhone: Bool { saved.heardFromPhone }
+
+    /// After pairing with new keys, only a new message counts.
+    public func forgetPhone() { saved.heardFromPhone = false }
+
+    /// Whether opening at login was already turned on once. After that it is the user's choice, so Yawn leaves it alone.
+    public var loginItemWasSet: Bool {
+        get { saved.loginItemWasSet }
+        set { saved.loginItemWasSet = newValue }
+    }
+
+    /// Whether the user reached the end of setup, perhaps after skipping steps.
+    public var setupWasFinished: Bool {
+        get { saved.setupWasFinished }
+        set { saved.setupWasFinished = newValue }
+    }
+
+    /// The setup steps that were done at some time, by name. If one of these stops working the user wants to know.
+    public var stepsThatWorked: Set<String> {
+        get { saved.stepsThatWorked }
+        set { saved.stepsThatWorked = newValue }
+    }
+
+    public var settings: YawnSettings {
+        get { saved.settings }
+        set {
+            let old = saved.settings
+            saved.settings = newValue
+            if old.wakesFromPhone != newValue.wakesFromPhone { switchPhone() }
+            recheck()
+        }
+    }
+
+    // Everything it listens to and controls.
+    @ObservationIgnored private let agents: any AgentMonitoring
+    @ObservationIgnored private let phone: any PhoneLinking
+    @ObservationIgnored private let sensors: any MacSensing
+    @ObservationIgnored private let blocker: any SleepBlocking
+    @ObservationIgnored private let clock: any TimeKeeping
+    @ObservationIgnored private let file: URL
+
+    // What it knows. Times are `clock.steady`, except where they come from outside or are compared with such a date.
+    private var saved: Saved { didSet { if saved != oldValue { save() } } }
+    @ObservationIgnored private var sessions: [AgentSession] = []
+    @ObservationIgnored private var agentsHeard = 0.0       // in `awake` time
+    @ObservationIgnored private var mac: MacState?          // nil until the first reading, or if readings stop
+    @ObservationIgnored private var hotSince: Double?       // when the heat became serious
+    @ObservationIgnored private var phoneSeen: Double?
+    @ObservationIgnored private var wasOnline = false       // stays false if the iPhone part isn't set up
+    @ObservationIgnored private var offlineSince: Double?
+    @ObservationIgnored private var problems: [Part: String] = [:]
+
+    // What it is doing.
+    @ObservationIgnored private var held = false            // a block may be in place
+    @ObservationIgnored private var midHold = false         // so sleeping now would be in the middle of one
+    /// The last check before the Mac slept in the middle of a hold. That ends the hold: a Mac that was put to sleep must
+    /// not stay awake in a bag because an agent never finished. It holds again once someone is back at the Mac, or
+    /// uses the iPhone.
+    @ObservationIgnored private var sleptAnyway: Date?
+    @ObservationIgnored private var lastCheck = Date.distantPast
+    @ObservationIgnored private var asleepAtLastCheck = 0.0
+    @ObservationIgnored private var releasedAt: Double?
+    @ObservationIgnored private var releaseConfirmed = true
+    @ObservationIgnored private var failingSince: Double?   // holding
+    @ObservationIgnored private var releaseFailures = 0
+    /// Holding doesn't work, so the Mac may sleep. It is tried again once a minute, and as soon as the lid, the charger,
+    /// the iPhone or the user changes something. If the Mac did sleep, only such a change starts it again.
+    @ObservationIgnored private var gaveUp = false
+    @ObservationIgnored private var lastTry = -Double.infinity
+    @ObservationIgnored private var asleepAtLastTry = 0.0
+    @ObservationIgnored private var tryAgain = false
+    /// The safety limit that let the Mac sleep. It sticks while the lid stays closed. Otherwise a Mac that cooled
+    /// down, or gained 1% while asleep, would start again by itself and go round in circles.
+    @ObservationIgnored private var stopped: SleepReason?
+    @ObservationIgnored private var quitting = false
+    @ObservationIgnored private var mayAskForSleep = true
+
+    /// The latest start or stop of the iPhone part. Each one waits for the one before.
+    @ObservationIgnored private var phoneSwitch: Task<Void, Never>?
+    @ObservationIgnored private var listeners: [Task<Void, Never>] = []
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var changed = false
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var sleeper: Task<Void, Never>?
+    @ObservationIgnored private var activity: (any NSObjectProtocol)?
+
+    /// The blocker needs a renewal every 10 s.
+    private static let renewal = 8.0
+    /// macOS restarts a crashed helper after about 10 s, so a shorter gap is no reason to let the Mac sleep.
+    private static let longestOutage = 30.0
+    private static let retry = 60.0
+    /// Time awake without a sign of life from whatever watches the agents. Then its last news counts no more, or a stuck
+    /// "working" would keep a closed Mac awake for good.
+    private static let longestSilence = 600.0
+    private static let blind = "Yawn can't see your agents any more. Reopen Yawn."
+    /// macOS may take up to 30 s to fall asleep, because it waits for slow apps.
+    private static let timeToFallAsleep = 40.0
+    /// Heat often jumps for a moment when the lid closes. Only heat that lasts counts, unless it is critical.
+    private static let heatMustLast = 60.0
+    /// On battery with the lid closed, there is no point in waiting longer for an iPhone that can't get through.
+    private static let longestOffline = 300.0
+    /// A dead connection is found within 2 s, and usually repaired in the next one.
+    private static let timeToCheckPhone = 3.0
+
+    public init(agents: any AgentMonitoring, phone: any PhoneLinking, sensors: any MacSensing, blocker: any SleepBlocking,
+                clock: any TimeKeeping = SystemClock(), file: URL = Coordinator.defaultFile) {
+        self.agents = agents; self.phone = phone; self.sensors = sensors; self.blocker = blocker
+        self.clock = clock; self.file = file
+        saved = (try? Data(contentsOf: file)).map(Saved.init) ?? Saved()
+        status.lastSleep = saved.lastSleep
+    }
+
+    /// Call once.
+    public func start() async {
+        listeners = [
+            Task { [agents] in
+                for await new in agents.sessions() { agentsChanged(to: new) }
+                lost(.agents, Self.blind)
+            },
+            Task { [sensors] in
+                for await new in sensors.states() { macChanged(to: new) }
+                lost(.sensors, "Yawn can't read the lid and battery any more. Reopen Yawn.")
+            },
+            Task { [phone] in
+                for await event in phone.events() { heard(event) }
+            },
+        ]
+        if settings.wakesFromPhone { switchPhone() }
+        await phoneSwitch?.value
+    }
+
+    /// Follows the setting. Off closes the connection and forgets what the iPhone asked for.
+    private func switchPhone() {
+        guard !listeners.isEmpty, !quitting else { return }
+        let isOn = settings.wakesFromPhone
+        if !isOn { phoneSeen = nil; wasOnline = false; offlineSince = nil }
+        let answer: @Sendable (PhoneEvent) async -> PhoneReply = { [weak self] event in
+            await self?.reply(to: event) ?? PhoneReply(battery: 0, charging: false, agents: [], lastSleep: nil)
+        }
+        phoneSwitch = Task { [phone, before = phoneSwitch] in
+            await before?.value
+            if isOn { await phone.start(answer: answer) } else { await phone.stop() }
+        }
+    }
+
+    /// Checks everything again, for example after the user approved the helper.
+    public func recheck() { gaveUp = false; act() }
+
+    /// Call before quitting and wait for it. Gives sleep back to macOS.
+    /// False means the blocker never confirmed it, so its own 15 s limit has to do it.
+    /// With the lid closed it also asks for sleep, except while the Mac is shutting down.
+    @discardableResult public func stop(macIsShuttingDown: Bool = false) async -> Bool {
+        quitting = true
+        mayAskForSleep = !macIsShuttingDown
+        listeners.forEach { $0.cancel() }
+        timer?.cancel()
+        sleeper?.cancel()
+        releaseFailures = 0
+        if !releaseConfirmed { held = true }    // an earlier release may have failed, so try again
+        act()
+        await worker?.value
+        await sleeper?.value
+        await phoneSwitch?.value
+        await phone.stop()
+        return releaseConfirmed
+    }
+
+    // MARK: - Something changed
+
+    private func agentsChanged(to new: [AgentSession]) {
+        agentsHeard = awake
+        guard new != sessions || problems[.agents] != nil else { return }
+        sessions = new; problems[.agents] = nil
+        act()
+    }
+
+    private func macChanged(to new: MacState) {
+        let old = mac
+        mac = new
+        switch new.heat {
+        case .normal, .warm: hotSince = nil
+        case .serious: hotSince = hotSince ?? clock.steady
+        case .critical: hotSince = -.infinity
+        }
+        if new.lidClosedSince == nil {
+            stopSleeper()
+            if old?.lidClosedSince != nil { sleptAnyway = nil }
+        }
+        if (old?.lidClosedSince == nil) != (new.lidClosedSince == nil) || old?.onBattery != new.onBattery
+            || old?.screenOnSince != new.screenOnSince { gaveUp = false }
+        if let old, old.lidClosedSince == nil, new.lidClosedSince != nil, !held, case .allowSleep(let reason) = refresh() {
+            // macOS sleeps by itself when the lid closes, unless the lid closed just before the block was gone.
+            saved.lastSleep = reason
+            if let releasedAt, clock.steady - releasedAt < 5 { fallAsleep() }
+        }
+        act()
+    }
+
+    private func heard(_ event: PhoneEvent) {
+        guard settings.wakesFromPhone else { return }   // the last news of a connection that is closing
+        switch event {
+        case .wake(let date): phoneUsed(at: date)
+        case .connected(let online): connectionChanged(online)
+        }
+    }
+
+    /// The same press may come twice: once by itself and once with the question for an answer.
+    private func phoneUsed(at date: Date) {
+        // The iPhone's clock may be a little ahead.
+        let age = max(0, clock.now.timeIntervalSince(date)), seen = clock.steady - age
+        phoneSeen = max(seen, phoneSeen ?? seen)
+        saved.heardFromPhone = true
+        noticeSleep()
+        // Once the Mac was let go, using the iPhone may start a new hold, even after a limit.
+        if age < settings.phoneMinutes * 60 {
+            sleptAnyway = nil
+            if !held { stopped = nil; gaveUp = false }
+        }
+        if !held, mac?.lidClosedSince != nil, case .allowSleep(let reason) = refresh() {
+            saved.lastSleep = reason
+            // The iPhone woke the Mac but a limit forbids holding it. macOS should fall asleep again by itself, after
+            // the answer went out. If it doesn't, ask.
+            if sleeper == nil, reason != .turnedOff { fallAsleep(after: Self.timeToFallAsleep) }
+        }
+        act()
+    }
+
+    private func connectionChanged(_ online: Bool) {
+        if online { wasOnline = true; offlineSince = nil }
+        else if wasOnline { offlineSince = offlineSince ?? clock.steady }
+        act()
+    }
+
+    private func lost(_ part: Part, _ problem: String) {
+        guard !quitting else { return }
+        if part == .agents { sessions = [] } else { mac = nil }
+        problems[part] = problem
+        act()
+    }
+
+    private func reply(to event: PhoneEvent) async -> PhoneReply {
+        if !quitting { heard(event) }
+        while let worker { await worker.value }     // so it never promises a hold that then fails
+        let decision = refresh()
+        var reply = PhoneReply(battery: status.mac.batteryPercent, charging: !status.mac.onBattery,
+                               agents: status.workingAgents, lastSleep: saved.lastSleep)
+        let lidOpen = mac != nil && mac?.lidClosedSince == nil
+        reply.awake = lidOpen || (decision.isHold && held && failingSince == nil)
+        return reply
+    }
+
+    // MARK: - Deciding
+
+    private func noticeSleep() {
+        if midHold, clock.timeAsleep - asleepAtLastCheck > 1 { sleptAnyway = lastCheck; midHold = false }
+        asleepAtLastCheck = clock.timeAsleep
+        lastCheck = clock.now
+    }
+
+    /// Works out what should happen now and updates the screens. Changes nothing on the Mac.
+    @discardableResult private func refresh() -> Decision {
+        let now = clock.now, steady = clock.steady
+        func date(_ time: Double) -> Date { now.addingTimeInterval(time - steady) }
+        var decision = Decision.allowSleep(quitting ? .turnedOff : .agentsDone)
+        if let mac, !quitting {
+            noticeSleep()
+            if !sessions.isEmpty, awake - agentsHeard >= Self.longestSilence { sessions = []; problems[.agents] = Self.blind }
+            // If the clock was turned back, count from now rather than from the future.
+            for i in sessions.indices where sessions[i].since > now { sessions[i].since = now }
+            if let slept = sleptAnyway, let on = mac.screenOnSince, on > slept { sleptAnyway = nil }
+            if mac.lidClosedSince == nil { stopped = nil }
+            if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
+
+            var limited = mac
+            if mac.heat == .serious, let hotSince, steady - hotSince < Self.heatMustLast { limited.heat = .warm }
+            decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: limited, settings: settings, now: now)
+
+            if decision == .hold(.phoneInUse) || decision == .hold(.waitingForYou), mac.lidClosedSince != nil, mac.onBattery,
+               let offlineSince, steady - offlineSince >= Self.longestOffline {
+                decision = .allowSleep(.agentsDone)
+            }
+
+            if mac.lidClosedSince != nil {
+                switch decision {
+                case .allowSleep(let reason) where [.batteryFloor, .heat].contains(reason): stopped = reason
+                case .hold: if let stopped { decision = .allowSleep(stopped) }
+                case .allowSleep: break
+                }
+            }
+            if decision == .allowSleep(.agentsDone) { sleptAnyway = nil }
+            if decision.isHold {
+                if sleptAnyway != nil { decision = .allowSleep(.choseSleep) }
+                else if gaveUp { decision = .allowSleep(.yawnFailed) }
+                else { midHold = true }
+            }
+        }
+        let working = AgentKind.allCases.filter { kind in
+            sessions.contains { $0.agent == kind && ($0.state == .working || $0.runningCommands > 0) }
+        }
+        var new = YawnStatus(decision: decision, workingAgents: working, mac: mac ?? status.mac, lastSleep: saved.lastSleep,
+                             problem: Part.allCases.lazy.compactMap { self.problems[$0] }.first)
+        new.questions = sessions.compactMap(\.question)
+        if new != status { status = new; statusChanged() }
+        return decision
+    }
+
+    // MARK: - Acting
+
+    /// One change to the block at a time. News that arrives meanwhile is handled right after.
+    private func act() {
+        refresh()
+        changed = true
+        guard worker == nil else { return }
+        worker = Task {
+            while changed {
+                changed = false
+                let decision = refresh()
+                let again = tryAgain && decision == .allowSleep(.yawnFailed)
+                tryAgain = false
+                if decision.isHold || again { await hold() } else if held { await letGo() }
+                if case .allowSleep(let reason) = decision, reason != .yawnFailed, !held { gaveUp = false }
+                refresh()
+            }
+            worker = nil
+            setTimer()
+        }
+    }
+
+    /// Only runs while there is something to renew or retry. Otherwise nothing ticks.
+    private func setTimer() {
+        timer?.cancel()
+        guard !quitting else { return }
+        let retrying = !held && status.decision == .allowSleep(.yawnFailed)
+        guard held || retrying else { return }
+        let wait = if retrying { min(Self.retry, max(0, Self.retry - (clock.steady - lastTry))) }
+            else if failingSince != nil && status.decision.isHold { 1.0 }
+            else { Self.renewal }
+        timer = Task {
+            do { try await clock.sleep(wait) } catch { return }
+            guard !Task.isCancelled else { return }
+            if retrying {
+                guard clock.timeAsleep - asleepAtLastTry < 1 else { return }
+                tryAgain = true
+            }
+            act()
+        }
+    }
+
+    private func hold() async {
+        stopSleeper()
+        held = true; releaseConfirmed = false
+        // Without this, macOS slows down the timers of an app with no windows, and renewals could come too late.
+        activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                                     reason: "Keeping the Mac awake")
+        do {
+            try await blocker.setBlocked(true)
+            if gaveUp { gaveUp = false; changed = true }
+            failingSince = nil; releaseFailures = 0
+            problems[.hold] = nil; problems[.release] = nil; problems[.sleep] = nil
+        } catch {
+            let since = failingSince ?? clock.steady
+            failingSince = since
+            if error as? BlockerError == .refused {
+                gaveUp = true
+                problems[.hold] = "Yawn's helper stopped keeping your Mac awake, to protect it."
+            } else if error as? BlockerError == .notOnScreen {
+                gaveUp = true
+                problems[.hold] = "Yawn only keeps your Mac awake while your account is the one on screen."
+            } else {
+                problems[.hold] = "Yawn can't keep your Mac awake, so it sleeps as usual."
+                if clock.steady - since >= Self.longestOutage { gaveUp = true }
+            }
+            guard gaveUp else { return }
+            lastTry = clock.steady; asleepAtLastTry = clock.timeAsleep
+            await letGo()
+        }
+    }
+
+    private func letGo() async {
+        // A Mac that falls asleep on a dead connection can't be woken, so it is tested while the Mac still can't sleep.
+        if wasOnline, mac?.lidClosedSince != nil, releaseFailures == 0, !quitting {
+            phone.check()
+            try? await clock.sleep(Self.timeToCheckPhone)
+            if refresh().isHold { changed = true; return }
+        }
+        do {
+            try await blocker.setBlocked(false)
+            releaseConfirmed = true
+            problems[.release] = nil
+            // The blocker is back after an outage, so try it once more instead of sleeping in the middle of the work.
+            if gaveUp, releaseFailures > 0 { releaseFailures = 0; tryAgain = true; changed = true; return }
+        } catch {
+            problems[.release] = "Yawn couldn't let your Mac sleep. It should be able to again in about 15 seconds."
+            releaseFailures += 1
+            if quitting {
+                if releaseFailures < 3 { try? await clock.sleep(1); changed = true; return }
+            } else if releaseFailures < 5 {
+                return  // tried again at the next renewal. After four, the blocker's own 15 s limit has restored sleep.
+            }
+        }
+        let failure = gaveUp ? whyHoldingFailed() : nil
+        held = false; midHold = false; failingSince = nil; releaseFailures = 0
+        releasedAt = clock.steady
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+        // The iPhone or an agent may have asked for the Mac during the release.
+        if refresh().isHold { changed = true; return }
+        fallAsleep(failure: failure)
+    }
+
+    private var awake: Double { clock.steady - clock.timeAsleep }
+
+    /// The blocker only says no, so this works out which of its limits it was, if any.
+    private func whyHoldingFailed() -> SleepReason? {
+        if status.mac.heat == .critical { return .heat }
+        if status.mac.batteryPercent <= 10 { return .batteryFloor }    // on the charger too
+        return nil
+    }
+
+    /// A Mac whose lid is already closed stays awake after the release until it is asked to sleep. Asking works even
+    /// if another app blocks idle sleep. It asks again only if the Mac didn't sleep at all, so it can't put a Mac that
+    /// has just woken back to sleep. Stops when the lid opens or a new hold starts. News of the lid can come late, above
+    /// all when the lid woke the Mac, so it looks before every try.
+    private func fallAsleep(after delay: Double = 0, failure: SleepReason? = nil) {
+        stopSleeper()
+        guard mac?.lidClosedSince != nil, mayAskForSleep else { return }
+        if let failure { saved.lastSleep = failure }
+        else if case .allowSleep(let reason) = refresh() { saved.lastSleep = reason }
+        let before = clock.timeAsleep
+        sleeper = Task {
+            func stillAwake() -> Bool { !Task.isCancelled && clock.timeAsleep - before < 1 }
+            if delay > 0 { try? await clock.sleep(delay) }
+            var tries = 0
+            while stillAwake() {
+                if await sensors.lidIsClosed(), !Task.isCancelled { try? await blocker.sleepNow() }
+                if quitting { return }
+                tries += 1
+                if gaveUp, !Task.isCancelled { sleeper = nil; return }  // holding is tried again first
+                if stillAwake() { try? await clock.sleep(tries < 3 ? Self.timeToFallAsleep : 600) }
+                if stillAwake() {
+                    problems[.sleep] = "Your Mac stayed awake with the lid closed. Another app may be keeping it awake."
+                    refresh()
+                }
+            }
+            guard !Task.isCancelled else { return }
+            problems[.sleep] = nil
+            sleeper = nil
+            refresh()
+        }
+    }
+
+    private func stopSleeper() {
+        sleeper?.cancel()
+        sleeper = nil
+    }
+
+    // MARK: - Remembering
+
+    private struct Saved: Codable, Equatable {
+        var settings = YawnSettings()
+        var lastSleep: SleepReason?
+        var heardFromPhone = false
+        var loginItemWasSet = false
+        var setupWasFinished = false
+        var stepsThatWorked: Set<String> = []
+
+        init() {}
+
+        init(from decoder: any Decoder) throws {
+            let saved = try decoder.container(keyedBy: CodingKeys.self)
+            settings = (try? saved.decode(YawnSettings.self, forKey: .settings)) ?? YawnSettings()
+            lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
+            heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
+            setupWasFinished = (try? saved.decode(Bool.self, forKey: .setupWasFinished)) ?? false
+            stepsThatWorked = (try? saved.decode(Set<String>.self, forKey: .stepsThatWorked)) ?? []
+            loginItemWasSet = (try? saved.decode(Bool.self, forKey: .loginItemWasSet)) ?? false
+        }
+
+        init(_ data: Data) {
+            if let saved = try? JSONDecoder().decode(Saved.self, from: data) { self = saved; return }
+            // The file is damaged. Pick out every simple `"name": value` that is still whole.
+            let text = String(decoding: data, as: UTF8.self)
+            var whole: [Substring: String] = [:]
+            for match in text.matches(of: /"(\w+)"\s*:\s*(true|false|-?[0-9]+(?:\.[0-9]+)?|"\w*")\s*[,}]/) {
+                whole[match.1] = "\"\(match.1)\":\(match.2)"
+            }
+            if whole["enabled"] == nil, text.contains("\"enabled\"") { whole["enabled"] = "\"enabled\":false" }
+            let found = Data("{\(whole.values.joined(separator: ","))}".utf8)
+            if let saved = try? JSONDecoder().decode(Saved.self, from: found) { self = saved }
+            if let found = try? JSONDecoder().decode(YawnSettings.self, from: found) { settings = found }
+        }
+    }
+
+    public nonisolated static var defaultFile: URL {
+        URL.applicationSupportDirectory.appending(path: "Yawn/state.json")
+    }
+
+    private func save() {
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+            problems[.saving] = nil
+        } catch {
+            problems[.saving] = "Yawn couldn't save your settings."
+        }
+    }
+
+    /// What can go wrong, most important first.
+    private enum Part: CaseIterable { case sensors, release, hold, sleep, agents, saving }
+}
+
+private extension Decision {
+    var isHold: Bool { if case .hold = self { true } else { false } }
+}

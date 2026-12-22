@@ -1,0 +1,896 @@
+import Foundation
+import os
+import Testing
+@testable import YawnCore
+
+// MARK: - Fakes. Nothing here touches the real Mac.
+
+private struct Broken: Error {}
+
+@MainActor private final class FakeBlocker: SleepBlocking {
+    enum Call: Equatable { case block, release, sleep }
+    var calls: [Call] = []
+    var failBlock = false, refuses = false, failRelease = false, failSleep = false, otherUser = false
+    var state = BlockerStatus.ready
+    var ignoresSleep = false    // macOS says yes but stays awake
+    var fallsAsleep: () -> Void = {}
+    /// Runs in the middle of a call, to test news that arrives at the worst moment.
+    var during: [Call: () async -> Void] = [:]
+
+    func status() async -> BlockerStatus { state }
+    func prepare() async throws {}
+    func setBlocked(_ blocked: Bool) async throws { try await run(blocked ? .block : .release, fails: blocked ? failBlock : failRelease) }
+    func sleepNow() async throws { try await run(.sleep, fails: failSleep) }
+    private func run(_ call: Call, fails: Bool) async throws {
+        calls.append(call)
+        await during.removeValue(forKey: call)?()
+        if call == .block, refuses { throw BlockerError.refused }
+        if call == .block, otherUser { throw BlockerError.notOnScreen }
+        if fails { throw Broken() }
+        if call == .sleep, !ignoresSleep { fallsAsleep() }
+    }
+    func count(_ call: Call) -> Int { calls.filter { $0 == call }.count }
+}
+
+private final class FakeClock: TimeKeeping, @unchecked Sendable {
+    private let lock = NSLock()
+    private var time = Date(timeIntervalSince1970: 1_800_000_000)
+    private var running = 5000.0, asleep = 0.0
+    private var sleepers: [UUID: (until: Double, wake: CheckedContinuation<Void, any Error>)] = [:]
+
+    var now: Date { lock.withLock { time } }
+    var steady: Double { lock.withLock { running } }
+    var timeAsleep: Double { lock.withLock { asleep } }
+    var waiting: Int { lock.withLock { sleepers.count } }
+
+    func sleep(_ seconds: Double) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { wake in
+                let cancelled = lock.withLock {
+                    if !Task.isCancelled { sleepers[id] = (running + seconds, wake) }
+                    return Task.isCancelled
+                }
+                if cancelled { wake.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            lock.withLock { sleepers.removeValue(forKey: id) }?.wake.resume(throwing: CancellationError())
+        }
+    }
+
+    /// The Mac sleeps, then wakes.
+    func nap(_ seconds: Double) {
+        lock.withLock { asleep += seconds }
+        jump(seconds)
+    }
+    /// Someone sets the clock. No time passes.
+    func correct(_ seconds: Double) { lock.withLock { time += seconds; corrected += seconds } }
+    private(set) var corrected = 0.0
+    /// Moves the time in one go.
+    func jump(_ seconds: Double) {
+        let due = lock.withLock {
+            time += seconds; running += seconds
+            let due = sleepers.filter { $0.value.until <= running }
+            due.keys.forEach { sleepers.removeValue(forKey: $0) }
+            return due
+        }
+        due.values.forEach { $0.wake.resume() }
+    }
+}
+
+/// A stream and the end that feeds it.
+private struct Feed<Value: Sendable>: Sendable {
+    let stream: AsyncStream<Value>, input: AsyncStream<Value>.Continuation
+    init() { (stream, input) = AsyncStream.makeStream() }
+}
+private struct FakeAgents: AgentMonitoring {
+    let feed = Feed<[AgentSession]>()
+    var input: AsyncStream<[AgentSession]>.Continuation { feed.input }
+    func sessions() -> AsyncStream<[AgentSession]> { feed.stream }
+}
+private struct FakeSensors: MacSensing {
+    let feed = Feed<MacState>()
+    var input: AsyncStream<MacState>.Continuation { feed.input }
+    func states() -> AsyncStream<MacState> { feed.stream }
+    /// How the lid really is, even before the news of it arrives.
+    let closed = OSAllocatedUnfairLock(initialState: false)
+    func lidIsClosed() async -> Bool { closed.withLock { $0 } }
+}
+@MainActor private final class FakePhone: PhoneLinking {
+    let feed = Feed<PhoneEvent>()
+    var input: AsyncStream<PhoneEvent>.Continuation { feed.input }
+    var ask: (@Sendable (PhoneEvent) async -> PhoneReply)?
+    nonisolated func events() -> AsyncStream<PhoneEvent> { feed.stream }
+    var starts = 0
+    func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async { starts += 1; ask = answer }
+    func stop() async { ask = nil }
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    nonisolated var checks: Int { count.withLock { $0 } }
+    nonisolated func check() { count.withLock { $0 += 1 } }
+}
+
+/// A Mac to play with. Starts awake, lid open, plugged in, with nothing running.
+@MainActor private final class World {
+    let clock = FakeClock(), blocker = FakeBlocker(), agents = FakeAgents(), sensors = FakeSensors(), phone = FakePhone()
+    let file: URL
+    let yawn: Coordinator
+    var mac = MacState()
+
+    init(file: URL? = nil) async {
+        self.file = file ?? FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json")
+        blocker.fallsAsleep = { [clock] in clock.nap(100) }
+        yawn = Coordinator(agents: agents, phone: phone, sensors: sensors, blocker: blocker, clock: clock, file: self.file)
+        await yawn.start()
+        sensors.input.yield(mac)
+        await settle()
+    }
+    deinit { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+    /// Lets everything that is ready run. News in the middle of a call settles inside another settle, so that one is shorter.
+    func settle(_ turns: Int = 300) async { for _ in 0..<turns { await Task.yield() } }
+    /// Time passing normally, second by second.
+    func wait(_ seconds: Int) async {
+        for second in 1...max(1, seconds) {
+            clock.jump(1)
+            if second.isMultiple(of: 60) { repeatAgents() }
+            for _ in 0..<12 { await Task.yield() }
+        }
+        await settle()
+    }
+    /// Hours awake, in steps of six minutes. Whatever watches the agents repeats its list, unless it is `stuck`.
+    func hours(_ count: Double, stuck: Bool = false) async {
+        for _ in 0..<Int((count * 10).rounded()) { clock.jump(360); if !stuck { repeatAgents() }; await settle(40) }
+    }
+    private var sessions: [AgentSession] = [], correctedBefore = 0.0
+    /// The dates in it follow a corrected clock, like the real ones.
+    private func repeatAgents() {
+        agents.input.yield(sessions.map { var same = $0; same.since += clock.corrected - correctedBefore; return same })
+    }
+    func change(_ edit: (inout MacState) -> Void) {
+        edit(&mac)
+        lidReally(closed: mac.lidClosedSince != nil)
+        sensors.input.yield(mac)
+    }
+    /// The lid moves, but Yawn hasn't heard yet.
+    func lidReally(closed: Bool) { sensors.closed.withLock { $0 = closed } }
+    func lid(closed: Bool, turns: Int = 300) async { change { $0.lidClosedSince = closed ? clock.now : nil }; await settle(turns) }
+    func agent(_ kind: AgentKind = .claude, _ state: AgentSession.State?) async {
+        sessions = state.map { [AgentSession(id: "a", agent: kind, state: $0, since: clock.now)] } ?? []
+        correctedBefore = clock.corrected
+        agents.input.yield(sessions)
+        await settle()
+    }
+    func pressWake(turns: Int = 300) async { phone.input.yield(.wake(clock.now)); await settle(turns) }
+    /// An agent works with the lid closed.
+    func workWithLidClosed() async { await agent(.working); await lid(closed: true) }
+    func agent(_ state: AgentSession.State?) async { await agent(.claude, state) }
+}
+
+// MARK: - The normal day
+
+@MainActor struct CoordinatorTests {
+    @Test(arguments: AgentKind.allCases) func holdsRenewsAndSleepsOnce(kind: AgentKind) async {
+        let w = await World()
+        #expect(w.blocker.calls.isEmpty && w.clock.waiting == 0)
+        await w.agent(kind, .working)
+        await w.lid(closed: true)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.yawn.status.workingAgents == [kind])
+
+        w.blocker.calls = []
+        await w.wait(60)
+        #expect(w.blocker.count(.block) >= 6 && w.blocker.count(.block) <= 8)
+
+        w.blocker.calls = []
+        await w.agent(kind, nil)
+        #expect(w.blocker.calls == [.release, .sleep])
+        #expect(w.yawn.status.lastSleep == .agentsDone)
+        // Nothing ticks once the Mac may sleep, and it is never asked to sleep again.
+        #expect(w.clock.waiting == 0)
+        await w.wait(300)
+        #expect(w.blocker.calls == [.release, .sleep])
+    }
+
+    @Test func lidOpenOnlyReleases() async {
+        let w = await World()
+        await w.agent(.working)
+        await w.agent(nil)
+        #expect(w.blocker.calls.last == .release && w.blocker.count(.sleep) == 0)
+    }
+
+    @Test func graceRunsOutByItself() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.agent(.waitingForUser)
+        await w.wait(290)
+        #expect(w.yawn.status.decision == .hold(.waitingForYou) && w.blocker.count(.sleep) == 0)
+        await w.wait(20)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    @Test func closingTheLidWithNothingRunningLeavesItToMacOS() async {
+        let w = await World()
+        await w.lid(closed: true)
+        #expect(w.blocker.calls.isEmpty && w.yawn.status.lastSleep == .agentsDone)
+    }
+
+    // MARK: - Waking from the iPhone
+
+    @Test func wakeHoldsAtOnceEvenAfterANightAsleep() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        w.blocker.calls = []
+        w.clock.nap(9 * 3600)
+        await w.pressWake()     // no time passes
+        #expect(w.blocker.calls == [.block] && w.yawn.status.decision == .hold(.phoneInUse))
+        let reply = await w.phone.ask?(.wake(w.clock.now))
+        #expect(reply?.awake == true && reply?.lastSleep == .agentsDone && reply?.charging == true)
+        await w.wait(310)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    @Test func theAnswerKnowsAboutThePressItAnswers() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        // The question comes first, and the press itself a moment later.
+        let press = PhoneEvent.wake(w.clock.now)
+        let reply = await w.phone.ask?(press)
+        #expect(reply?.awake == true && w.blocker.calls.last == .block)
+        let releases = w.blocker.count(.release)
+        w.phone.input.yield(press)
+        await w.settle()
+        #expect(w.blocker.count(.release) == releases && w.yawn.status.decision == .hold(.phoneInUse))
+    }
+
+    @Test func wakeWhileTheSleepRequestIsStillRunning() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        // The Mac sleeps inside the call, and the iPhone wakes it before the call returns.
+        w.blocker.during[.sleep] = {
+            w.clock.nap(3600)
+            await w.pressWake(turns: 50)
+            #expect(w.blocker.calls.last == .block)
+        }
+        w.blocker.failSleep = true
+        await w.agent(nil)
+        await w.wait(60)
+        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.problem == nil)
+    }
+
+    @Test func agentFinishesInTheSameSecondAsAPress() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.during[.release] = { await w.pressWake(turns: 50) }
+        await w.agent(nil)
+        #expect(w.blocker.count(.sleep) == 0 && w.blocker.calls.last == .block)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+    }
+
+    @Test func theConnectionIsTestedBeforeSleepButNeverHoldsItUp() async {
+        let w = await World()
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        #expect(w.phone.checks == 1 && w.blocker.count(.release) == 0)
+        await w.wait(3)
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep] && w.phone.checks == 1)
+    }
+
+    @Test func aPressDuringTheConnectionTestKeepsTheMacAwake() async {
+        let w = await World()
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        await w.pressWake()
+        await w.wait(5)
+        #expect(w.blocker.count(.release) == 0 && w.yawn.status.decision == .hold(.phoneInUse))
+    }
+
+    @Test func anOldPressDoesNothing() async {
+        let w = await World()
+        await w.lid(closed: true)
+        w.phone.input.yield(.wake(w.clock.now.addingTimeInterval(-3600)))
+        await w.settle()
+        #expect(w.blocker.calls.isEmpty)
+    }
+
+    @Test func anIPhoneClockThatIsAheadStillWorks() async {
+        let w = await World()
+        await w.lid(closed: true)
+        w.phone.input.yield(.wake(w.clock.now.addingTimeInterval(150)))
+        await w.settle()
+        #expect(w.blocker.calls == [.block])
+        await w.wait(310)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    // MARK: - The lid at bad moments
+
+    @Test func lidOpenedDuringTheRelease() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.during[.release] = { await w.lid(closed: false, turns: 50) }
+        await w.agent(nil)
+        #expect(w.blocker.count(.sleep) == 0)
+    }
+
+    /// The lid opens, but the news of it is late.
+    @Test func neverSleepsAMacWhoseLidWasJustOpened() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.during[.release] = { w.lidReally(closed: false) }
+        await w.agent(nil)
+        #expect(w.blocker.calls.last == .release)
+        await w.lid(closed: false)
+        #expect(w.blocker.count(.sleep) == 0 && w.clock.waiting == 0)
+
+        // The lid closes during the connection test, and opening it wakes the Mac before that test ends.
+        let v = await World()
+        v.phone.input.yield(.connected(true))
+        v.change { $0.batteryPercent = 9 }
+        v.blocker.refuses = true
+        await v.agent(.working)
+        await v.wait(61)                // tried again after a minute, and the test runs only with a closed lid
+        await v.lid(closed: true)
+        v.lidReally(closed: false)
+        v.clock.nap(600)
+        await v.settle()
+        #expect(v.blocker.count(.release) >= 1 && v.blocker.count(.sleep) == 0)
+    }
+
+    /// The lid moves and is closed again before Yawn hears anything, so no news comes.
+    @Test func aLidThatOnlyLookedOpenIsAskedAgain() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.lidReally(closed: false)
+        await w.agent(nil)
+        #expect(w.blocker.count(.sleep) == 0)
+        w.lidReally(closed: true)
+        await w.wait(45)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    @Test func lidClosedDuringTheRelease() async {
+        let w = await World()
+        await w.agent(.working)
+        w.blocker.during[.release] = { await w.lid(closed: true, turns: 50) }
+        await w.agent(nil)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    @Test func lidClosedJustAfterTheRelease() async {
+        let w = await World()
+        await w.agent(.working)
+        await w.agent(nil)
+        await w.wait(1)
+        await w.lid(closed: true)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    // MARK: - Safety limits
+
+    @Test func chargerPulledAtFifteenPercent() async {
+        let w = await World()
+        w.change { $0.batteryPercent = 15 }
+        await w.workWithLidClosed()
+        #expect(w.yawn.status.decision == .hold(.agentsWorking))
+        w.blocker.calls = []
+        w.change { $0.onBattery = true }
+        await w.settle()
+        #expect(w.blocker.calls == [.release, .sleep] && w.yawn.status.lastSleep == .batteryFloor)
+
+        // A press can't beat the limit, and the iPhone is told why.
+        await w.pressWake()
+        #expect(w.blocker.calls == [.release, .sleep])
+        let reply = await w.phone.ask?(.wake(w.clock.now))
+        #expect(reply?.awake == false && reply?.lastSleep == .batteryFloor && reply?.battery == 15)
+
+        w.change { $0.onBattery = false }
+        await w.settle()
+        #expect(w.blocker.calls.last == .block)
+    }
+
+    @Test func aRefusedPressPutsTheMacBackToSleepIfItStaysAwake() async {
+        let w = await World()
+        w.change { $0.onBattery = true; $0.batteryPercent = 15 }
+        await w.lid(closed: true)
+        await w.pressWake()
+        #expect(w.blocker.calls.isEmpty)    // time for the answer to go out
+        await w.wait(45)
+        #expect(w.blocker.calls == [.sleep])
+    }
+
+    @Test func aShortHeatJumpIsIgnored() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.change { $0.heat = .serious }
+        await w.wait(50)
+        w.change { $0.heat = .warm }
+        await w.wait(20)
+        #expect(w.blocker.count(.sleep) == 0)
+        w.change { $0.heat = .serious }
+        await w.wait(50)
+        #expect(w.blocker.count(.sleep) == 0)
+        await w.wait(20)
+        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.lastSleep == .heat)
+    }
+
+    @Test func criticalHeatActsAtOnce() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.change { $0.heat = .critical }
+        await w.settle()
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .heat)
+    }
+
+    /// An agent that really works is never cut off.
+    @Test func workWithTheLidClosedGoesOnForDays() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        for (onBattery, seconds) in [(true, 86400.0), (false, -86400), (true, 0)] {     // with a clock that is set in between
+            w.change { $0.onBattery = onBattery }
+            w.clock.correct(seconds)
+            await w.hours(24)
+        }
+        #expect(w.blocker.calls.allSatisfy { $0 == .block } && w.yawn.status.decision == .hold(.agentsWorking) && w.yawn.status.problem == nil)
+    }
+
+    /// "Working" is only true as long as someone looks.
+    @Test func oldNewsAboutTheAgentsRunsOut() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.hours(5)
+        w.clock.nap(3600)               // nobody looks while the Mac sleeps, and that's fine
+        await w.lid(closed: false); await w.lid(closed: true)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking))
+        w.blocker.calls = []
+        await w.hours(0.3, stuck: true)
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.problem?.contains("can't see your agents") == true)
+        await w.agent(.working)
+        #expect(w.blocker.calls.last == .block && w.yawn.status.problem == nil)
+    }
+
+    // MARK: - The iPhone switch
+
+    @Test func turningTheIPhoneOffClosesTheConnection() async {
+        let w = await World()
+        #expect(w.phone.ask != nil && w.phone.starts == 1)
+        w.phone.input.yield(.connected(true))
+        w.change { $0.onBattery = true }
+        await w.lid(closed: true)
+        await w.pressWake()
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        w.yawn.settings.wakesFromPhone = false
+        w.phone.input.yield(.connected(false))
+        await w.settle()
+        #expect(w.phone.ask == nil && w.blocker.calls.last == .sleep)
+        // What was still on its way doesn't count.
+        await w.pressWake()
+        #expect(w.blocker.calls.last == .sleep && w.phone.checks == 0)
+        // Agents keep the full wait, as if there had never been an iPhone.
+        await w.agent(.working); await w.agent(.waitingForUser)
+        await w.wait(290)
+        #expect(w.yawn.status.decision == .hold(.waitingForYou))
+
+        w.yawn.settings.graceMinutes = 3    // another setting doesn't connect again
+        await w.settle()
+        #expect(w.phone.starts == 1)
+        for on in [true, false, true] { w.yawn.settings.wakesFromPhone = on }
+        await w.settle()
+        #expect(w.phone.ask != nil)
+        await w.pressWake()
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+    }
+
+    @Test func theIPhoneStaysOffAfterARestart() async {
+        let w = await World()
+        w.yawn.settings.wakesFromPhone = false
+        await w.settle()
+        let again = await World(file: w.file)
+        #expect(again.phone.starts == 0 && again.phone.ask == nil)
+        withExtendedLifetime(w) {}
+    }
+
+    @Test func offlineOnBatteryStopsWaitingForTheIPhone() async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        w.phone.input.yield(.connected(false))
+        await w.wait(400)
+        #expect(w.blocker.count(.sleep) == 0)   // a local build doesn't need internet
+        w.phone.input.yield(.connected(true))
+        await w.agent(.waitingForUser)
+        w.phone.input.yield(.connected(false))
+        await w.wait(290)
+        #expect(w.yawn.status.decision == .hold(.waitingForYou))
+        await w.wait(25)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    @Test func aPhoneThatWasNeverSetUpKeepsTheFullGrace() async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        w.phone.input.yield(.connected(false))
+        await w.workWithLidClosed()
+        await w.agent(.waitingForUser)
+        await w.wait(290)
+        #expect(w.blocker.count(.sleep) == 0)
+    }
+
+    @Test func aMacThatCooledDownDoesNotStartAgainByItself() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        for heat in [Heat.critical, .normal, .critical, .normal] {
+            w.change { $0.heat = heat }
+            await w.settle()
+        }
+        #expect(w.blocker.count(.sleep) == 1 && w.blocker.calls.last == .sleep)
+        #expect(w.yawn.status.decision == .allowSleep(.heat))
+        await w.pressWake()
+        #expect(w.blocker.calls.last == .block)
+    }
+
+    @Test func aBatteryThatGainsOnePercentDoesNotStartAgainByItself() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        for percent in [20, 21, 20, 21] {
+            w.change { $0.onBattery = true; $0.batteryPercent = percent }
+            await w.settle()
+        }
+        #expect(w.blocker.count(.sleep) == 1 && w.blocker.calls.last == .sleep)
+        await w.lid(closed: false)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking))
+    }
+
+    @Test func clockJumpsAreHandled() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.agent(.waitingForUser)
+        w.blocker.calls = []
+        w.clock.nap(3600)       // the Mac slept anyway, and woke long after the grace period
+        await w.settle()
+        #expect(w.blocker.calls == [.release, .sleep])
+    }
+
+    @Test func aPressStillWorksAfterTheClockWasSetBack() async {
+        let w = await World()
+        await w.lid(closed: true)
+        await w.pressWake()
+        await w.wait(310)
+        w.clock.correct(-86400)
+        await w.pressWake()
+        #expect(w.blocker.calls.last == .block && w.yawn.status.decision == .hold(.phoneInUse))
+    }
+
+    /// The clock was a few minutes ahead, and gets corrected.
+    @Test(arguments: [true, false]) func aCorrectedClockKeepsShortHolds(phone: Bool) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        if phone { await w.agent(nil); await w.pressWake() } else { await w.agent(.waitingForUser) }
+        w.clock.correct(-200)
+        w.change { $0.batteryPercent = 99 }
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(phone ? .phoneInUse : .waitingForYou) && w.blocker.calls.last == .block)
+        // It ends as usual.
+        await w.wait(290)
+        #expect(w.blocker.calls.last == .block)
+        await w.wait(30)
+        #expect(w.blocker.calls.last == .sleep)
+    }
+
+    @Test(arguments: [9.0, 14]) func onePressIsEnoughIfTheMacSleptDuringAHold(hours: Double) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.clock.nap(hours * 3600)   // slept anyway
+        await w.pressWake()
+        #expect(w.blocker.calls.last == .block)
+        await w.wait(60)
+        #expect(w.blocker.calls.last == .block)
+    }
+
+    // MARK: - The user chose Sleep while an agent works
+
+    @Test(arguments: [true, false]) func aSleepTheUserChoseEndsTheHold(lidClosed: Bool) async {
+        let w = await World()
+        w.change { $0.screenOnSince = w.clock.now }
+        await w.agent(.working)
+        if lidClosed { await w.lid(closed: true) }
+        await w.wait(10)
+        w.blocker.calls = []
+        // macOS wakes by itself for a moment, with the screen off.
+        w.clock.nap(900)
+        await w.settle()
+        #expect(w.blocker.calls == (lidClosed ? [.release, .sleep] : [.release]))
+        #expect(w.yawn.status.decision == .allowSleep(.choseSleep))
+        await w.agent(.working)
+        w.clock.nap(900)
+        w.change { $0.batteryPercent = 90 }
+        await w.settle()
+        #expect(w.blocker.count(.block) == 0)
+
+        // Someone is back at the Mac.
+        w.change { $0.lidClosedSince = nil; $0.screenOnSince = w.clock.now }
+        await w.settle()
+        #expect(w.blocker.calls.last == .block)
+    }
+
+    @Test func wakingAnOpenMacYourselfCarriesOn() async {
+        let w = await World()
+        await w.agent(.working)
+        w.clock.nap(1800)
+        w.change { $0.screenOnSince = w.clock.now }
+        await w.settle()
+        #expect(w.blocker.calls.last == .block)
+    }
+
+    // MARK: - Things that fail
+
+    @Test func oneFailedRenewalIsRetriedQuickly() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.failBlock = true
+        w.blocker.state = .unavailable("no answer")
+        await w.wait(8)
+        #expect(w.yawn.status.problem != nil)
+        w.blocker.failBlock = false
+        await w.wait(1)
+        #expect(w.yawn.status.problem == nil && w.blocker.count(.sleep) == 0)
+    }
+
+    @Test func aBrokenBlockerLetsTheMacSleepOnce() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.failBlock = true
+        w.blocker.state = .unavailable("no answer")
+        w.blocker.calls = []
+        await w.wait(1800)
+        // It tries for 30 seconds. The Mac slept after that, so it isn't started again without the user.
+        #expect(w.blocker.count(.block) >= 25 && w.blocker.count(.block) <= 32)
+        #expect(w.blocker.calls.suffix(3) == [.block, .release, .sleep] && w.clock.waiting == 0)
+        #expect(w.yawn.status.problem?.contains("can't keep your Mac awake") == true)
+        #expect(w.yawn.status.lastSleep == .yawnFailed)
+        #expect(await w.phone.ask?(.wake(w.clock.now)).awake == false)
+    }
+
+    @Test(arguments: [true, false]) func holdsAgainAfterTheBlockerWasGone(lidClosed: Bool) async {
+        let w = await World()
+        await w.agent(.working)
+        if lidClosed { await w.lid(closed: true) }
+        w.blocker.failBlock = true; w.blocker.failSleep = true
+        w.blocker.state = .unavailable("no answer")
+        await w.wait(45)
+        #expect(w.yawn.status.decision == .allowSleep(.yawnFailed))
+        await w.wait(300)
+        #expect(w.blocker.count(.block) < 45, "once a minute is enough")
+        w.blocker.failBlock = false; w.blocker.failSleep = false
+        await w.wait(60)
+        #expect(w.blocker.calls.last == .block && w.blocker.count(.sleep) <= 7)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.yawn.status.problem == nil)
+    }
+
+    @Test func aBlockerThatComesBackDuringTheReleaseIsUsed() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.failBlock = true; w.blocker.failRelease = true
+        w.blocker.state = .unavailable("no answer")
+        await w.wait(45)
+        #expect(w.blocker.count(.release) > 0)
+        w.blocker.failBlock = false; w.blocker.failRelease = false
+        await w.wait(10)
+        #expect(w.blocker.count(.sleep) == 0 && w.yawn.status.decision == .hold(.agentsWorking))
+    }
+
+    @Test func aShortOutageDoesNotEndTheWork() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.failBlock = true; w.blocker.failRelease = true; w.blocker.failSleep = true
+        w.blocker.state = .unavailable("no answer")
+        await w.wait(20)
+        w.blocker.failBlock = false; w.blocker.failRelease = false; w.blocker.failSleep = false
+        await w.wait(10)
+        #expect(w.blocker.count(.sleep) == 0 && w.blocker.count(.release) == 0 && w.blocker.calls.last == .block)
+    }
+
+    @Test func aFailedReleaseIsRetriedBeforeSleeping() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.failRelease = true
+        await w.agent(nil)
+        #expect(w.blocker.count(.sleep) == 0 && w.yawn.status.problem?.contains("15 seconds") == true)
+        w.blocker.failRelease = false
+        await w.wait(8)
+        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.problem == nil)
+    }
+
+    @Test func aReleaseThatNeverWorksStillEndsInSleep() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.failRelease = true
+        await w.agent(nil)
+        await w.wait(60)
+        #expect(w.blocker.count(.release) == 5 && w.blocker.count(.sleep) == 1)
+        #expect(w.clock.waiting == 0)
+    }
+
+    @Test(arguments: [true, false]) func aMacThatStaysAwakeIsNoticedAndAskedAgain(fails: Bool) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        if fails { w.blocker.failSleep = true } else { w.blocker.ignoresSleep = true }
+        await w.agent(nil)
+        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.problem == nil)
+        await w.wait(45)
+        #expect(w.blocker.count(.sleep) == 2 && w.yawn.status.problem?.contains("stayed awake") == true)
+        await w.wait(500)
+        #expect(w.blocker.count(.sleep) == 3)   // slower after three tries
+        w.blocker.failSleep = false; w.blocker.ignoresSleep = false
+        await w.wait(200)
+        #expect(w.blocker.count(.sleep) == 4 && w.yawn.status.problem == nil && w.clock.waiting == 0)
+    }
+
+    @Test func openingTheLidStopsAskingForSleep() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.ignoresSleep = true
+        await w.agent(nil)
+        await w.lid(closed: false)
+        await w.wait(100)
+        #expect(w.blocker.count(.sleep) == 1 && w.clock.waiting == 0)
+    }
+
+    @Test func aRefusalWithTheLidClosedSleepsAndIsNotRetried() async {
+        let w = await World()
+        w.yawn.settings.batteryFloor = 5
+        w.change { $0.onBattery = true; $0.batteryPercent = 10 }
+        await w.workWithLidClosed()
+        w.blocker.calls = []
+        w.blocker.refuses = true
+        await w.wait(600)
+        #expect(w.blocker.calls == [.block, .release, .sleep] && w.clock.waiting == 0)
+        #expect(w.yawn.status.lastSleep == .batteryFloor && w.yawn.status.problem?.contains("protect") == true)
+        // Readings that change nothing don't start it again. The charger does.
+        w.change { $0.batteryPercent = 9 }
+        await w.settle()
+        #expect(w.blocker.calls.count == 3)
+        w.blocker.refuses = false
+        w.change { $0.onBattery = false }
+        await w.settle()
+        #expect(w.blocker.calls.last == .block && w.yawn.status.problem == nil)
+    }
+
+    @Test func aRefusalOnTheChargerWithAnEmptyBatterySaysSo() async {
+        let w = await World()
+        w.change { $0.batteryPercent = 8 }
+        w.blocker.refuses = true
+        await w.workWithLidClosed()
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .batteryFloor)
+    }
+
+    @Test func aRefusalWithTheLidOpenIsTriedOnceAMinute() async {
+        let w = await World()
+        w.blocker.refuses = true
+        await w.agent(.working)
+        await w.wait(310)
+        #expect(w.blocker.count(.block) == 6 && w.blocker.count(.release) == 6)
+        #expect(w.yawn.status.decision == .allowSleep(.yawnFailed))
+        // News in between must not put the next try off.
+        w.blocker.refuses = false
+        for _ in 0..<12 { w.change { $0.batteryPercent -= 1 }; await w.wait(5) }
+        #expect(w.blocker.calls.last == .block && w.yawn.status.problem == nil)
+        await w.agent(nil)
+        #expect(w.clock.waiting == 0)
+    }
+
+    @Test func anotherUserOnScreenIsExplained() async {
+        let w = await World()
+        await w.agent(.working)
+        w.blocker.otherUser = true
+        await w.wait(10)
+        #expect(w.yawn.status.problem?.contains("account") == true && w.blocker.calls.last == .release)
+        w.blocker.otherUser = false     // switched back
+        await w.wait(61)
+        #expect(w.yawn.status.problem == nil && w.blocker.calls.last == .block)
+    }
+
+    @Test func closingTheLidTriesAgainAtOnce() async {
+        let w = await World()
+        w.blocker.refuses = true
+        await w.agent(.working)
+        w.blocker.refuses = false
+        await w.lid(closed: true)
+        #expect(w.blocker.calls.last == .block)
+    }
+
+    @Test func losingTheSensorsLetsGo() async {
+        let w = await World()
+        await w.agent(.working)
+        w.sensors.input.finish()
+        await w.settle()
+        #expect(w.blocker.calls.last == .release && w.yawn.status.problem?.contains("battery") == true)
+    }
+
+    @Test func losingTheAgentsLetsGo() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.agents.input.finish()
+        await w.settle()
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.problem?.contains("agents") == true)
+    }
+
+    // MARK: - Quitting and remembering
+
+    @Test func quitWhileHolding() async {
+        let w = await World()
+        await w.agent(.working)
+        #expect(await w.yawn.stop())
+        #expect(w.blocker.calls.last == .release && w.clock.waiting == 0)
+
+        let closed = await World()
+        await closed.workWithLidClosed()
+        await closed.yawn.stop()
+        #expect(closed.blocker.calls.suffix(2) == [.release, .sleep] && closed.clock.waiting == 0)
+        await closed.pressWake()
+        #expect(closed.blocker.calls.last == .sleep)
+    }
+
+    @Test func quitSaysIfSleepIsNotConfirmed() async {
+        let w = await World()
+        await w.agent(.working)
+        w.blocker.failRelease = true
+        let quit = Task { await w.yawn.stop() }
+        await w.wait(5)
+        #expect(await quit.value == false)
+        #expect(w.blocker.count(.release) == 3)
+    }
+
+    @Test func quitDuringARenewal() async {
+        let w = await World()
+        await w.agent(.working)
+        var quit: Task<Void, Never>?
+        w.blocker.during[.block] = { quit = Task { await w.yawn.stop() }; await w.settle(50) }
+        await w.wait(8)
+        await quit?.value
+        #expect(w.blocker.calls.suffix(2) == [.block, .release])
+    }
+
+    @Test func turningYawnOffLetsGo() async {
+        let w = await World()
+        await w.agent(.working)
+        w.yawn.settings.enabled = false
+        await w.settle()
+        #expect(w.blocker.calls.last == .release && w.yawn.status.decision == .allowSleep(.turnedOff))
+    }
+
+    @Test func quitWhileTheMacShutsDownDoesNotAskForSleep() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        #expect(await w.yawn.stop(macIsShuttingDown: true))
+        #expect(w.blocker.calls.last == .release)
+    }
+
+    @Test(arguments: [
+        #"{"settings":{"enabled":false,"batteryFloor":35}}"#,                                          // an older version
+        #"{"settings":{"enabled":false,"batteryFloor":35,"heatLimit":"?","graceMinutes":-5},"lastSleep":"timeLimit"}"#,      // a reason that is gone
+        #"{"settings":{"batteryFloor":35,"enabled":false,"maxLidClo"#,                                 // cut off
+        #"{"settings":{"batteryFloor":35,"enabled":fa"#,
+    ]) func aDamagedFileKeepsWhatItCan(text: String) async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        let w = await World(file: file)
+        var expected = YawnSettings()
+        expected.enabled = false; expected.batteryFloor = 35
+        #expect(YawnSettings().popsUp && YawnSettings().wakesFromPhone, "on unless turned off")
+        #expect(w.yawn.settings == expected)
+    }
+
+    @Test func settingsAndLastSleepSurviveARestart() async {
+        let w = await World()
+        w.yawn.settings.batteryFloor = 35
+        await w.lid(closed: true)
+        let again = await World(file: w.file)
+        #expect(again.yawn.settings.batteryFloor == 35 && again.yawn.status.lastSleep == .agentsDone)
+        withExtendedLifetime(w) {}
+    }
+}
