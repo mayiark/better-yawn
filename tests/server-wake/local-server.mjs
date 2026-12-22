@@ -49,11 +49,16 @@ export async function startLocal(port = 0) {
     let buffer = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       buffer = readFrames(Buffer.concat([buffer, chunk]), (op, data) => {
-        if (op !== 1) return;
+        if (op === 8) { // goodbye: answer it, then hang up
+          if (m.sockets.get(lane) === socket) m.sockets.delete(lane);
+          return socket.end(frame(8, data, false), () => socket.destroy());
+        }
+        if (op !== 1 || socket.writableEnded) return;
         if (data.toString() === "yawn-ping") socket.write(frame(1, "yawn-pong", false));
         else m.core.fromMac(lane, data.toString());
       });
     });
+    socket.on("end", () => socket.destroy());
     socket.on("close", () => { if (m.sockets.get(lane) === socket) m.sockets.delete(lane); m.core.note("close", lane); });
   });
   await new Promise((done) => server.listen(port, "127.0.0.1", done));

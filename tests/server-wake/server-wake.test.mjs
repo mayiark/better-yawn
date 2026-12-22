@@ -2,11 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { analyse, plan } from "./analyse.mjs";
-import { frame, readFrames } from "./ws.mjs";
+import { connect, frame, readFrames } from "./ws.mjs";
 import { startLocal } from "./local-server.mjs";
 
 const round = (id, at, took, lane = "plain") => ({ id, lane, at, forwarded: at, ...(took === null ? {} : { replied: at + took }) });
@@ -45,6 +47,34 @@ test("planned gaps stay in range and lanes take turns", () => {
   });
   // The clock offset can end in half a millisecond, and the relay refuses times that aren't whole.
   assert.ok(plan({ start: 0.5, count: 2, minGap: 5, maxGap: 6, lanes: ["a"] }).every((r) => Number.isInteger(r.at)));
+});
+test("a Mac that says goodbye gets an answer and is no longer connected", { timeout: 5000 }, async () => {
+  const server = await startLocal();
+  const headers = { Authorization: "Bearer " + "ab".repeat(32) };
+  const socket = net.connect(new URL(server.url).port, "127.0.0.1");
+  try {
+    socket.write(`GET /mac?lane=main HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\nAuthorization: ${headers.Authorization}\r\n\r\n`);
+    await once(socket, "data");
+    socket.write(frame(8, Buffer.from([0x03, 0xe8]), true)); // 1000, a normal close
+    const signal = AbortSignal.timeout(2000);
+    const [answer] = await once(socket, "data", { signal });
+    assert.deepEqual(answer, frame(8, Buffer.from([0x03, 0xe8]), false));
+    await once(socket, "close", { signal });
+    const message = { v: 1, type: "status", ts: Math.floor(Date.now() / 1000), nonce: "0".repeat(32), lane: "main", proof: "0".repeat(64) };
+    const reply = await fetch(server.url + "/send", { method: "POST", headers, body: JSON.stringify(message) });
+    assert.equal((await reply.json()).error, "mac_not_connected");
+  } finally { socket.destroy(); server.stop(); }
+});
+test("a Mac whose connection just ends is no longer connected", { timeout: 5000 }, async () => {
+  const server = await startLocal();
+  try {
+    await new Promise((done) => {
+      const link = connect(server.url.replace("http", "ws") + "/mac?lane=main", { headers: { Authorization: "Bearer " + "ab".repeat(32) }, onOpen: () => link.close(), onClose: done });
+    });
+    const [mac] = server.macs.values();
+    for (let i = 0; i < 40 && mac.sockets.size; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(mac.sockets.size, 0);
+  } finally { server.stop(); }
 });
 test("whole run with a pretend sleep", { timeout: 60_000 }, async () => {
   const server = await startLocal();
