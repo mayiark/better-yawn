@@ -1,0 +1,144 @@
+import AppKit
+import SwiftUI
+import YawnCore
+
+// What the app uses from this module: `YawnKeys` in its `App` body, `YawnMenu` for the icon, and `YawnWindows`.
+//
+// The controller must be `@Observable`, or the screens won't notice changes. It should also:
+// - mark steps this Mac doesn't need as `.notNeeded` before setup opens, so they never show
+// - keep checking a step while it's `.needsYou`, and set `.done` only once that's confirmed
+// - stop waiting when `run` is cancelled, which happens when the user leaves the step
+
+@MainActor public enum YawnMenu {
+    /// Call once, when the app is ready. Puts the icon in the menu bar.
+    public static func start(_ controller: any YawnControlling, _ popUps: PopUpKeeper?) {
+        YawnMenuBar.start(controller, popUps, openSetup: { YawnWindows.showSetup(controller) },
+                          openSettings: { YawnWindows.showSettings(controller) })
+    }
+}
+
+/// The app's body. SwiftUI wants a scene, and with one it also makes the menus at the top of the screen, so Copy, Close
+/// and Quit work in Yawn's windows. macOS's own settings window is never opened.
+public struct YawnKeys: Scene {
+    private let controller: any YawnControlling
+
+    public init(controller: any YawnControlling) { self.controller = controller }
+
+    public var body: some Scene {
+        // An app needs a scene. This one shows nothing: `Settings` would open an empty window at launch.
+        MenuBarExtra("Yawn", isInserted: .constant(false)) { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { YawnWindows.showSettings(controller) }.keyboardShortcut(",")
+                }
+                // SwiftUI's own would end the app without asking the controller.
+                CommandGroup(replacing: .appTermination) {
+                    Button("Quit Yawn") { controller.quit() }.keyboardShortcut("q")
+                }
+                CommandGroup(replacing: .saveItem) {
+                    Button("Close") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w")
+                }
+            }
+    }
+}
+
+@MainActor public enum YawnWindows {
+    private static var setup: HostWindow?
+    private static var settings: HostWindow?
+
+    public static func showSetup(_ controller: any YawnControlling) {
+        if setup == nil {
+            let flow = SetupFlow(controller: controller)
+            // Coming back to finish: the welcome was already read.
+            if controller.steps.values.contains(.done) { flow.start() }
+            let window = HostWindow(title: "Set up Yawn") { close in
+                SetupView(flow: flow, onClose: { flyOut(flow, close) })
+            }
+            // Steps happen in other windows, macOS's own or ChatGPT's. After each one, setup is in front again.
+            window.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+            flow.cameBack = { [weak window] in window?.comeBack() }
+            window.onClose = { flow.close(); setup = nil }
+            setup = window
+        }
+        setup?.show()
+    }
+
+    /// The pillow goes to its place in the menu bar. The little pop-up comes down there and turns into the menu. Without an icon to fly to, the window just closes.
+    private static func flyOut(_ flow: SetupFlow, _ close: @escaping () -> Void) {
+        guard flow.isDone(.keepAwake), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let window = setup?.window, let icon = YawnPopUp.iconFrame else { return close() }
+        let start = CGPoint(x: window.frame.minX + Flight.start.x, y: window.frame.maxY - Flight.start.y)
+        Flight.fly(from: start, to: .init(x: icon.midX, y: icon.midY)) { YawnPopUp.hello() }
+        close()
+    }
+
+    public static func showSettings(_ controller: any YawnControlling) {
+        if settings == nil {
+            let window = HostWindow(title: "Yawn Settings") { _ in SettingsView(controller: controller) }
+            window.onClose = { settings = nil }
+            settings = window
+        }
+        settings?.show()
+    }
+}
+
+/// A window that is all screen, without a title bar of its own. It tells the screen when it can't be seen, so animations stop.
+@MainActor final class HostWindow: NSObject, NSWindowDelegate {
+    @MainActor @Observable final class Sight { var visible = false }
+
+    let window: NSWindow
+    let sight = Sight()
+    var onClose: () -> Void = {}
+
+    init<Content: View>(title: String, @ViewBuilder content: (@escaping () -> Void) -> Content) {
+        window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: true)
+        super.init()
+        window.title = title
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        let view = content { [weak window] in window?.close() }
+        let host = NSHostingController(rootView: Seen(sight: sight, content: view.ignoresSafeArea()))
+        host.sizingOptions = .preferredContentSize
+        // Once the window is up, room for the title bar would make it 28 taller than the screen inside.
+        host.safeAreaRegions = []
+        window.contentViewController = host
+        window.setContentSize(host.view.fittingSize)
+    }
+
+    func show() {
+        if !window.isVisible, !window.isMiniaturized { center() }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// In front of the app being used right now, which `show` alone can't do.
+    func comeBack() {
+        window.orderFrontRegardless()
+        show()
+    }
+
+    /// In the very middle. `NSWindow.center` puts it higher.
+    private func center() {
+        guard let room = NSScreen.main?.visibleFrame else { return window.center() }
+        let size = window.frame.size
+        window.setFrameOrigin(.init(x: (room.midX - size.width / 2).rounded(), y: (room.midY - size.height / 2).rounded()))
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        sight.visible = window.occlusionState.contains(.visible)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        sight.visible = false
+        onClose()
+    }
+
+    private struct Seen<Content: View>: View {
+        let sight: Sight
+        let content: Content
+        var body: some View { content.environment(\.moving, sight.visible) }
+    }
+}

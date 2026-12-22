@@ -18,5 +18,6 @@ let package = Package(
         .testTarget(name: "YawnPowerTests", dependencies: ["YawnPower"]),
         .testTarget(name: "YawnLinkTests", dependencies: ["YawnLink"]),
         .testTarget(name: "YawnMacTests", dependencies: ["YawnMac"]),
+        .testTarget(name: "YawnUITests", dependencies: ["YawnUI"]),
     ]
 )

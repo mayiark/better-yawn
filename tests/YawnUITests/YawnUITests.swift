@@ -1,0 +1,158 @@
+import AppKit
+import CoreImage
+import SwiftUI
+import Testing
+import Vision
+import YawnCore
+@testable import YawnUI
+
+@MainActor struct SetupFlowTests {
+    let quick = SetupFlow.Pace(lookAway: .milliseconds(1), look: .milliseconds(1), done: .milliseconds(1), search: .milliseconds(5))
+
+    func fake(done: [SetupStep] = []) -> FakeController {
+        let fake = FakeController(steps: Dictionary(uniqueKeysWithValues: done.map { ($0, .done) }))
+        fake.delay = .milliseconds(1)
+        return fake
+    }
+
+    func wait(_ what: Comment, until done: () -> Bool) async throws {
+        for _ in 0..<1000 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(done(), what)
+    }
+
+    @Test func asksForThePasswordOnlyAfterTheButton() async throws {
+        let fake = fake(), flow = SetupFlow(controller: fake, pace: quick)
+        var cameBack = 0
+        flow.cameBack = { cameBack += 1 }
+        flow.start()
+        #expect(flow.page == .password)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(fake.ran.isEmpty)
+        flow.enterPassword()
+        flow.enterPassword()        // a double click must not open two windows
+        #expect(flow.looksAway && fake.ran.isEmpty, "it looks away first")
+        try await wait("finishes") { flow.page == .finish }
+        #expect(fake.ran.count == 4 && Set(fake.ran) == Set(SetupStep.allCases))
+        #expect(cameBack == 3, "once after every step")
+        #expect(flow.stars == [.password, .agents, .phone])
+        #expect(fake.finished)
+    }
+
+    @Test func cancellingGoesOnAndTheEndOffersItAgain() async throws {
+        let fake = fake()
+        fake.results[.keepAwake] = [.needsYou("Later."), .needsYou("Later."), .failed("No."), .done]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        flow.enterPassword()
+        try await wait("goes on") { flow.page == .finish }
+        #expect(!flow.isDone(.keepAwake) && !flow.looksAway)
+        flow.enterPassword()
+        try await wait("cancelled once more") { !flow.looksAway }
+        #expect(flow.page == .finish)
+        flow.enterPassword()
+        try await wait("shows the error") { flow.problem == "No." && flow.page == .password }
+        flow.retry()
+        try await wait("ends well") { flow.page == .finish && flow.isDone(.keepAwake) }
+    }
+
+    @Test func waitsForCodexToBeApproved() async throws {
+        let fake = fake(done: [.keepAwake])
+        fake.results[.codex] = [.needsYou("Allow Yawn.")]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("asks") { flow.request == "Allow Yawn." && flow.isDone(.claude) }
+        #expect(flow.page == .agents && !flow.movesOn)
+        fake.steps[.codex] = .done
+        try await wait("finishes") { flow.page == .finish }
+        #expect(!fake.ran.contains(.keepAwake))
+    }
+
+    @Test func goesOnOnceAnAgentIsInstalled() async throws {
+        let fake = fake()
+        fake.steps = [.keepAwake: .done, .claude: .notNeeded, .codex: .notNeeded, .phone: .notNeeded]
+        fake.results = [.claude: [.notNeeded, .notNeeded, .done], .codex: [.notNeeded]]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        #expect(flow.page == .agents && flow.agents.isEmpty)
+        try await wait("finishes") { flow.page == .finish }
+        #expect(flow.pages == [.password, .agents], "no star for the hidden iPhone step")
+    }
+
+    @Test func triesAFailedAgentAgain() async throws {
+        let fake = fake(done: [.keepAwake])
+        fake.results[.claude] = [.failed("No."), .done]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("shows the error") { flow.problem == "No." }
+        flow.retry()
+        try await wait("finishes") { flow.page == .finish }
+    }
+
+    @Test func skipsAndComesBack() async throws {
+        let fake = fake(done: [.keepAwake])
+        fake.results[.phone] = [.needsYou("Scan."), .done]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("reaches the iPhone") { flow.page == .phone && fake.steps[.phone] == .needsYou("Scan.") }
+        flow.skip()
+        #expect(flow.page == .finish && fake.needsSetup)
+        let second = SetupFlow(controller: fake, pace: quick)
+        second.start()
+        #expect(second.page == .phone && second.stars == [.password, .agents])
+        try await wait("finishes") { second.page == .finish }
+    }
+
+    @Test func takesTheButtonOverFromAnotherMac() async throws {
+        let fake = fake(done: [.keepAwake, .claude, .codex])
+        fake.phoneIsTaken = true
+        fake.results[.phone] = [.needsYou("Taken."), .done]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("asks") { fake.steps[.phone] == .needsYou("Taken.") }
+        flow.useThisMac()
+        #expect(!fake.phoneIsTaken)
+        try await wait("finishes") { flow.page == .finish }
+    }
+
+    @Test func stopsWhenTheWindowCloses() async throws {
+        let fake = fake(done: [.keepAwake]), flow = SetupFlow(controller: fake, pace: quick)
+        fake.delay = .milliseconds(40)
+        flow.start()
+        try await Task.sleep(for: .milliseconds(10))
+        flow.close()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!fake.ran.contains(.phone) && flow.page == .agents)
+    }
+}
+
+@MainActor struct ArtTests {
+    /// At the size it has on a Retina display, on an ordinary one, and as a small picture from further away.
+    @Test(arguments: [ColorScheme.light, .dark], [1.0, 0.5, 0.35]) func theCodeOnTheScreenScans(_ scheme: ColorScheme, _ scale: Double) throws {
+        let image = CIImage(cgImage: try Shots.render(Shots.setup(.phone), scheme)).transformed(by: .init(scaleX: scale, y: scale))
+        let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil))
+        #expect(detector.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString } == [FakeController.link.absoluteString])
+        let request = VNDetectBarcodesRequest()
+        try VNImageRequestHandler(ciImage: image).perform([request])
+        #expect(request.results?.map(\.payloadStringValue) == [FakeController.link.absoluteString])
+    }
+
+    /// Reads the pictures like a person would. The buttons for Codex were missing once, and nothing else noticed.
+    @Test(arguments: [
+        ("welcome", ["Set up Yawn"]), ("password", ["Enter password", "Not now"]), ("wrong", ["Try again", "Not now"]),
+        ("both", ["Open ChatGPT", "Not now"]), ("codex", ["Open Terminal", "Not now"]), ("none", ["Get Codex", "Not now"]),
+        ("phone", ["Not now"]), ("taken", ["Use this Mac", "Not now"]), ("ready", ["Done"]), ("noperm", ["Enter password", "Done"]),
+    ]) func everyScreenHasItsButtons(picture: String, buttons: [String]) throws {
+        let moment = try #require(Shots.moments().first { $0.picture == picture })
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["en-US"]
+        let image = CIImage(cgImage: try Shots.render(moment.view, .light)).transformed(by: .init(scaleX: 2, y: 2))
+        try VNImageRequestHandler(ciImage: image).perform([request])
+        let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " | ")
+        for button in buttons { #expect(words.contains(button), "\(words)") }
+    }
+
+    /// Set YAWN_SHOTS to a folder to save every screen as a picture. No window is shown.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["YAWN_SHOTS"] != nil)) func savePictures() throws {
+        try Shots.save(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAWN_SHOTS"]!))
+    }
+}

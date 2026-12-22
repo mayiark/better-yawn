@@ -1,0 +1,287 @@
+import AppKit
+import SwiftUI
+import Testing
+import YawnCore
+@testable import YawnUI
+
+/// The open menu, hanging from the top of a piece of desktop.
+@MainActor enum MenuShot {
+    static func stage(_ controller: any YawnControlling, at time: Double = 2) -> PopUpStage {
+        let stage = PopUpStage()
+        stage.show(.menu(MenuCard(controller, enterPassword: {}, openSetup: {}, openSettings: {})))
+        PopUpTests.run(stage, time, mouse: .init(x: 200, y: 180))
+        return stage
+    }
+
+    static func view(_ controller: any YawnControlling) -> some View { PopUpView(stage: stage(controller)) }
+}
+
+@MainActor struct MenuTests {
+    private func question(_ agent: AgentKind) -> AgentQuestion { .init(session: "\(agent)", agent: agent, asked: 1) }
+
+    @Test func showsWhoNeedsYou() {
+        var status = YawnStatus(decision: .hold(.agentsWorking), workingAgents: [.codex])
+        #expect(status.face == .work)
+        #expect(status.menuWords(.init()).title == "Your Mac is staying awake")
+        status.questions = [question(.claude)]
+        #expect(status.face == .needs)
+        #expect(status.menuWords(.init()) == .init(title: "Claude Code is waiting for you", text: "Codex is working."))
+        status.decision = .hold(.waitingForYou)
+        status.questions = [question(.codex), question(.claude)]
+        #expect(status.menuWords(.init()).title == "Claude Code and Codex are waiting for you")
+        status.questions = []
+        #expect(status.menuWords(.init()) == .init(title: "An agent is waiting for you", text: "Your Mac stays awake for 5 minutes so you can reply."))
+        status.decision = .allowSleep(.agentsDone)
+        #expect(status.face == .sleep)
+    }
+
+    /// The coordinator's own sentences, so a change there that loses its title is noticed.
+    @Test func everyProblemHasItsTitle() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../Sources/YawnCore/Coordinator.swift")
+        let code = try String(contentsOf: source, encoding: .utf8)
+        for (problem, title) in [
+            ("Yawn only keeps your Mac awake while your account is the one on screen.", "Someone else is using this Mac"),
+            ("Yawn can't see your agents any more. Reopen Yawn.", "Yawn can’t see your agents"),
+            ("Your Mac stayed awake with the lid closed. Another app may be keeping it awake.", "Your Mac didn’t go to sleep"),
+            ("Yawn couldn't let your Mac sleep. It should be able to again in about 15 seconds.", "Your Mac can’t sleep yet"),
+            ("Yawn couldn't save your settings.", "Yawn can’t save your settings"),
+            ("Yawn can't keep your Mac awake, so it sleeps as usual.", "Yawn can’t keep your Mac awake"),
+        ] {
+            #expect(code.contains(problem))
+            let status = YawnStatus(decision: .hold(.agentsWorking), problem: problem)
+            #expect(status.face == .problem)
+            #expect(status.menuWords(.init()).title == title)
+        }
+    }
+
+    private func controller(_ status: YawnStatus = .init(), _ steps: [SetupStep: StepState] = [:]) -> FakeController {
+        FakeController(status: status, steps: Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .done) }).merging(steps) { $1 })
+    }
+
+    @Test func offersWhatNeedsDoing() {
+        func titles(_ fake: FakeController) -> [String] {
+            MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}).choices.map(\.title)
+        }
+        #expect(titles(controller()) == ["Settings", "Quit Yawn"])
+        #expect(titles(controller(.init(), [.codex: .waiting])) == ["Finish setup", "Settings", "Quit Yawn"])
+        #expect(titles(controller(.init(), [.keepAwake: .failed("")])) == ["Enter password", "Finish setup", "Settings", "Quit Yawn"])
+        let off = controller()
+        off.settings.enabled = false
+        #expect(titles(off) == ["Turn on Yawn", "Settings", "Quit Yawn"])
+        MenuCard(off, enterPassword: {}, openSetup: {}, openSettings: {}).main?.press()
+        #expect(off.settings.enabled)
+    }
+
+    @Test func theKeyboardGoesThroughTheButtons() {
+        var opened = 0
+        let stage = PopUpStage()
+        stage.show(.menu(MenuCard(controller(), enterPassword: {}, openSetup: {}, openSettings: { opened += 1 })))
+        stage.pressSelected()
+        #expect(opened == 0)
+        stage.select(-1)
+        #expect(stage.selected == 1)
+        stage.select(1)
+        #expect(stage.selected == 0)
+        stage.pressSelected()
+        #expect(opened == 1)
+    }
+
+    @Test func dropsAtOnceAndLeavesQuickly() {
+        let stage = MenuShot.stage(controller(), at: 0.2)
+        #expect(stage.shape.frame.height > 150 && stage.springs.words.x > 0.5)
+        PopUpTests.run(stage, 1.5)
+        let end = stage.shape.frame
+        #expect(abs(end.width - (stage.card?.width ?? 0)) < 1 && abs(end.height - (stage.card?.height ?? 0)) < 1)
+        #expect(stage.takesClick(at: .init(x: end.midX, y: end.midY)) && !stage.takesClick(at: .init(x: end.midX, y: end.maxY + 20)))
+        var gone = false
+        stage.gone = { gone = true }
+        stage.hide()
+        #expect(!stage.takesClick(at: .init(x: end.midX, y: end.midY)))
+        PopUpTests.run(stage, 0.3)
+        #expect(stage.shape.frame.height < 5)
+        PopUpTests.run(stage, 0.2)
+        #expect(gone && stage.card == nil)
+    }
+
+    @Test func staysOnTheScreen() {
+        let stage = PopUpStage()
+        stage.rightEdge = stage.iconX + 30
+        stage.show(.menu(MenuCard(controller(), enterPassword: {}, openSetup: {}, openSettings: {})))
+        PopUpTests.run(stage, 2)
+        #expect(stage.shape.frame.maxX + Line.popUp < stage.rightEdge)
+    }
+
+    @Test func thePopUpTurnsIntoTheMenuAndTheMenuIntoThePasswordMoment() {
+        let stage = PopUpStage()
+        stage.show(.ask(PopUpTests.claude))
+        PopUpTests.run(stage, 2)
+        stage.show(.menu(MenuCard(controller(.init(), [.keepAwake: .failed("")]), enterPassword: {}, openSetup: {}, openSettings: {})))
+        #expect(stage.isMenu && stage.ask == nil && stage.shape.frame.height > 100)
+        PopUpTests.run(stage, 2)
+        #expect(abs(stage.shape.frame.width - (stage.card?.width ?? 0)) < 1)
+        stage.lookAway()
+        PopUpTests.run(stage, 0.32)
+        #expect(!stage.isMenu && abs(stage.shape.frame.height - 106) < 8 && abs(stage.shape.frame.width - 124) < 15)
+    }
+
+    /// The longest texts there are must leave the pillow and the window's edge alone.
+    @Test func everythingFits() {
+        for problem in [nil, "Yawn only keeps your Mac awake while your account is the one on screen.", "Something new that has no title of its own yet, and goes on for a while."] {
+            var status = YawnStatus(decision: .hold(.waitingForYou), problem: problem)
+            status.questions = [question(.claude), question(.codex)]
+            for steps in [[:], [SetupStep.keepAwake: StepState.failed("")]] {
+                let card = MenuCard(controller(status, steps), enterPassword: {}, openSetup: {}, openSettings: {})
+                #expect(card.height < PopUpStage.size.height - 35)
+            }
+        }
+    }
+
+    @Test func iconsAreTemplatesAndAllDiffer() {
+        let icons = [MenuBarArt.Face.work, .needs, .sleep, .problem].map { MenuBarArt.image($0) }
+        #expect(!icons.contains { !$0.isTemplate })
+        #expect(Set(icons.compactMap(\.tiffRepresentation)).count == 4)
+    }
+}
+
+@MainActor struct PopUpTests {
+    static let claude = PopUpStage.Ask(text: "Claude Code is waiting for your answer", buttons: [.init(title: "Open Claude") {}], width: 318)
+    static let both = PopUpStage.Ask(text: "Claude Code and Codex are waiting for your answer",
+                                     buttons: [.init(title: "Open Claude") {}, .init(title: "Open ChatGPT") {}], width: 416)
+
+    static let long = PopUpStage.Ask(text: "Claude Code and Codex are waiting for your answer",
+                                     buttons: [.init(title: "Open Visual Studio Code") {}, .init(title: "Open Android Studio") {}], width: 416)
+
+    static func run(_ stage: PopUpStage, _ seconds: Double, mouse: CGPoint? = nil) {
+        for _ in 0..<Int((seconds * 120).rounded()) { stage.tick(1 / 120, mouse: mouse) }
+    }
+
+    @Test func comesOutAndGoesBack() {
+        let stage = PopUpStage()
+        var gone = false
+        stage.gone = { gone = true }
+        stage.show(.ask(Self.claude))
+        Self.run(stage, 2.5)
+        #expect(abs(stage.shape.frame.width - 318) < 2 && abs(stage.shape.frame.height - 106) < 2)
+        #expect(stage.shape.frame.maxX < PopUpStage.size.width)
+        stage.hide()
+        Self.run(stage, 0.9)
+        #expect(!gone && stage.shape.frame.height < 3)
+        Self.run(stage, 0.1)
+        #expect(gone && stage.content == nil)
+    }
+
+    @Test func noticesThePointer() {
+        let stage = PopUpStage()
+        var told: [Bool] = []
+        stage.pointerMoved = { told.append($0) }
+        stage.show(.ask(Self.claude))
+        Self.run(stage, 1.5, mouse: .init(x: 5, y: 150))
+        #expect(told == [])
+        Self.run(stage, 0.1, mouse: .init(x: 400, y: 50))
+        #expect(told == [true])
+        Self.run(stage, 0.1, mouse: .init(x: 5, y: 150))
+        #expect(told == [true, false])
+    }
+
+    @Test func comesBackWhenItIsNeededWhileLeaving() {
+        let stage = PopUpStage()
+        stage.show(.ask(Self.claude))
+        Self.run(stage, 2)
+        stage.hide()
+        Self.run(stage, 0.4)
+        stage.show(.ask(Self.both))
+        Self.run(stage, 2.5)
+        #expect(stage.isOpen && stage.ask == Self.both && abs(stage.shape.frame.width - 416) < 2)
+    }
+
+    @Test func hangsStillForThePassword() {
+        let stage = PopUpStage()
+        stage.lookAway()
+        Self.run(stage, 0.5)
+        #expect(abs(stage.shape.frame.height - 106) < 3)
+        stage.settle()
+        for path in PopUpStage.Springs.all { #expect(stage.springs[keyPath: path].speed == 0) }
+        #expect(stage.springs.shut.x == 1 && stage.springs.away.x == 1)
+    }
+
+    @Test func onlyFadesWithReduceMotion() {
+        let stage = PopUpStage()
+        stage.isCalm = true
+        stage.show(.ask(Self.claude))
+        #expect(stage.opacity == 0 && stage.shape.frame.width == 318)
+        Self.run(stage, 0.25)
+        #expect(stage.opacity == 1)
+    }
+
+    /// SwiftUI leaves out drawing it thinks is the same as before, which tests of the stage alone don't notice.
+    @Test(arguments: [true, false]) func everyFrameIsDrawn(withWords: Bool) async throws {
+        let stage = PopUpStage()
+        let host = NSHostingView(rootView: PopUpView(stage: stage))
+        let window = NSWindow(contentRect: .init(origin: .zero, size: PopUpStage.size), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        let folder = ProcessInfo.processInfo.environment["YAWN_FILM"].map { URL(fileURLWithPath: $0) }
+        if let folder { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        stage.show(withWords ? .ask(Self.claude) : .hello)
+        Self.run(stage, 0.34)
+        var pillows: Set<Data> = []
+        for i in 0..<30 {
+            Self.run(stage, 1 / 30)
+            try await Task.sleep(for: .milliseconds(33))
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            // Only the part with the pillow, because the words move on their own.
+            let scale = Double(rep.pixelsWide) / PopUpStage.size.width
+            let part = CGRect(x: (PopUpStage.home - 50) * scale, y: 0, width: 100 * scale, height: PopUpStage.size.height * scale)
+            let pillow = try #require(rep.cgImage?.cropping(to: part))
+            pillows.insert(try #require(NSBitmapImageRep(cgImage: pillow).representation(using: .png, properties: [:])))
+            if let folder {
+                let name = String(format: withWords ? "popup %02d.png" : "hello %02d.png", i)
+                try rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: name))
+            }
+        }
+        #expect(pillows.count >= 28)
+    }
+
+    /// Set YAWN_SHOTS to a folder to see it as frames. No window is shown.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["YAWN_SHOTS"] != nil)) func film() throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAWN_SHOTS"]!)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func save(_ stage: PopUpStage, _ name: String) throws {
+            let host = NSHostingView(rootView: PopUpView(stage: stage))
+            host.frame = .init(origin: .zero, size: PopUpStage.size)
+            host.layoutSubtreeIfNeeded()
+            let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(PopUpStage.size.width * 2), pixelsHigh: Int(PopUpStage.size.height * 2),
+                                                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            rep.size = PopUpStage.size
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "popup \(name).png"))
+        }
+        for (name, ask, mouse) in [("one", Self.claude, nil), ("two", Self.both, nil), ("long names", Self.long, nil), ("pointer", Self.claude, CGPoint(x: 400, y: 50))] {
+            let stage = PopUpStage()
+            stage.show(.ask(ask))
+            Self.run(stage, 3, mouse: mouse)
+            try save(stage, name)
+        }
+        for time in [0.36, 0.40, 0.44, 0.50, 0.56, 0.64, 0.76, 0.95] {
+            let stage = PopUpStage()
+            stage.show(.ask(Self.claude))
+            Self.run(stage, time)
+            try save(stage, String(format: "in %.2f", time))
+        }
+        for time in [0.06, 0.14, 0.22, 0.27, 0.32, 0.40, 0.50] {
+            let stage = PopUpStage()
+            stage.show(.ask(Self.claude))
+            Self.run(stage, 2)
+            stage.hide()
+            Self.run(stage, time)
+            try save(stage, String(format: "out %.2f", time))
+        }
+        let away = PopUpStage()
+        away.lookAway()
+        Self.run(away, 0.5)
+        away.settle()
+        try save(away, "password")
+    }
+}

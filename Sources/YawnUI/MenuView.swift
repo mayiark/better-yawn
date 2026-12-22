@@ -1,0 +1,223 @@
+import AppKit
+import SwiftUI
+import YawnCore
+
+/// What the menu says and offers. It hangs in the pop-up's shape, see `PopUpStage`.
+struct MenuCard: Equatable {
+    typealias Choice = PopUpStage.Choice
+
+    var face: MenuBarArt.Face
+    var words: MenuWords
+    /// The one thing to do, if there is one, and something beside it that can wait.
+    var main: Choice?, later: Choice?
+    var others: [Choice]
+    /// Worked out once, because measuring text takes a while.
+    private(set) var height = 0.0
+
+    var extra: MenuWords.Extra? { words.extra }
+    /// In the order the keyboard goes through them.
+    var choices: [Choice] { [main, later].compactMap { $0 } + others }
+
+    @MainActor init(_ controller: any YawnControlling, enterPassword: @escaping () -> Void, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void) {
+        let status = controller.status, setup = controller.needsSetup ? Choice(title: "Finish setup", press: openSetup) : nil
+        face = status.face
+        words = status.menuWords(controller.settings)
+        if controller.needsPassword {
+            (face, words) = (.problem, .password)
+            main = .init(title: "Enter password", press: enterPassword)
+            later = setup
+        } else if !controller.settings.enabled {
+            main = .init(title: "Turn on Yawn") { controller.settings.enabled = true }
+            later = setup
+        } else {
+            main = setup
+        }
+        others = [.init(title: "Settings", press: openSettings), .init(title: "Quit Yawn", press: controller.quit)]
+        height = measured
+    }
+
+    // MARK: Sizes
+
+    /// Wider when a second thing to do needs the room.
+    var width: Double { later == nil ? 464 : 492 }
+    /// Bigger when there is more height, and smaller with a battery under it.
+    var pillow: Double { extra == .battery ? 168 : min(216, 200 + (height - 204) * 0.27) }
+    /// From the middle of the pillow to the right side.
+    var reach: Double { extra == .battery ? 96 : pillow * 0.46 + 14 }
+    /// From the middle of the pillow to the floor. What is drawn is in the middle of the height.
+    var seat: Double { height / 2 + (extra == .battery ? 13 : 0) }
+    static let room = 238.0, side = 26.0, top = 24.0, bottom = 24.0
+    static let title = (size: 24.0, line: 26.0), text = (size: 14.5, line: 19.0)
+    static let gap = 6.0, mainHeight = 40.0, otherHeight = 36.0, aboveMain = 14.0, aboveOthers = 18.0
+
+    @MainActor private var measured: Double {
+        func count(_ text: String, _ size: Double, _ weight: Int) -> Double {
+            Double(Lines.lines(text, .fat(size, weight), NSFont.fatTracking(size), Self.room).count)
+        }
+        let words = count(words.title, Self.title.size, 900) * Self.title.line + Self.gap + count(words.text, Self.text.size, 650) * Self.text.line
+        let height = Self.top + words + (main == nil ? 0 : Self.aboveMain + Self.mainHeight) + Self.aboveOthers + Self.otherHeight + Self.bottom
+        return max(204, height)
+    }
+
+    // MARK: Drawing
+
+    // Both around the middle of a pillow that is 118 wide.
+    @MainActor static func drawHeat(in context: GraphicsContext) {
+        Drop.draw(in: context.at(-37, -17))
+        Drop.draw(in: context.at(-22, -30, scale: 0.72))
+    }
+
+    /// Under the pillow.
+    @MainActor static func drawBattery(in context: GraphicsContext) {
+        let c = context.at(-64, -57)
+        func box(_ x: Double, _ y: Double, _ width: Double, _ height: Double, _ corner: Double, _ color: Color) {
+            c.fill(Path(roundedRect: .init(x: x, y: y, width: width, height: height), cornerRadius: corner), with: .color(color))
+        }
+        box(90, 96, 20, 16, 6, .white)
+        box(6, 86, 90, 36, 11, .white)
+        box(13, 93, 76, 22, 6, .black)
+        box(16, 96, 16, 16, 4, Brand.pink)
+    }
+}
+
+struct MenuCardView: View, @preconcurrency Equatable {
+    let card: MenuCard
+    let selected: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Lines(card.words.title, MenuCard.title.size, 900, line: MenuCard.title.line, width: MenuCard.room)
+                .accessibilityAddTraits(.isHeader)
+            Lines(card.words.text, MenuCard.text.size, 650, line: MenuCard.text.line, width: MenuCard.room).padding(.top, MenuCard.gap)
+            if let main = card.main {
+                HStack(spacing: 14) {
+                    Button(main.title, action: main.press)
+                        .buttonStyle(FatButton(height: MenuCard.mainHeight, side: 18, size: 15, weight: 850,
+                                               fill: card.face == .sleep ? Brand.yellow : .black, text: card.face == .sleep ? .black : .white))
+                        .modifier(Ring(shows: isSelected(main), distance: 5))
+                    if let later = card.later {
+                        Button(later.title, action: later.press).buttonStyle(QuietButton(size: 14)).fixedSize()
+                            .modifier(Ring(shows: isSelected(later), distance: 3))
+                    }
+                }
+                .padding(.top, MenuCard.aboveMain)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 14) {
+                ForEach(card.others, id: \.title) { choice in
+                    Button(choice.title, action: choice.press).buttonStyle(WhiteButton(selected: isSelected(choice)))
+                }
+            }
+        }
+        .foregroundStyle(card.face.text)
+        .padding(EdgeInsets(top: MenuCard.top, leading: MenuCard.side, bottom: MenuCard.bottom, trailing: 0))
+        .frame(width: card.width, height: card.height, alignment: .topLeading)
+        .environment(\.colorScheme, card.face == .sleep ? .dark : .light)   // the colours follow the state, not the desktop
+    }
+
+    private func isSelected(_ choice: MenuCard.Choice) -> Bool { selected.map { card.choices[$0] == choice } ?? false }
+
+    /// Around the button the keyboard is on.
+    private struct Ring: ViewModifier {
+        let shows: Bool, distance: Double
+        func body(content: Content) -> some View {
+            content
+                .overlay { if shows { Capsule(style: .circular).stroke(.foreground, lineWidth: 3).padding(-distance) } }
+                .accessibilityAddTraits(shows ? .isSelected : [])
+        }
+    }
+}
+
+extension YawnControlling {
+    var needsSetup: Bool { steps.values.contains { $0 != .done && $0 != .notNeeded } }
+
+    /// macOS never got the password, or the helper it was for is gone.
+    var needsPassword: Bool {
+        switch steps[.keepAwake] {
+        case .needsYou, .failed: true
+        case .waiting: status.problem != nil
+        case .working, .done, .notNeeded, nil: false
+        }
+    }
+}
+
+// MARK: - Words
+
+struct MenuWords: Equatable {
+    /// Something small in the drawing.
+    enum Extra { case battery, heat }
+    var title: String, text: String
+    var extra: Extra?
+
+    static let password = MenuWords(title: "Yawn can’t keep your Mac awake", text: "It needs your Mac password first.")
+}
+
+extension YawnStatus {
+    func menuWords(_ settings: YawnSettings) -> MenuWords {
+        if let problem { return Self.words(for: problem) }
+        let early = "Your Mac went to sleep early", awake = "Your Mac is staying awake", usual = "Your Mac goes to sleep when you close the lid."
+        switch decision {
+        case .hold(.agentsWorking):
+            if questions.isEmpty { return .init(title: awake, text: workingAgents.working) }
+            // An agent that also works in another chat would be named twice, as if it did both at once.
+            let others = workingAgents.filter { agent in !questions.contains { $0.agent == agent } }
+            return .init(title: waiting, text: others.isEmpty ? "\(awake)." : others.working)
+        case .hold(.waitingForYou):
+            return .init(title: waiting, text: "Your Mac stays awake for \(minutes(settings.graceMinutes)) so you can reply.")
+        case .hold(.phoneInUse):
+            return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
+        case .allowSleep(.turnedOff): return .init(title: "Yawn is off", text: "Your Mac goes to sleep as usual.")
+        case .allowSleep(.batteryFloor):
+            return .init(title: "The battery is low", text: "It’s at \(mac.batteryPercent)%, so your Mac goes to sleep even if an agent is working.",
+                         extra: .battery)
+        case .allowSleep(.heat):
+            return .init(title: "Your Mac is too hot", text: "It goes to sleep even if an agent is working.", extra: .heat)
+        case .allowSleep(.yawnFailed): return .init(title: early, text: Self.failed)
+        case .allowSleep(.choseSleep): return .init(title: "Your Mac was put to sleep", text: "An agent was still working.")
+        case .allowSleep(.agentsDone):
+            if !questions.isEmpty { return .init(title: waiting, text: usual) }     // for longer than Yawn stays awake for it
+        }
+        switch lastSleep {
+        case .batteryFloor:
+            return .init(title: early, text: "The battery was down to \(settings.batteryFloor)%, your limit.", extra: .battery)
+        case .heat: return .init(title: early, text: "It got too hot.", extra: .heat)
+        case .yawnFailed: return .init(title: early, text: Self.failed)
+        case .agentsDone, .turnedOff, .choseSleep, nil:
+            return .init(title: "No agents are working", text: usual)
+        }
+    }
+
+    private static let failed = "Yawn couldn’t keep it awake."
+
+    /// An agent that simply stopped isn't named, because the status doesn't say which one it was.
+    var waiting: String { questions.isEmpty ? "An agent is waiting for you" : questions.map(\.agent).waiting(for: "you") }
+
+    /// The coordinator's problems are whole sentences. The ones with a title of their own are found by their words.
+    private static func words(for problem: String) -> MenuWords {
+        let cant = MenuWords.password.title
+        let known: [(part: String, title: String, text: String)] = [
+            ("your account is the one on screen", "Someone else is using this Mac", "Yawn can keep it awake again when you’re back in your account."),
+            ("can't see your agents", "Yawn can’t see your agents", "Quit Yawn and open it again."),
+            ("Another app may be keeping it awake", "Your Mac didn’t go to sleep", "Another app may be keeping it awake."),
+            ("couldn't let your Mac sleep", "Your Mac can’t sleep yet", "It should be able to again in about 15 seconds."),
+            ("couldn't save your settings", "Yawn can’t save your settings", "They may be gone when you open Yawn again."),
+            ("so it sleeps as usual", cant, "Your Mac goes to sleep as usual."),
+            ("to protect it", cant, "It stopped to protect your Mac."),
+        ]
+        guard let match = known.first(where: { problem.contains($0.part) }) else { return .init(title: cant, text: problem.curly) }
+        return .init(title: match.title, text: match.text)
+    }
+}
+
+extension [AgentKind] {
+    /// One for each question. "Claude Code and Codex are waiting for you", or "Claude Code is waiting for 2 answers".
+    func waiting(for usual: String) -> String {
+        let names = AgentKind.allCases.filter(contains).map(\.name)
+        return "\(names.joined(separator: " and ")) \(names.count > 1 ? "are" : "is") waiting for \(count > names.count ? "\(count) answers" : usual)"
+    }
+}
+
+extension String {
+    /// YawnCore writes plain apostrophes.
+    var curly: String { replacingOccurrences(of: "'", with: "’") }
+}

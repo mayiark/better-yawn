@@ -1,0 +1,406 @@
+import AppKit
+import Observation
+import SwiftUI
+import YawnCore
+
+// Yawn's place in the menu bar: the icon, and the one window under it. The pop-up and the menu share that window, so
+// there is never more than one of them, and one can turn into the other.
+
+@MainActor enum YawnMenuBar {
+    /// Call once. `popUps` decides when the pop-up shows.
+    static func start(_ controller: any YawnControlling, _ popUps: PopUpKeeper?, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void) {
+        YawnPopUp.hanger.start(controller, popUps, openSetup, openSettings)
+    }
+}
+
+@MainActor enum YawnPopUp {
+    fileprivate static let hanger = Hanger()
+
+    /// The end of setup: only the pillow for a moment, then the menu.
+    static func hello() { hanger.hello() }
+
+    /// Where the icon is on the screen. Nil before it is there, or if there is no room for it in the menu bar.
+    static var iconFrame: NSRect? { hanger.icon?.frame }
+
+    static func openMenu() { hanger.openMenu() }
+
+    /// Asks macOS for the password while Yawn isn't looking.
+    static func askForPassword(_ controller: any YawnControlling) async {
+        await whileLookingAway(worked: { $0 }) {
+            await controller.run(.keepAwake)
+            return controller.steps[.keepAwake] == .done
+        }
+    }
+
+    /// Yawn shuts its eyes and turns away, then `work` may open macOS's password window. After that it looks back.
+    @discardableResult
+    static func whileLookingAway<Result>(worked: (Result) -> Bool, _ work: () async -> Result) async -> Result {
+        let isFirst = await hanger.lookAway()
+        let result = await work()
+        if isFirst { hanger.lookBack(happy: worked(result)) }
+        return result
+    }
+}
+
+// MARK: - The icon
+
+@MainActor private final class MenuBarItem: NSObject {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let pressed: () -> Void
+
+    init(_ pressed: @escaping () -> Void) {
+        self.pressed = pressed
+        super.init()
+        item.button?.target = self
+        item.button?.action = #selector(press)
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])  // menus open before the button is let go
+    }
+
+    @objc private func press() { pressed() }
+
+    func show(_ image: NSImage, _ label: String) {
+        item.button?.image = image
+        item.button?.setAccessibilityLabel(label)
+    }
+
+    var window: NSWindow? { item.button?.window }
+
+    var frame: NSRect? {
+        guard let window, window.screen != nil, window.frame.width > 0 else { return nil }
+        return window.frame
+    }
+}
+
+private extension NSScreen {
+    /// The middle of the icon and the lower edge of the menu bar.
+    @MainActor func place(of icon: MenuBarItem?) -> CGPoint {
+        // The icon is as far from the right edge on every screen. If it can't be found, the corner will do.
+        var fromRight = PopUpStage.edge
+        if let window = icon?.window, let its = window.screen, window.frame.width > 0 { fromRight = its.frame.maxX - window.frame.midX }
+        return .init(x: frame.maxX - fromRight, y: frame.maxY - (menuBarHeight ?? safeAreaInsets.top))
+    }
+
+    /// Nil while there is no menu bar, for example over a full-screen app. Needs no permission.
+    var menuBarHeight: Double? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for window in list where window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)) {
+            guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds),
+                  abs(rect.minX - frame.minX) < 1, abs(rect.width - frame.width) < 1 else { continue }
+            return rect.height
+        }
+        return nil
+    }
+}
+
+// MARK: - The window
+
+@MainActor private final class Hanger: NSObject {
+    private(set) var icon: MenuBarItem?
+    private var controller: (any YawnControlling)?
+    private var keeper: PopUpKeeper?
+    private var openSetup: () -> Void = {}, openSettings: () -> Void = {}
+
+    private final class Panel: NSPanel {
+        /// Only the menu needs the keyboard. The pop-up lets typing go on where it was.
+        var isMenu = false
+        var pressed: (NSEvent) -> Bool = { _ in false }
+        override var canBecomeKey: Bool { isMenu }
+        override var canBecomeMain: Bool { false }
+        /// It may reach over the edge of the screen, where the empty part of the window is.
+        override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+        override func sendEvent(_ event: NSEvent) { if event.type != .keyDown || !pressed(event) { super.sendEvent(event) } }
+        override func performKeyEquivalent(with event: NSEvent) -> Bool { pressed(event) || super.performKeyEquivalent(with: event) }
+    }
+
+    private final class Host: NSHostingView<PopUpView> {
+        /// One click is enough, although another app is in front.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    private let stage = PopUpStage()
+    private var panel: Panel?
+    private var link: CADisplayLink?
+    private var last = 0.0, nextLook = 0.0
+    private var isAsking = false
+    /// What closes the menu from outside, while it is open.
+    private var monitors: [Any] = []
+    private var closedAt = 0.0
+
+    override init() {
+        super.init()
+        stage.pointerMoved = { [weak self] in self?.keeper?.pointer(inside: $0) }
+        stage.closePressed = { [weak self] in self?.keeper?.close() }
+        stage.gone = { [weak self] in self?.takeDown() }
+    }
+
+    func start(_ controller: any YawnControlling, _ keeper: PopUpKeeper?, _ openSetup: @escaping () -> Void, _ openSettings: @escaping () -> Void) {
+        self.controller = controller; self.keeper = keeper; self.openSetup = openSetup; self.openSettings = openSettings
+        icon = MenuBarItem { [weak self] in self?.iconPressed() }
+        followStatus()
+        followPopUp()
+    }
+
+    // MARK: Icon and menu
+
+    /// Keeps the icon up to date, and the menu while it is open.
+    private func followStatus() {
+        guard let controller else { return }
+        withObservationTracking {
+            let status = controller.status, motion = IconMotion.shared
+            icon?.show(MenuBarArt.image(motion.isShowingWink ? .needs : status.face, left: motion.left, stretch: motion.stretch, room: 2),
+                       "Yawn. \(status.menuWords(controller.settings).title)")
+            if stage.isMenu {
+                let card = card(controller)
+                if stage.card != card { stage.show(.menu(card)) }
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followStatus() }
+        }
+    }
+
+    private func card(_ controller: any YawnControlling) -> MenuCard {
+        MenuCard(controller, enterPassword: { [weak self] in
+            self?.letGo()
+            Task { await YawnPopUp.askForPassword(controller) }
+        }, openSetup: { [weak self] in
+            self?.closeMenu()
+            self?.openSetup()
+        }, openSettings: { [weak self] in
+            self?.closeMenu()
+            self?.openSettings()
+        })
+    }
+
+    private func iconPressed() {
+        let event = NSApp.currentEvent, isClick = event?.type == .leftMouseDown || event?.type == .rightMouseDown
+        if stage.isMenu { return closeMenu() }
+        // The click that took the keyboard away has already closed it. It must not open it again.
+        if isClick, let event, event.timestamp <= closedAt, ProcessInfo.processInfo.systemUptime - closedAt < 0.3 { return }
+        openMenu(on: isClick ? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } : nil)
+    }
+
+    func openMenu(on screen: NSScreen? = nil) {
+        guard let controller, !stage.isMenu, !isAsking else { return }
+        // A pop-up on this screen turns into the menu. One on another screen can't.
+        if let panel, let screen, panel.screen != screen { drop() }
+        guard putUp(on: screen ?? icon?.window?.screen), let panel else { return }
+        stage.show(.menu(card(controller)))
+        keeper?.close()
+        panel.isMenu = true
+        panel.makeKeyAndOrderFront(nil)
+        watchOutside()
+    }
+
+    private func closeMenu() {
+        guard stage.isMenu else { return }
+        letGo()
+        stage.hide()
+    }
+
+    /// The menu gives the keyboard back, and nothing outside matters any more.
+    private func letGo() {
+        monitors.forEach { NSEvent.removeMonitor($0) }
+        monitors = []
+        for center in [NotificationCenter.default, NSWorkspace.shared.notificationCenter] {
+            for name in Self.reasonsToClose { center.removeObserver(self, name: name, object: nil) }
+        }
+        closedAt = ProcessInfo.processInfo.systemUptime
+        guard let panel else { return }
+        panel.isMenu = false
+        // Only a window that goes away gives the keyboard back. It comes right back without it, to leave with its motion.
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
+    }
+
+    private static let reasonsToClose = [
+        NSWindow.didResignKeyNotification, NSApplication.didChangeScreenParametersNotification,
+        NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+    ]
+
+    private func watchOutside() {
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        // Clicks in other apps need no permission, unlike keys.
+        monitors = [
+            NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in MainActor.assumeIsolated { self?.closeMenu() } },
+            NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if let self, event.window !== self.panel, event.window !== self.icon?.window { self.closeMenu() }
+                }
+                return event
+            },
+        ].compactMap { $0 }
+        for name in Self.reasonsToClose {
+            let isAboutApps = name == NSWorkspace.didActivateApplicationNotification || name == NSWorkspace.activeSpaceDidChangeNotification
+            (isAboutApps ? NSWorkspace.shared.notificationCenter : .default)
+                .addObserver(self, selector: #selector(outsideChanged), name: name, object: name == NSWindow.didResignKeyNotification ? panel : nil)
+        }
+    }
+
+    @objc private func outsideChanged() { closeMenu() }
+
+    /// True if the key meant something to the menu.
+    private func pressed(_ event: NSEvent) -> Bool {
+        guard stage.isMenu else { return false }
+        let command = event.modifierFlags.contains(.command)
+        switch (event.keyCode, command) {
+        case (53, _): closeMenu()                                                       // Escape
+        case (125, false), (124, false): stage.select(1)                                // down, right
+        case (126, false), (123, false): stage.select(-1)                               // up, left
+        case (48, false): stage.select(event.modifierFlags.contains(.shift) ? -1 : 1)   // Tab
+        case (36, false), (76, false), (49, false): stage.pressSelected()               // Return, Enter, Space
+        default:
+            guard command else { return false }
+            switch event.charactersIgnoringModifiers {
+            case ",": closeMenu(); openSettings()
+            case "q": controller?.quit()
+            case "w": closeMenu()
+            default: return false
+            }
+        }
+        return true
+    }
+
+    // MARK: Pop-up
+
+    private func followPopUp() {
+        withObservationTracking { _ = keeper?.popUp } onChange: { [weak self] in
+            Task { @MainActor in self?.followPopUp() }
+        }
+        guard !isAsking else { return }
+        guard let popUp = keeper?.popUp else {
+            if case .ask = stage.content { stage.hide() }
+            return
+        }
+        guard stage.isMenu else { return show(.ask(ask(popUp))) }
+        // The open menu usually says the same already. If not, the pop-up may still come after it.
+        if case .agents = popUp, let status = controller?.status, stage.card?.words.title != status.waiting { return }
+        keeper?.close()
+    }
+
+    private func ask(_ popUp: PopUp) -> PopUpStage.Ask {
+        switch popUp {
+        case .agents(let askers):
+            return .init(askers) { [weak self] in self?.keeper?.open($0) }
+        case .yawn(.password):
+            return .init(text: "Yawn needs your Mac password to keep your Mac awake", buttons: [.init(title: "Enter password") { [weak self] in
+                guard let self, let controller else { return }
+                Task { await YawnPopUp.askForPassword(controller) }
+            }], width: 396)
+        case .yawn(.setup):
+            return .init(text: "Yawn isn’t fully set up", buttons: [.init(title: "Finish setup") { [weak self] in self?.keeper?.open() }], width: 318)
+        }
+    }
+
+    func hello() {
+        guard !stage.isOpen, !isAsking else { return openMenu() }
+        IconMotion.shared.isShowingWink = true
+        show(.hello)
+        stage.after(1.6) { [weak self] in
+            guard let self, stage.content == .hello else { return }
+            IconMotion.shared.isShowingWink = false
+            openMenu()
+        }
+    }
+
+    /// Returns when everything hangs still, because macOS's window freezes Yawn's. False if it was already looking away.
+    func lookAway() async -> Bool {
+        guard !isAsking else { return false }
+        isAsking = true
+        let wasOpen = stage.isOpen
+        if putUp(besideMiddle: true) { stage.lookAway() }
+        keeper?.close()
+        try? await Task.sleep(for: wasOpen || stage.isCalm ? Motion.lookAway : .milliseconds(500))
+        stage.settle()
+        link?.isPaused = true
+        return true
+    }
+
+    func lookBack(happy: Bool) {
+        guard panel != nil else { isAsking = false; return }
+        last = 0
+        link?.isPaused = false
+        stage.lookBack(happy: happy)
+        stage.after(happy ? 1.1 : 0.6) { [weak self] in
+            guard let self else { return }
+            isAsking = false
+            if keeper?.popUp != nil { followPopUp() } else { stage.hide() }
+        }
+    }
+
+    private func show(_ content: PopUpStage.Content) {
+        guard putUp() else { return }
+        stage.show(content)
+        guard case .ask(let ask) = content else { return }
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: ask.text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    // MARK: Putting it up
+
+    /// Puts the empty window under the icon, on the screen someone is using. False if there is no screen.
+    private func putUp(on screen: NSScreen? = nil, besideMiddle: Bool = false) -> Bool {
+        if panel != nil { return true }
+        guard let screen = screen ?? NSScreen.main ?? NSScreen.screens.first else { return false }
+        let place = screen.place(of: icon), size = PopUpStage.size
+        stage.isCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // macOS's password window is in the middle, up to 280 wide, and must not cover the face.
+        let shift = besideMiddle ? max(0, screen.frame.midX + 205 - place.x) : 0
+        stage.iconX = PopUpStage.home - shift
+        stage.rightEdge = stage.iconX + screen.frame.maxX - place.x
+        stage.middle = stage.iconX + screen.frame.midX - place.x
+        let panel = Panel(contentRect: .init(x: place.x - stage.iconX, y: place.y - size.height, width: size.width, height: size.height),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "Yawn"
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.animationBehavior = .none
+        panel.ignoresMouseEvents = true
+        panel.pressed = { [weak self] in self?.pressed($0) ?? false }
+        let host = Host(rootView: PopUpView(stage: stage))
+        host.sizingOptions = []
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        self.panel = panel
+        last = 0
+        link = host.displayLink(target: self, selector: #selector(tick))
+        link?.add(to: .main, forMode: .common)
+        return true
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        let time = last == 0 ? 1 / 60 : min(0.05, link.timestamp - last)
+        last = link.timestamp
+        guard let frame = panel?.frame else { return }
+        let mouse = NSEvent.mouseLocation, point = CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+        stage.tick(time, mouse: point)
+        guard let panel else { return }     // that was its last moment
+        // Around the shape the window is empty, and clicks belong to what is behind it.
+        let ignores = !stage.takesClick(at: point)
+        if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
+        // Over a full-screen app the menu bar slides away under the pointer, and the menu goes with it.
+        if stage.isMenu, last > nextLook, let screen = panel.screen {
+            nextLook = last + 0.4
+            let y = screen.frame.maxY - (screen.menuBarHeight ?? screen.safeAreaInsets.top) - frame.height
+            if abs(y - frame.minY) > 0.5 { panel.setFrameOrigin(.init(x: frame.minX, y: y)) }
+        }
+    }
+
+    private func takeDown() {
+        drop()
+        IconMotion.shared.isShowingWink = false
+        if !isAsking, keeper?.popUp != nil { followPopUp() }     // something new came while it was leaving
+    }
+
+    private func drop() {
+        link?.invalidate()
+        link = nil
+        panel?.orderOut(nil)
+        panel = nil
+        stage.reset()
+    }
+}

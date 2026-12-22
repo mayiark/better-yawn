@@ -1,0 +1,118 @@
+import AppKit
+import SwiftUI
+import Testing
+import YawnCore
+@testable import YawnUI
+
+/// Draws every screen into pictures, in memory.
+@MainActor enum Shots {
+    struct Shot { var name: String; var view: AnyView }
+
+    /// A moment of setup. `picture` is what the design's prototype calls the same one.
+    struct Moment { var picture: String, view: AnyView }
+
+    static func setup(_ page: SetupFlow.Page, _ steps: [SetupStep: StepState] = [:], looksAway: Bool = false, movesOn: Bool = false,
+                      taken: Bool = false, inTerminal: Bool = false, scale: Double = 1) -> AnyView {
+        let order: [SetupFlow.Page] = [.password, .agents, .phone]
+        var all: [SetupStep: StepState] = [:]
+        let before = Set(order.prefix { $0 != page })
+        if page != .welcome, page != .finish {
+            if before.contains(.password) { all[.keepAwake] = .done }
+            if before.contains(.agents) { all[.claude] = .done; all[.codex] = .done }
+        }
+        let fake = FakeController(steps: all.merging(steps) { $1 }, phoneLink: FakeController.link)
+        fake.phoneIsTaken = taken
+        fake.codexIsInTerminal = inTerminal
+        let flow = SetupFlow(controller: fake, page: page)
+        flow.showForPicture(looksAway: looksAway, movesOn: movesOn, stars: movesOn ? before.union([page]) : before)
+        return AnyView(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale))
+    }
+
+    static func moments(scale: Double = 1) -> [Moment] {
+        let codex = StepState.needsYou("In ChatGPT’s settings, choose Hooks, then Yawn, and click “Trust all”.")
+        let terminal = StepState.needsYou("Run codex in Terminal and choose “Trust all and continue”. If it counts more than 9, some aren’t from Yawn.")
+        let everything: [SetupStep: StepState] = [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done]
+        return [
+            Moment(picture: "welcome", view: setup(.welcome, scale: scale)),
+            Moment(picture: "password", view: setup(.password, scale: scale)),
+            Moment(picture: "typing", view: setup(.password, looksAway: true, scale: scale)),
+            Moment(picture: "allowed", view: setup(.password, [.keepAwake: .done], movesOn: true, scale: scale)),
+            Moment(picture: "wrong", view: setup(.password, [.keepAwake: .failed("macOS didn’t start or stop Yawn’s helper.")], scale: scale)),
+            Moment(picture: "both", view: setup(.agents, [.claude: .done, .codex: codex], scale: scale)),
+            Moment(picture: "bothdone", view: setup(.agents, [.claude: .done, .codex: .done], movesOn: true, scale: scale)),
+            Moment(picture: "claude", view: setup(.agents, [.claude: .done, .codex: .notNeeded], scale: scale)),
+            Moment(picture: "codex", view: setup(.agents, [.claude: .notNeeded, .codex: terminal], inTerminal: true, scale: scale)),
+            Moment(picture: "none", view: setup(.agents, [.claude: .notNeeded, .codex: .notNeeded], scale: scale)),
+            Moment(picture: "phone", view: setup(.phone, scale: scale)),
+            Moment(picture: "phoned", view: setup(.phone, [.phone: .done], movesOn: true, scale: scale)),
+            Moment(picture: "taken", view: setup(.phone, [.phone: .needsYou("")], taken: true, scale: scale)),
+            Moment(picture: "ready", view: setup(.finish, everything, scale: scale)),
+            Moment(picture: "noperm", view: setup(.finish, scale: scale)),
+        ]
+    }
+
+    static func menu(_ status: YawnStatus, setUp: Bool = true) -> AnyView {
+        let fake = FakeController(status: status, steps: setUp ? Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .done) }) : [:])
+        return AnyView(MenuShot.view(fake))
+    }
+
+    static func leaving(_ removal: Removal) -> AnyView {
+        let fake = FakeController()
+        fake.removal = removal
+        return AnyView(SettingsView(controller: fake))
+    }
+
+    static var smallShots: [Shot] {
+        [
+            Shot(name: "Menu: working", view: menu(.init(decision: .hold(.agentsWorking), workingAgents: [.claude, .codex]))),
+            Shot(name: "Menu: waiting for you", view: menu(.init(decision: .hold(.waitingForYou)))),
+            Shot(name: "Menu: can sleep", view: menu(.init(lastSleep: .batteryFloor))),
+            Shot(name: "Menu: problem", view: menu(.init(decision: .hold(.agentsWorking), workingAgents: [.claude],
+                                                       problem: "Yawn lost its permission to hold off sleep."), setUp: false)),
+            Shot(name: "Menu: too hot", view: menu(.init(decision: .allowSleep(.heat)))),
+            Shot(name: "Menu: low battery", view: menu(.init(decision: .allowSleep(.batteryFloor)))),
+            Shot(name: "Icons", view: AnyView(HStack(spacing: 12) {
+                ForEach([MenuBarArt.Face.work, .needs, .sleep, .problem], id: \.self) { Image(nsImage: MenuBarArt.image($0)) }
+            }.padding(8))),
+            Shot(name: "Settings", view: AnyView(SettingsView(controller: FakeController()))),
+            Shot(name: "Settings: removing", view: AnyView(SettingsView(controller: FakeController(), asking: true))),
+            Shot(name: "Settings: something left", view: leaving(.left(["Delete the Wake Mac shortcut on your iPhone."]))),
+        ]
+    }
+
+    /// Uses a real window that is never put on screen, because ImageRenderer leaves out system controls and some text.
+    static func render(_ view: some View, _ scheme: ColorScheme) throws -> CGImage {
+        let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme).environment(\.controlActiveState, .key))
+        let window = KeyWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: .now + 0.1)
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return try #require(rep.cgImage)
+    }
+
+    /// Pretends to be in front, so controls get their normal colors.
+    private final class KeyWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+        override var isMainWindow: Bool { true }
+    }
+
+    static func write(_ image: CGImage, _ name: String, to folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try data.write(to: folder.appending(path: name + ".png"))
+    }
+
+    static func save(to folder: URL) throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let end = scheme == .dark ? "-dark" : ""
+            for moment in moments() { try write(render(moment.view, scheme), moment.picture + end, to: folder) }
+            for shot in smallShots { try write(render(shot.view, scheme), shot.name.replacing(":", with: "") + end, to: folder) }
+        }
+        try write(render(SettingsView(controller: FakeController()).environment(\.textScale, 1.3), .light), "Settings-large", to: folder)
+        for moment in moments(scale: 1.3) { try write(render(moment.view, .light), moment.picture + "-large", to: folder) }
+    }
+}
