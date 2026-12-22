@@ -1,0 +1,84 @@
+# Relay protocol, version 1
+
+The single source of truth for the iPhone, the relay and the Mac. Change this file first, then the code.
+
+## Secrets
+
+| Name | Who has it | What it does |
+|---|---|---|
+| `K`, wake key | iPhone and Mac only | Proves a message is genuine. Never sent to the relay. |
+| `R`, relay pass | iPhone, Mac and relay | Lets the relay drop junk before it can wake the Mac. |
+
+Both are 32 random bytes, written as 64 lowercase hex characters and always used as that text.
+Each Mac makes its own `K` and `R`. One relay serves many Macs: it turns `R` into a private name, `sha256hex("yawn-id\n" + R)`, and each name gets its own object. `R` itself is never stored, and there is no sign-up.
+Nobody can reach another Mac's object without its `R`.
+
+## Pairing file
+
+The Mac app writes `yawn-pairing.json` to the Shortcuts folder in iCloud Drive, and the iPhone shortcut reads it from there:
+
+    {"v":1,"url":"https://<relay>","key":"<K>","pass":"<R>","region":"","lane":"main"}
+
+## Proof
+
+`sha256hex(s)` is the lowercase hex SHA-256 of the UTF-8 text `s`; `+` joins text.
+
+    proof(K, m) = sha256hex(K + sha256hex(K + m))
+
+A nested hash is used instead of HMAC because Apple Shortcuts can hash text but has no HMAC action.
+Compare proofs in constant time.
+
+- Request text: `yawn1\n<type>\n<ts>\n<nonce>\n<lane>`
+- Reply text: `yawn1-reply\n<nonce>\n<body>`, where `body` is the exact reply string
+
+`ts` is Unix time in whole seconds. `nonce` is 32 lowercase hex characters, new for every message.
+`lane` matches `[a-z0-9-]{1,32}`; the normal lane is `main`.
+
+## HTTP
+
+Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never go in a path or query string.
+`region` is optional: one of Cloudflare's location hints (`wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, `apac-ne`, `apac-se`, `oc`, `afr`, `me`). Left out or empty, the object is placed near whoever connects first. Each region is its own object, and so is no region, so the iPhone and the Mac must use the same one.
+
+- `GET /`: plain text, so people can see the relay is up.
+- `GET /time?region=`: `{"now":<ms>,"colo":"FRA"}`, answered by the object, for clock and latency checks.
+- `GET /mac?lane=&region=`: WebSocket upgrade for the Mac. A new socket on a lane replaces the old one.
+- `POST /rounds`, `GET /rounds`: timed test wakes and their results. Only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on.
+- `POST /send?region=`: body `{"v":1,"type","ts","nonce","lane","proof"}`, at most 1 KB.
+
+`type` is `wake`, `presence` or `status`. Anything else is refused.
+The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour, whatever their type. Nothing is saved when the Mac is not connected, and everything about a Mac is deleted after an hour without use (a day in test mode).
+It then forwards the message and holds the request for up to 20 s while it waits for the Mac's reply.
+
+Success:
+
+    {"ok":true,"reply":{"nonce","body","proof"},"t":{"received":<ms>,"forwarded":<ms>,"replied":<ms>}}
+
+Failure: `{"ok":false,"error":"<code>","t":{...}}` with a code of `unauthorized`, `bad_request`, `stale`, `replayed`, `rate_limited`, `mac_not_connected` or `mac_timeout`. The front door also limits each internet address to 30 requests a minute and never stores it.
+
+## WebSocket messages, JSON text
+
+Relay to Mac:
+- `{"t":"msg","type","ts","nonce","lane","proof","forwarded":<ms>}`
+- `{"t":"poke","id":"<text>","forwarded":<ms>}`: a timed test wake. Test mode only.
+
+Mac to relay:
+- `{"t":"reply","nonce","body","proof"}`
+- `{"t":"ack","id":"<text>"}`: the answer to a poke. Test mode only.
+- the exact text `yawn-ping`: answered with `yawn-pong` without waking the object
+
+The relay never sends anything unprompted, because any packet can wake the Mac.
+
+## The Mac's checks
+
+The Mac ignores a message unless the type is allowed, the proof matches, `ts` is within 60 s and the nonce is new.
+After a wake its clock may be briefly wrong, so it judges `ts` against `forwarded` as well as its own clock and accepts if either is within 60 s.
+`forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app.
+The Mac may send at most 20 messages a minute; the relay closes a connection that sends more (code 4008). An error page that isn't JSON must be treated as "try again later", waiting longer each time.
+
+`body` is a JSON string with only: `awake` (bool), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `timeLimit`, `turnedOff`, or left out when unknown).
+
+## Test vector
+
+    K    = 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+    m    = yawn1\nwake\n1800000000\n00112233445566778899aabbccddeeff\nmain
+    proof = f94de39d212a14ab187a54c6024e4ce9b77298f277519ca025c53ba6564b220d

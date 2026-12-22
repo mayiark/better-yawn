@@ -1,0 +1,14 @@
+{
+  "name": "yawn-relay",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // No request logs are kept.
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MacObject"] }],
+  "ratelimits": [{ "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }]
+  // For a private test only, add `--var TEST_MODE:1` to `wrangler dev` or `wrangler deploy`. It lets a Mac ask
+  // for timed test wakes. The next deploy without it turns it off again.
+}

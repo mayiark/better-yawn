@@ -60,3 +60,42 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Yawn
+.DS_Store
+.env
+*.log
+node_modules/
+.wrangler/
+
+# Private notes, drafts and experiments, kept on this Mac only
+/notes/
+/design/logo-drafts/
+/design/ui-drafts/
+/experiments/
+/tests/icloud-wake/
+/closed-lid-tap-test.pl
+
+# Built apps and Xcode files
+.swiftpm/
+DerivedData/
+*.xcresult
+*.app
+*.dmg
+
+# Keys, passwords and signing files
+.env.*
+!.env.example
+.dev.vars*
+yawn-pairing.json
+*.p12
+*.p8
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain-db
+
+# Claude Code settings on this Mac
+.claude/
