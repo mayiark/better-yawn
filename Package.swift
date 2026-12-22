@@ -9,6 +9,7 @@ let package = Package(
         .target(name: "YawnAgents", dependencies: ["YawnCore"]),     // is Claude Code or Codex working?
         .executableTarget(name: "YawnHook"),                         // tiny command the agents' hooks run
         .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, battery and heat
+        .executableTarget(name: "YawnHelper"),                       // root helper, installed with the user's password
         .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
         .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),
         .testTarget(name: "YawnMacTests", dependencies: ["YawnMac"]),
