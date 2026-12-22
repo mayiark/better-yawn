@@ -128,8 +128,8 @@ struct RealLoginItem: LoginItem {
 }
 
 extension PhoneLink: PhonePairing {
-    func pairIfNeeded(replacing: Bool) async throws {
-        do { try await pair(takingOver: replacing) } catch PhoneLinkError.pairedWithAnotherMac { throw PhoneIsTaken() }
+    func pairIfNeeded(replacing: Bool, newKey: Bool) async throws {
+        do { try await pair(replacing: newKey, takingOver: replacing) } catch PhoneLinkError.pairedWithAnotherMac { throw PhoneIsTaken() }
     }
 }
 

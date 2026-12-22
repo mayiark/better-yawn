@@ -46,17 +46,21 @@ public struct YawnKeys: Scene {
     private static var setup: HostWindow?
     private static var settings: HostWindow?
 
-    public static func showSetup(_ controller: any YawnControlling) {
+    public static func showSetup(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false) }
+
+    /// `phoneAgain` opens only the iPhone's page. One setup window is enough, so the one that is already open stays.
+    static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool) {
         if setup == nil {
-            let flow = SetupFlow(controller: controller)
+            let flow = SetupFlow(controller: controller, phoneAgain: phoneAgain)
             // Coming back to finish: the welcome was already read.
-            if controller.steps.values.contains(.done) { flow.start() }
+            if phoneAgain || controller.steps.values.contains(.done) { flow.start() }
             let window = HostWindow(title: "Set up Yawn") { close in
                 SetupView(flow: flow, onClose: { flyOut(flow, close) })
             }
             // Steps happen in other windows, macOS's own or ChatGPT's. After each one, setup is in front again.
             window.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             flow.cameBack = { [weak window] in window?.comeBack() }
+            flow.end = { [weak window] in window?.window.close() }
             window.onClose = { flow.close(); setup = nil }
             setup = window
         }

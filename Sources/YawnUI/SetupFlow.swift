@@ -33,6 +33,14 @@ import YawnCore
     private(set) var hearsNothing = false
     /// Progress stars that were earned.
     private(set) var stars: Set<Page> = []
+    /// Only the iPhone page, opened from Settings. It shows the code again and can make a new key, if there is one already.
+    let isPhoneAgain: Bool, mayMakeNewKey: Bool
+    /// Yawn asks first. While it makes the key, the question stays.
+    enum NewKey { case none, asking, wanted, made }
+    private(set) var newKey = NewKey.none
+    var asksAboutNewKey: Bool { (newKey == .asking || newKey == .wanted) && !movesOn }
+    /// Closes the window. Only for `isPhoneAgain`, which has no last page.
+    @ObservationIgnored var end: () -> Void = {}
     /// Told about changes that VoiceOver should read out.
     @ObservationIgnored var announce: (String) -> Void = { _ in }
     /// A step is over, and the user may still be in another window.
@@ -47,7 +55,9 @@ import YawnCore
     /// Everything else was already behind the user when they entered the password after all.
     @ObservationIgnored private var isLate = false
 
-    init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome) {
+    init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome, phoneAgain: Bool = false) {
+        isPhoneAgain = phoneAgain
+        mayMakeNewKey = phoneAgain && controller.phoneIsPaired
         self.controller = controller
         self.pace = pace
         self.page = page
@@ -62,7 +72,7 @@ import YawnCore
     var agentsAreDone: Bool { !agents.isEmpty && agents.allSatisfy(isDone) }
 
     /// The pages with a progress star.
-    var pages: [Page] { controller.steps[.phone] == .notNeeded ? [.password, .agents] : [.password, .agents, .phone] }
+    var pages: [Page] { isPhoneAgain ? [] : controller.steps[.phone] == .notNeeded ? [.password, .agents] : [.password, .agents, .phone] }
 
     /// What went wrong on this page.
     var problem: String? {
@@ -91,6 +101,7 @@ import YawnCore
 
     func start() {
         closed = false
+        if isPhoneAgain { watch(); return go(to: .phone) }
         for page in [Page.password, .agents, .phone] where !isNeeded(page) { stars.insert(page) }
         watch()
         go(to: next(after: .welcome))
@@ -147,6 +158,18 @@ import YawnCore
         }
     }
 
+    func askAboutNewKey(_ asks: Bool = true) {
+        guard mayMakeNewKey, newKey == (asks ? .none : .asking), !movesOn else { return }
+        newKey = asks ? .asking : .none
+    }
+
+    /// Shuts out whoever has a copy of the old one.
+    func makeNewKey() {
+        guard newKey == .asking, !movesOn else { return }
+        newKey = .wanted
+        run()
+    }
+
     /// Writes the iPhone's keys again and shows the code again.
     func scanAgain() {
         show(.add)
@@ -158,6 +181,7 @@ import YawnCore
     func close() {
         closed = true
         stop()
+        if isPhoneAgain { controller.closePhoneStep() }
     }
 
     // MARK: - Moving on
@@ -178,6 +202,7 @@ import YawnCore
 
     private func leave() {
         if page == .finish { return stop() }
+        if isPhoneAgain { stop(); return end() }
         go(to: isLate ? .finish : next(after: page))
     }
 
@@ -209,7 +234,9 @@ import YawnCore
         case .agents:
             if agents.isEmpty { return search() }
             for step in agents where !isDone(step) { work.append(Task { [controller] in await controller.run(step) }) }
-        case .phone: work.append(Task { [controller] in await controller.run(.phone) })
+        case .phone:
+            if isPhoneAgain { controller.setUpPhoneAgain(newKey: newKey == .wanted) }
+            work.append(Task { [controller] in await controller.run(.phone) })
         case .welcome, .password, .finish: break
         }
         update()
@@ -242,7 +269,11 @@ import YawnCore
         case .password where isDone(.keepAwake): finish("Yawn can keep your Mac awake.")
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
         case .phone where isDone(.phone): finish(PhoneWords.works)
-        case .phone where controller.steps[.phone] == .notNeeded: go(to: .finish)
+        case .phone where controller.steps[.phone] == .notNeeded: leave()
+        case .phone where newKey == .wanted && request != nil && !controller.phoneIsTaken:
+            newKey = .made
+            show(.press)        // the iPhone has nothing to add, only to try
+            announce(PhoneWords.newKeyMade)
         default: if let text = problem { announce(text) }
         }
     }
@@ -265,7 +296,9 @@ import YawnCore
 
     #if DEBUG
     /// Shows a moment without running anything.
-    func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, hearsNothing: Bool = false) {
+    func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, hearsNothing: Bool = false,
+                        newKey: NewKey = .none) {
+        self.newKey = newKey
         phonePart = part
         self.hearsNothing = hearsNothing
         self.looksAway = looksAway

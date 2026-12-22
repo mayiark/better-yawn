@@ -97,9 +97,8 @@ final class DemoPhone: PhonePairing, @unchecked Sendable {
     init() { (stream, input) = AsyncStream.makeStream() }
 
     var isPaired: Bool { lock.withLock { paired } }
-    func pairIfNeeded(replacing: Bool) {
-        let already = lock.withLock { defer { paired = true }; return paired }
-        guard !already else { return }
+    func pairIfNeeded(replacing: Bool, newKey: Bool) {
+        lock.withLock { paired = true }
         Task { [input] in
             try? await Task.sleep(for: .seconds(40))
             input.yield(.wake(Date()))

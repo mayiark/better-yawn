@@ -37,6 +37,8 @@ public struct SystemClock: TimeKeeping {
 
     /// After pairing with new keys, only a new message counts.
     public func forgetPhone() { saved.heardFromPhone = false }
+    /// When a press last arrived since Yawn was opened.
+    @ObservationIgnored public private(set) var lastPress: Date?
 
     /// Whether opening at login was already turned on once. After that it is the user's choice, so Yawn leaves it alone.
     public var loginItemWasSet: Bool {
@@ -245,6 +247,7 @@ public struct SystemClock: TimeKeeping {
         let age = max(0, clock.now.timeIntervalSince(date)), seen = clock.steady - age
         phoneSeen = max(seen, phoneSeen ?? seen)
         saved.heardFromPhone = true
+        lastPress = date
         noticeSleep()
         // Once the Mac was let go, using the iPhone may start a new hold, even after a limit.
         if age < settings.phoneMinutes * 60 {

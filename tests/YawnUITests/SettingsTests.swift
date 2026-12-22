@@ -11,6 +11,15 @@ import YawnCore
         #expect(try Shots.render(SettingsView(controller: fake), .light).height > without)
     }
 
+    @Test func theIPhoneRowIsHiddenWithoutAnIPhonePart() throws {
+        let fake = FakeController(steps: [.phone: .notNeeded])
+        let without = try Shots.render(SettingsView(controller: fake), .light).height
+        for state in [StepState.waiting, .needsYou(""), .done] {
+            fake.steps[.phone] = state
+            #expect(try Shots.render(SettingsView(controller: fake), .light).height > without)
+        }
+    }
+
     @Test func aSmallScreenScrollsInsteadOfCuttingOff() throws {
         let view = SettingsView(controller: FakeController(), tallest: 500).environment(\.textScale, 1.3)
         #expect(NSHostingView(rootView: view).fittingSize.height == 500)

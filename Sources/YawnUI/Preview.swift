@@ -45,6 +45,10 @@ import YawnCore
     func finishRemoving() {}
     func finishSetup() { finished = true }
     func replaceOtherMac() { phoneIsTaken = false }
+    private(set) var newKeys: [Bool] = []
+    func setUpPhoneAgain(newKey: Bool) { newKeys.append(newKey); steps[.phone] = .waiting }
+    private(set) var phoneStepsClosed = 0
+    func closePhoneStep() { phoneStepsClosed += 1 }
     func quit() {}
 }
 

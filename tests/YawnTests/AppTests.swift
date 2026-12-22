@@ -83,8 +83,10 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     var error: (any Error)?
     private let stream: AsyncStream<PhoneEvent>, input: AsyncStream<PhoneEvent>.Continuation
     init() { (stream, input) = AsyncStream.makeStream() }
-    func pairIfNeeded(replacing: Bool) throws {
+    var newKeys = 0
+    func pairIfNeeded(replacing: Bool, newKey: Bool) throws {
         if let error { throw error }
+        if newKey { newKeys += 1 }
         if replacing { takenOver += 1; isPaired = true }
         if !isPaired { throw PhoneIsTaken() }
     }
@@ -374,6 +376,70 @@ private struct QuickClock: TimeKeeping {
         await w.end()
     }
 
+    /// A phone that already reached this Mac.
+    private func withPhone() async -> (World, Phone) {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        phone.isPaired = true
+        await w.app.start()
+        phone.press()
+        await w.app.run(.phone)
+        #expect(w.app.steps[.phone] == .done)
+        return (w, phone)
+    }
+
+    @Test(arguments: [false, true]) func theCodeCanBeShownAgain(newKey: Bool) async {
+        let (w, phone) = await withPhone()
+        w.app.setUpPhoneAgain(newKey: newKey)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) }, "the press from before doesn't count")
+        w.app.cameToFront()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(w.needsYou(.phone) && phone.newKeys == (newKey ? 1 : 0))
+        phone.press()
+        await run.value
+        #expect(w.app.steps[.phone] == .done)
+        w.app.closePhoneStep()
+        await w.app.run(.phone)
+        #expect(phone.newKeys == (newKey ? 1 : 0) && phone.takenOver == 0, "one new key is enough")
+        await w.end()
+    }
+
+    @Test func onlyLookingAtTheCodeChangesNothing() async {
+        let (w, phone) = await withPhone()
+        w.app.setUpPhoneAgain(newKey: false)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) })
+        run.cancel()
+        w.app.closePhoneStep()
+        await run.value
+        #expect(await w.until { w.app.steps[.phone] == .done })
+        #expect(phone.newKeys == 0 && phone.isPaired && w.app.phoneIsPaired)
+        await w.end()
+    }
+
+    @Test func aNewKeyThatFailedDoesNotLookDone() async {
+        let (w, phone) = await withPhone()
+        phone.error = PhoneLinkError.noShortcutsFolder
+        w.app.setUpPhoneAgain(newKey: true)
+        await w.app.run(.phone)
+        w.app.cameToFront()
+        try? await Task.sleep(for: .milliseconds(50))
+        guard case .failed = w.app.steps[.phone] else { Issue.record("\(String(describing: w.app.steps[.phone]))"); return }
+        w.app.closePhoneStep()
+        #expect(await w.until { w.app.steps[.phone] == .done }, "the old key still works")
+        await w.end()
+    }
+
+    @Test func withoutAnIPhonePartThereIsNothingToOpen() async {
+        let w = World()
+        await w.app.start()
+        w.app.setUpPhoneAgain(newKey: true)
+        await w.app.run(.phone)
+        #expect(w.app.steps[.phone] == .notNeeded)
+        await w.end()
+    }
+
     @Test func theIPhoneSwitchComesWithPairingAndClosesTheConnection() async {
         let w = World(), phone = Phone()
         w.phone = phone
@@ -483,7 +549,7 @@ private struct QuickClock: TimeKeeping {
         w.phone = phone
         w.hooks.fails = true
         try FileManager.default.createDirectory(at: w.folder, withIntermediateDirectories: true)
-        for name in ["iphone.json", "messages.json", "events", "claude-settings.backup"] { try Data().write(to: w.folder.appending(path: name)) }
+        for name in ["iphone.json", "iphone-next.json", "messages.json", "events", "claude-settings.backup"] { try Data().write(to: w.folder.appending(path: name)) }
         await w.app.remove()
         #expect(try FileManager.default.contentsOfDirectory(atPath: w.folder.path) == ["claude-settings.backup"])
         guard case .left(let left) = w.app.removal else { Issue.record("nothing left?"); return }

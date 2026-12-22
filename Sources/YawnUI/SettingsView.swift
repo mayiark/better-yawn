@@ -84,6 +84,13 @@ struct SettingsView: View {
                 .modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
             if controller.phoneIsPaired { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
+            if controller.steps[.phone] != .notNeeded {
+                HStack(spacing: 10) {
+                    RowTitle("iPhone").frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
+                    PillButton(words: controller.phoneIsPaired ? "Set up again" : "Set up") { YawnWindows.showSetup(controller, phoneAgain: true) }
+                        .accessibilityLabel(controller.phoneIsPaired ? "Set up iPhone again" : "Set up iPhone")
+                }
+            }
             switched("Open Yawn when your Mac starts", Binding { controller.opensAtLogin } set: { controller.opensAtLogin = $0 })
             Group {
                 heading("Let it sleep anyway when", 22).padding(EdgeInsets(top: 15, leading: 0, bottom: 2, trailing: 0))

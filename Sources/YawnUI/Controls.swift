@@ -106,6 +106,40 @@ private struct PillText: View {
     }
 }
 
+/// Grows under the pointer and gives way when pressed.
+private struct Press: ButtonStyle {
+    var pressed = 0.82, hovered = 1.12
+    func makeBody(configuration: Configuration) -> some View { Face(style: self, configuration: configuration) }
+    struct Face: View {
+        let style: Press
+        let configuration: Configuration
+        @State private var hovering = false
+        @Environment(\.accessibilityReduceMotion) private var still
+        @Environment(\.isEnabled) private var enabled
+        var body: some View {
+            configuration.label
+                .scaleEffect(still || !enabled ? 1 : configuration.isPressed ? style.pressed : hovering ? style.hovered : 1)
+                .animation(still ? nil : bounce, value: configuration.isPressed)
+                .animation(still ? nil : bounce, value: hovering)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// A button at the end of a row, as big as the switches.
+struct PillButton: View {
+    let words: String
+    let action: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Button(action: action) { PillText(words: words, up: true).modifier(Pill()).modifier(FocusLine(focused: focused)) }
+            .buttonStyle(Press(pressed: 0.95, hovered: 1.04))
+            .focused($focused)
+            .focusEffectDisabled()
+    }
+}
+
 struct RowTitle: View {
     let words: String
     init(_ words: String) { self.words = words }
@@ -192,23 +226,6 @@ struct Choice<Value: Hashable>: View {
             .scaleEffect(possible || still ? 1 : 0.3)
             .opacity(possible ? 1 : 0)
             .disabled(!possible)
-        }
-    }
-
-    private struct Press: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration) }
-        struct Face: View {
-            let configuration: Configuration
-            @State private var hovering = false
-            @Environment(\.accessibilityReduceMotion) private var still
-            @Environment(\.isEnabled) private var enabled
-            var body: some View {
-                configuration.label
-                    .scaleEffect(still || !enabled ? 1 : configuration.isPressed ? 0.82 : hovering ? 1.12 : 1)
-                    .animation(still ? nil : bounce, value: configuration.isPressed)
-                    .animation(still ? nil : bounce, value: hovering)
-                    .onHover { hovering = $0 }
-            }
         }
     }
 }

@@ -56,6 +56,12 @@ import YawnCore
         return AnyView(MenuShot.view(fake))
     }
 
+    static var settingsWithPhone: AnyView {
+        let fake = FakeController(steps: [.phone: .done])
+        fake.phoneIsPaired = true
+        return AnyView(SettingsView(controller: fake))
+    }
+
     static func leaving(_ removal: Removal) -> AnyView {
         let fake = FakeController()
         fake.removal = removal
@@ -75,6 +81,7 @@ import YawnCore
                 ForEach([MenuBarArt.Face.work, .needs, .sleep, .problem], id: \.self) { Image(nsImage: MenuBarArt.image($0)) }
             }.padding(8))),
             Shot(name: "Settings", view: AnyView(SettingsView(controller: FakeController()))),
+            Shot(name: "Settings: iPhone", view: settingsWithPhone),
             Shot(name: "Settings: removing", view: AnyView(SettingsView(controller: FakeController(), asking: true))),
             Shot(name: "Settings: something left", view: leaving(.left(["Delete the Wake Mac shortcut on your iPhone."]))),
         ]
@@ -113,6 +120,7 @@ import YawnCore
             for shot in smallShots { try write(render(shot.view, scheme), shot.name.replacing(":", with: "") + end, to: folder) }
         }
         try write(render(SettingsView(controller: FakeController()).environment(\.textScale, 1.3), .light), "Settings-large", to: folder)
+        try write(render(settingsWithPhone.environment(\.textScale, 1.3), .light), "Settings iPhone-large", to: folder)
         for moment in moments(scale: 1.3) { try write(render(moment.view, .light), moment.picture + "-large", to: folder) }
     }
 }

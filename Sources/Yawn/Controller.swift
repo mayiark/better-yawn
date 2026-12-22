@@ -43,7 +43,7 @@ protocol RemovableBlocking: SleepBlocking {
 protocol PhonePairing: PhoneLinking {
     var isPaired: Bool { get }
     /// Throws `PhoneIsTaken` if the iPhone button uses other keys than this Mac's, unless `replacing`.
-    func pairIfNeeded(replacing: Bool) async throws
+    func pairIfNeeded(replacing: Bool, newKey: Bool) async throws
     func unpair() async throws
 }
 
@@ -118,6 +118,10 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var triedTrash = false
     /// The user agreed, for the next try only.
     @ObservationIgnored private var mayReplacePhone = false
+    /// The iPhone step is open again although it may be done already, so it isn't put back to done in the meantime.
+    @ObservationIgnored private var phoneStepIsOpen = false
+    /// For the next try only.
+    @ObservationIgnored private var makesNewKey = false
 
     init(_ pieces: Pieces) {
         self.pieces = pieces
@@ -254,7 +258,7 @@ struct NoPhone: PhoneLinking {
     private func checkSteps() async {
         for step in SetupStep.allCases {
             let found = await state(of: step)
-            guard running[step, default: 0] == 0, steps[step] != found else { continue }
+            guard running[step, default: 0] == 0, steps[step] != found, step != .phone || !phoneStepIsOpen else { continue }
             if found == .waiting {
                 // Keep telling the user what is missing.
                 switch steps[step] {
@@ -299,6 +303,7 @@ struct NoPhone: PhoneLinking {
         defer {
             running[step, default: 1] -= 1
             openAtLoginOnce()
+            if step == .phone, Task.isCancelled { Task { await checkSteps() } }
             if !isSetUp { checkForAWhile() }
         }
         show(.working, for: step)
@@ -374,11 +379,14 @@ struct NoPhone: PhoneLinking {
 
     private func setUpPhone() async throws {
         guard let phone = pieces.phone else { return show(.notNeeded, for: .phone) }
+        var since: Date?        // only a press after this counts
         do {
-            let replacing = mayReplacePhone
+            let replacing = mayReplacePhone, newKey = makesNewKey
             mayReplacePhone = false
-            try await phone.link.pairIfNeeded(replacing: replacing)
+            makesNewKey = false
+            try await phone.link.pairIfNeeded(replacing: replacing, newKey: newKey)
             if replacing { coordinator.forgetPhone() }
+            if phoneStepIsOpen { since = pieces.clock.now }
             phoneIsTaken = false
             readPairing()
             if !settings.wakesFromPhone { settings.wakesFromPhone = true }
@@ -388,7 +396,7 @@ struct NoPhone: PhoneLinking {
                 + "It can only wake one Mac."), for: .phone)
         }
         phoneLink = phone.shortcut
-        while !coordinator.heardFromPhone {
+        while since.map({ (coordinator.lastPress ?? .distantPast) < $0 }) ?? !coordinator.heardFromPhone {
             show(.needsYou("One press wakes this Mac."), for: .phone)
             try await pieces.clock.sleep(1)
         }
@@ -396,6 +404,21 @@ struct NoPhone: PhoneLinking {
     }
 
     func replaceOtherMac() { mayReplacePhone = true }
+
+    func setUpPhoneAgain(newKey: Bool) {
+        guard pieces.phone != nil, removal == .no else { return }
+        phoneStepIsOpen = true
+        makesNewKey = newKey
+        show(.waiting, for: .phone)
+    }
+
+    /// Someone who only looked at the code is still set up.
+    func closePhoneStep() {
+        guard phoneStepIsOpen else { return }
+        phoneStepIsOpen = false
+        makesNewKey = false
+        Task { await checkSteps() }
+    }
 
     func openHelp(for step: SetupStep) {
         switch step {
@@ -462,7 +485,7 @@ struct NoPhone: PhoneLinking {
 
         // The copies of the agents' settings are only worth keeping if something went wrong with them.
         // Yawn's own go either way, above all the iPhone's keys.
-        let own = ["state.json", "events", "iphone.json", "messages.json"]
+        let own = ["state.json", "events", "iphone.json", "iphone-next.json", "messages.json"]
         let saved = hooksGone ? [pieces.folder] : own.map { pieces.folder.appending(path: $0) }
         saved.forEach { try? FileManager.default.removeItem(at: $0) }
         if FileManager.default.fileExists(atPath: pieces.folder.path) {

@@ -194,6 +194,11 @@ public enum Removal: Equatable, Sendable {
     var phoneIsTaken: Bool { get }
     /// The user agreed. Run the phone step again after this.
     func replaceOtherMac()
+    /// The next run of the phone step waits for a new press, even if one arrived before. With a `newKey`, the old one stops
+    /// working at once.
+    func setUpPhoneAgain(newKey: Bool)
+    /// For after `setUpPhoneAgain`, when the step is no longer shown.
+    func closePhoneStep()
     func run(_ step: SetupStep) async
     /// The user reached the end of setup, perhaps after skipping steps.
     func finishSetup()

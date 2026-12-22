@@ -71,7 +71,7 @@ struct SetupView: View {
     private var screen: String {
         switch flow.page {
         case .agents: "agents \(flow.agents) \(flow.problem != nil)"
-        case .phone: "phone \(flow.controller.phoneIsTaken) \(flow.problem != nil)"
+        case .phone: "phone \(flow.controller.phoneIsTaken) \(flow.problem != nil) \(flow.asksAboutNewKey)"
         // While Yawn looks away its old words stay.
         case .password: "password \(flow.problem != nil && !flow.movesOn)"
         default: "\(flow.page)"
@@ -157,6 +157,16 @@ struct SetupView: View {
                     notNow
                 }
             }
+        } else if flow.asksAboutNewKey {
+            Screen {
+                title("Make a new key?")
+                text(PhoneWords.newKey)
+                buttons {
+                    main("Make a new key") { flow.makeNewKey() }
+                    Button("Back") { flow.askAboutNewKey(false) }.buttonStyle(QuietButton())
+                }
+                .disabled(flow.newKey == .wanted)
+            }
         } else {
             Screen {
                 title("Wake your Mac from your iPhone")
@@ -184,10 +194,28 @@ struct SetupView: View {
             }
             // Always as tall as its tallest part, so the title stays where it is.
             .frame(height: 382, alignment: .top)
+            .padding(.bottom, flow.mayMakeNewKey ? 50 : 0)
+            .overlay(alignment: .bottomLeading) { if flow.mayMakeNewKey { newKey } }
             .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: phonePart)
             .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.hearsNothing)
             .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.movesOn)
         }
+    }
+
+    @ViewBuilder private var newKey: some View {
+        Group {
+            if flow.newKey == .made {
+                Lines(PhoneWords.newKeyMade, 13, 600, line: 17, width: 330, most: 1.06).fixedSize()
+            } else {
+                Button("Make a new key") { flow.askAboutNewKey() }.buttonStyle(QuietButton(size: 14)).fixedSize()
+                    .environment(\.textScale, min(textScale, 1.12))
+                    .padding(.leading, -4)
+            }
+        }
+        .opacity(flow.movesOn ? 0 : 1)
+        .accessibilityHidden(flow.movesOn)
+        .disabled(flow.movesOn)
+        .modifier(Arriving(3))
     }
 
     /// When the press arrives early, the row about it is the one that shows it.
@@ -251,7 +279,7 @@ struct SetupView: View {
     }
 
     private var notNow: some View {
-        Button("Not now") { flow.skip() }
+        Button(flow.isPhoneAgain ? "Close" : "Not now") { flow.skip() }
             .buttonStyle(QuietButton())
             .fixedSize()
             .opacity(flow.movesOn ? 0 : 1)
@@ -267,6 +295,9 @@ private struct Screen<Content: View>: View {
 enum PhoneWords {
     static let works = "Your iPhone just reached your Mac."
     static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
+
+    static let newKey = "Do this if someone else could have your key. The old one stops working right away. Your iPhone gets the new one through iCloud."
+    static let newKeyMade = "The old key stopped working. Your iPhone gets the new one through iCloud, which can take a minute."
 
     static func short(_ part: SetupFlow.PhonePart) -> String {
         switch part {
