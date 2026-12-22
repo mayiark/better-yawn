@@ -1,0 +1,376 @@
+import SwiftUI
+import YawnCore
+
+/// The setup window's content: the words and buttons on the left. `SetupScene` draws everything else.
+struct SetupView: View {
+    let flow: SetupFlow
+    /// Shows every movement at its end, for pictures.
+    var settled = false
+    let onClose: () -> Void
+
+    static let size = CGSize(width: 760, height: 500)
+    static let column = 318.0
+
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.textScale) private var textScale
+    @Environment(\.colorScheme) private var scheme
+    @State private var peek = false
+    @AccessibilityFocusState private var titleFocused: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            SetupScene(picture: picture, step: step, done: Set(flow.pages.indices.filter { flow.stars.contains(flow.pages[$0]) }),
+                       steps: flow.pages.count, link: flow.controller.phoneLink, peek: peek, settled: settled, onDone: onClose)
+            if picture != .ready {
+                ZStack(alignment: .leading) {
+                    words
+                        .id(screen)
+                        .transition(leaving)
+                        .environment(\.settled, settled)
+                }
+                .frame(width: Self.column, height: 452, alignment: .leading)
+                .padding(.leading, 44)
+            }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(Sky(scheme).back)
+        .foregroundStyle(Sky(scheme).text)
+        .clipped()
+        .animation(.easeIn(duration: 0.16), value: screen)
+        .onAppear {
+            flow.announce = { AccessibilityNotification.Announcement($0).post() }
+            titleFocused = true
+        }
+        .onChange(of: screen) { peek = false; titleFocused = true }
+    }
+
+    /// Old words leave to the left. The new ones arrive line by line, see `Arriving`.
+    private var leaving: AnyTransition {
+        .asymmetric(insertion: .identity, removal: still ? .opacity : .offset(x: -34).combined(with: .opacity))
+    }
+
+    // MARK: - What to show
+
+    private var hasClaude: Bool { flow.agents.contains(.claude) }
+    private var hasCodex: Bool { flow.agents.contains(.codex) }
+
+    private var picture: SetupPicture {
+        if flow.looksAway { return .asking }
+        switch flow.page {
+        case .welcome: return .welcome
+        case .password: return flow.movesOn ? .allowed : flow.problem == nil ? .password : .wrongPassword
+        case .agents: return flow.agents.isEmpty ? .noAgents : .agents(claude: hasClaude, codex: hasCodex, approved: flow.agentsAreDone)
+        case .phone: return flow.movesOn ? .phoneDone : flow.controller.phoneIsTaken ? .phoneTaken : .phone
+        case .finish: return flow.isDone(.keepAwake) ? .ready : .notAllowed
+        }
+    }
+
+    private var step: Int? { flow.pages.firstIndex(of: flow.page) }
+
+    /// Changes when the words do, so new ones arrive.
+    private var screen: String {
+        switch flow.page {
+        case .agents: "agents \(flow.agents) \(flow.problem != nil)"
+        case .phone: "phone \(flow.controller.phoneIsTaken) \(flow.problem != nil)"
+        // While Yawn looks away its old words stay.
+        case .password: "password \(flow.problem != nil && !flow.movesOn)"
+        default: "\(flow.page)"
+        }
+    }
+
+    @ViewBuilder private var words: some View {
+        switch flow.page {
+        case .welcome: welcome
+        case .password: password
+        case .agents: agents
+        case .phone: phone
+        case .finish: notAllowed
+        }
+    }
+
+    // MARK: - Screens
+
+    private var welcome: some View {
+        Screen {
+            title("Vibe code anywhere, anytime", 50, line: 49, tracking: -1)
+            text("Yawn keeps your Mac awake with the lid closed while Claude Code or Codex is working.")
+            buttons {
+                main("Set up Yawn") { flow.start() }.onHover { peek = $0 }
+            }
+        }
+    }
+
+    @ViewBuilder private var password: some View {
+        if let problem = flow.problem, !flow.movesOn {
+            failure(problem)
+        } else {
+            Screen {
+                title("Let Yawn keep your Mac awake")
+                text("macOS asks for your Mac password, and Yawn never sees it.")
+                buttons {
+                    main("Enter password") { flow.enterPassword() }
+                    notNow
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var agents: some View {
+        if let problem = flow.problem {
+            failure(problem)
+        } else if flow.agents.isEmpty {
+            Screen {
+                title("Install Claude Code or Codex")
+                text("Yawn works with either one. Setup continues as soon as it’s installed.")
+                buttons(gap: 10) {
+                    get("Get Claude Code", "https://claude.com/product/claude-code")
+                    get("Get Codex", "https://openai.com/codex")
+                }
+                notNow.modifier(Arriving(3)).padding(EdgeInsets(top: 10, leading: -4, bottom: 0, trailing: 0))
+            }
+        } else {
+            Screen {
+                title("Yawn found \(flow.agents.map(\.agent.name).joined(separator: " and "))")
+                if let request = flow.request {
+                    text("Approve Yawn in Codex so it can tell when Codex is working.")
+                    text(request)
+                    buttons {
+                        main(flow.controller.codexIsInTerminal ? "Open Terminal" : "Open ChatGPT") { flow.controller.openHelp(for: .codex) }
+                        notNow
+                    }
+                } else if flow.agentsAreDone {
+                    text(hasClaude && hasCodex ? "It can now tell when they’re working." : "It can now tell when \(flow.agents[0].agent.name) is working.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var phone: some View {
+        if let problem = flow.problem {
+            failure(problem)
+        } else if flow.controller.phoneIsTaken {
+            Screen {
+                title("Use your iPhone with this Mac?")
+                text("It already wakes another Mac, or was set up with an earlier Yawn on this one. It can only wake one.")
+                buttons {
+                    main("Use this Mac") { flow.useThisMac() }
+                    notNow
+                }
+            }
+        } else {
+            Screen {
+                title("Wake your Mac from your iPhone")
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(SetupFlow.PhonePart.allCases, id: \.self) { part in
+                        PhonePartRow(part: part, now: phonePart, works: flow.movesOn, hearsNothing: flow.hearsNothing) { flow.show(part) }
+                    }
+                }
+                .padding(.top, 20)
+                .modifier(Arriving(1))
+                HStack(spacing: 16) {
+                    if flow.hearsNothing {
+                        main("Scan again") { flow.scanAgain() }
+                    } else if phonePart != .press {
+                        main("Next") { flow.show(phonePart == .add ? .automate : .press) }
+                    }
+                    notNow
+                }
+                .environment(\.textScale, min(textScale, 1.12))
+                .opacity(flow.movesOn ? 0 : 1)
+                .accessibilityHidden(flow.movesOn)
+                .frame(height: 50, alignment: .leading)
+                .padding(.top, 18)
+                .modifier(Arriving(2))
+            }
+            // Always as tall as its tallest part, so the title stays where it is.
+            .frame(height: 382, alignment: .top)
+            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: phonePart)
+            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.hearsNothing)
+            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.movesOn)
+        }
+    }
+
+    /// When the press arrives early, the row about it is the one that shows it.
+    private var phonePart: SetupFlow.PhonePart { flow.movesOn ? .press : flow.phonePart }
+
+    private var notAllowed: some View {
+        Screen {
+            title("Yawn can’t keep your Mac awake yet")
+            text("Your Mac will sleep when you close the lid, even if an agent is working.")
+            buttons {
+                main("Enter password") { flow.enterPassword() }
+                Button("Done", action: onClose).buttonStyle(QuietButton())
+            }
+        }
+    }
+
+    private func failure(_ problem: String) -> some View {
+        Screen {
+            title("That didn’t work")
+            text(problem)
+            buttons {
+                main("Try again") { flow.retry() }
+                notNow
+            }
+        }
+    }
+
+    // MARK: - Their parts
+
+    private func title(_ words: String, _ size: Double = 34, line: Double = 36.04, tracking: Double = -0.4) -> some View {
+        Lines(words, size, 900, line: line, tracking: tracking, width: Self.column, most: size > 40 ? 1.05 : 1.15)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityFocused($titleFocused)
+            .modifier(Arriving(0))
+    }
+
+    private func text(_ words: String) -> some View {
+        Lines(words, 17, 600, line: 23.1, width: Self.column)
+            .padding(.top, 14)
+            .modifier(Arriving(1))
+    }
+
+    /// They stay where they are when they're no longer needed, so the words above don't move.
+    private func buttons(gap: Double = 16, @ViewBuilder _ content: () -> some View) -> some View {
+        HStack(spacing: gap) { content() }
+            .padding(.top, 24)
+            .opacity(flow.movesOn ? 0 : 1)
+            .environment(\.textScale, min(textScale, 1.12))      // two of them have to fit next to the picture
+            .disabled(flow.looksAway || flow.movesOn)
+            .accessibilityHidden(flow.movesOn)
+            .modifier(Arriving(2))
+    }
+
+    private func main(_ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(label, action: action).buttonStyle(FatButton()).keyboardShortcut(.defaultAction).fixedSize()
+    }
+
+    private func get(_ label: String, _ address: String) -> some View {
+        Link(label, destination: URL(string: address)!).buttonStyle(FatButton(side: 19, size: 17)).fixedSize()
+            .environment(\.textScale, 1)       // the two are already as wide as the words
+    }
+
+    private var notNow: some View {
+        Button("Not now") { flow.skip() }
+            .buttonStyle(QuietButton())
+            .fixedSize()
+            .opacity(flow.movesOn ? 0 : 1)
+            .disabled(flow.looksAway || flow.movesOn)
+    }
+}
+
+private struct Screen<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View { VStack(alignment: .leading, spacing: 0) { content } }
+}
+
+enum PhoneWords {
+    static let works = "Your iPhone just reached your Mac."
+    static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
+
+    static func short(_ part: SetupFlow.PhonePart) -> String {
+        switch part {
+        case .add: "Add Wake Mac"
+        case .automate: "Turn on Automation"
+        case .press: "Press it once"
+        }
+    }
+
+    static func long(_ part: SetupFlow.PhonePart) -> String {
+        switch part {
+        case .add: "Scan this with your iPhone to add Wake Mac."
+        case .automate: "Turn on its Automation switch. Then opening Claude or ChatGPT wakes your Mac too."
+        case .press: "Put Wake Mac on your Home Screen and press it once."
+        }
+    }
+
+    static func detail(_ part: SetupFlow.PhonePart) -> String? {
+        part == .automate ? "Don’t want that for a while? Turn the same switch off. Wake Mac still works." : nil
+    }
+}
+
+/// One of the three things to do on the iPhone. Only the one to do now says more than its name. A click goes back or ahead.
+private struct PhonePartRow: View {
+    let part: SetupFlow.PhonePart
+    let now: SetupFlow.PhonePart
+    let works: Bool
+    let hearsNothing: Bool
+    let show: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var isNow: Bool { part == now }
+    private var done: Bool { isNow && works }
+    private var text: String {
+        guard isNow else { return PhoneWords.short(part) }
+        return done ? PhoneWords.works : PhoneWords.long(part)
+    }
+    private var detail: String? {
+        guard isNow, !works else { return nil }
+        return part == .press && hearsNothing ? PhoneWords.nothing : PhoneWords.detail(part)
+    }
+
+    var body: some View {
+        let sky = Sky(scheme), width = 262.0        // the open laptop is close
+        Button(action: show) {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    Circle().fill(done ? Brand.pink : sky.text)
+                    Circle().stroke(.black, lineWidth: 4).padding(-2).opacity(done ? 1 : 0)
+                    Path(svg: "M3 9.5L7.4 14L15 4.5").stroke(.black, style: .init(lineWidth: 3.6, lineCap: .round, lineJoin: .round))
+                        .frame(width: 18, height: 18).opacity(done ? 1 : 0)
+                    Text("\(part.rawValue + 1)").font(.fat(18, 900)).foregroundStyle(sky.back).opacity(done ? 0 : 1)
+                }
+                .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 6) {
+                    Lines(text, 17, 700, line: 21.4, width: width, most: 1.06)
+                    if let detail { Lines(detail, 14, 600, line: 18, width: width, most: 1.12) }
+                }
+                .id(text + (detail ?? ""))
+                .transition(.opacity)
+                .fixedSize()
+                .frame(minHeight: 34)
+            }
+            .opacity(isNow ? 1 : 0.55)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Bare())
+        .allowsHitTesting(!isNow && !works)
+        .focusable(!isNow && !works)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(part.rawValue + 1). \([text, detail].compactMap { $0 }.joined(separator: " "))")
+        .accessibilityAddTraits(isNow ? .isSelected : .isButton)
+        .accessibilityAction { if !isNow, !works { show() } }
+    }
+}
+
+/// Only the label. macOS's plain style dims it whenever nothing can be pressed.
+private struct Bare: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
+/// New words slide in from the right, one line after the other.
+private struct Arriving: ViewModifier {
+    let place: Int
+    init(_ place: Int) { self.place = place }
+
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.settled) private var settled
+    @State private var here = false
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: here || settled || still ? 0 : 34)
+            .opacity(here || settled ? 1 : 0)
+            .onAppear {
+                // The old words are gone after 0.16 seconds.
+                let wait = 0.27 + 0.07 * Double(place)
+                withAnimation(still ? .easeInOut(duration: 0.2).delay(0.15) : .timingCurve(0.2, 1.25, 0.4, 1, duration: 0.5).delay(wait)) { here = true }
+            }
+    }
+}
+
+private struct SettledKey: EnvironmentKey { static let defaultValue = false }
+private extension EnvironmentValues {
+    var settled: Bool { get { self[SettledKey.self] } set { self[SettledKey.self] = newValue } }
+}

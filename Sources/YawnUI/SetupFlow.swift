@@ -1,0 +1,276 @@
+import Foundation
+import Observation
+import YawnCore
+
+/// Walks through setup. It starts everything it can by itself, waits for the app's answer, and moves on when a page is
+/// done. Only the password waits for a button. Leaving a page cancels what it started.
+@MainActor @Observable final class SetupFlow {
+    enum Page: Hashable { case welcome, password, agents, phone, finish }
+
+    enum PhonePart: Int, CaseIterable { case add, automate, press }
+
+    struct Pace {
+        /// Yawn closes its eyes first. Its windows freeze when macOS asks for the password, so nothing may move by then.
+        var lookAway = Duration.seconds(0.4)
+        /// Long enough to see what a page is about, even if there is nothing to do.
+        var look = Duration.seconds(1)
+        var done = Duration.seconds(1.6)
+        /// How often to look for a newly installed agent.
+        var search = Duration.seconds(3)
+        /// The iPhone itself gives up after 20 seconds and says why.
+        var listen = Duration.seconds(25)
+    }
+
+    let controller: any YawnControlling
+    private(set) var page: Page
+    /// The password window is about to open, or open.
+    private(set) var looksAway = false
+    /// This page is done, and the next one comes in a moment.
+    private(set) var movesOn = false
+    /// The part of the iPhone page to do now. Only the last one is noticed by itself.
+    private(set) var phonePart = PhonePart.add
+    /// Long enough at the last part that something may be wrong. Someone may also just be slow.
+    private(set) var hearsNothing = false
+    /// Progress stars that were earned.
+    private(set) var stars: Set<Page> = []
+    /// Told about changes that VoiceOver should read out.
+    @ObservationIgnored var announce: (String) -> Void = { _ in }
+    /// A step is over, and the user may still be in another window.
+    @ObservationIgnored var cameBack: () -> Void = {}
+
+    @ObservationIgnored private let pace: Pace
+    @ObservationIgnored private var entered = ContinuousClock.now
+    @ObservationIgnored private var work: [Task<Void, Never>] = []
+    @ObservationIgnored private var asking: Task<Void, Never>?
+    @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var closed = false
+    /// Everything else was already behind the user when they entered the password after all.
+    @ObservationIgnored private var isLate = false
+
+    init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome) {
+        self.controller = controller
+        self.pace = pace
+        self.page = page
+    }
+
+    // MARK: - What the screens show
+
+    func isDone(_ step: SetupStep) -> Bool { controller.steps[step] == .done }
+
+    /// The agents on this Mac.
+    var agents: [SetupStep] { [.claude, .codex].filter { controller.steps[$0] != .notNeeded } }
+    var agentsAreDone: Bool { !agents.isEmpty && agents.allSatisfy(isDone) }
+
+    /// The pages with a progress star.
+    var pages: [Page] { controller.steps[.phone] == .notNeeded ? [.password, .agents] : [.password, .agents, .phone] }
+
+    /// What went wrong on this page.
+    var problem: String? {
+        let steps: [SetupStep] = switch page {
+        case .password, .finish: [.keepAwake]
+        case .agents: agents
+        case .phone: [.phone]
+        case .welcome: []
+        }
+        for step in steps { if case .failed(let text) = controller.steps[step] { return text } }
+        return nil
+    }
+
+    /// What only the user can do on this page.
+    var request: String? {
+        let step: SetupStep? = switch page {
+        case .agents: agents.first { if case .needsYou = controller.steps[$0] { true } else { false } }
+        case .phone: .phone
+        case .welcome, .password, .finish: nil
+        }
+        if let step, case .needsYou(let text) = controller.steps[step] { return text }
+        return nil
+    }
+
+    // MARK: - What the buttons do
+
+    func start() {
+        closed = false
+        for page in [Page.password, .agents, .phone] where !isNeeded(page) { stars.insert(page) }
+        watch()
+        go(to: next(after: .welcome))
+    }
+
+    func enterPassword() {
+        guard asking == nil, !movesOn else { return }
+        if page == .finish { isLate = true }
+        looksAway = true
+        asking = Task { [pace, controller] in
+            try? await Task.sleep(for: pace.lookAway)
+            guard !Task.isCancelled else { return }
+            await controller.run(.keepAwake)
+            guard !Task.isCancelled else { return }
+            asking = nil
+            looksAway = false
+            switch controller.steps[.keepAwake] {
+            case .done:
+                page = .password
+                update()
+            case .failed(let text):
+                page = .password
+                cameBack()
+                announce(text)
+            default:            // the user pressed Cancel
+                cameBack()
+                skip()
+            }
+        }
+    }
+
+    /// Runs what failed on this page again.
+    func retry() {
+        if page == .password || page == .finish { return enterPassword() }
+        run()
+    }
+
+    func useThisMac() {
+        controller.replaceOtherMac()
+        run()
+    }
+
+    func show(_ part: PhonePart) {
+        guard page == .phone, !movesOn else { return }
+        listening?.cancel()
+        phonePart = part
+        hearsNothing = false
+        guard part == .press else { return }
+        listening = Task { [weak self, pace] in
+            try? await Task.sleep(for: pace.listen)
+            guard let self, !Task.isCancelled, page == .phone, !movesOn, problem == nil else { return }
+            hearsNothing = true
+            announce(PhoneWords.nothing)
+        }
+    }
+
+    /// Writes the iPhone's keys again and shows the code again.
+    func scanAgain() {
+        show(.add)
+        run()
+    }
+
+    func skip() { leave() }
+
+    func close() {
+        closed = true
+        stop()
+    }
+
+    // MARK: - Moving on
+
+    private func isNeeded(_ page: Page) -> Bool {
+        switch page {
+        case .password: !isDone(.keepAwake) && controller.steps[.keepAwake] != .notNeeded
+        case .agents: !agentsAreDone
+        case .phone: !isDone(.phone) && controller.steps[.phone] != .notNeeded
+        case .welcome, .finish: true
+        }
+    }
+
+    private func next(after page: Page) -> Page {
+        let order: [Page] = [.welcome, .password, .agents, .phone, .finish]
+        return order.drop { $0 != page }.dropFirst().first(where: isNeeded) ?? .finish
+    }
+
+    private func leave() {
+        if page == .finish { return stop() }
+        go(to: isLate ? .finish : next(after: page))
+    }
+
+    private func go(to page: Page) {
+        stop()
+        self.page = page
+        phonePart = .add
+        entered = .now
+        if page == .finish { controller.finishSetup() }
+        run()
+    }
+
+    private func stop() {
+        work.forEach { $0.cancel() }
+        work = []
+        asking?.cancel()
+        asking = nil
+        listening?.cancel()
+        hearsNothing = false
+        looksAway = false
+        movesOn = false
+    }
+
+    private func run() {
+        guard !movesOn else { return }
+        work.forEach { $0.cancel() }
+        work = []
+        switch page {
+        case .agents:
+            if agents.isEmpty { return search() }
+            for step in agents where !isDone(step) { work.append(Task { [controller] in await controller.run(step) }) }
+        case .phone: work.append(Task { [controller] in await controller.run(.phone) })
+        case .welcome, .password, .finish: break
+        }
+        update()
+    }
+
+    /// Setup continues by itself once an agent is installed.
+    private func search() {
+        work.append(Task { [weak self, pace, controller] in
+            while !Task.isCancelled, self?.agents.isEmpty == true {
+                for step in [SetupStep.claude, .codex] where self?.agents.isEmpty == true { await controller.run(step) }
+                try? await Task.sleep(for: pace.search)
+            }
+            if !Task.isCancelled { self?.run() }
+        })
+    }
+
+    private func watch() {
+        withObservationTracking { _ = controller.steps } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.closed else { return }
+                self.watch()
+                self.update()
+            }
+        }
+    }
+
+    private func update() {
+        guard !movesOn, asking == nil else { return }
+        switch page {
+        case .password where isDone(.keepAwake): finish("Yawn can keep your Mac awake.")
+        case .agents where agentsAreDone: finish("Connected.", after: pace.look)
+        case .phone where isDone(.phone): finish(PhoneWords.works)
+        case .phone where controller.steps[.phone] == .notNeeded: go(to: .finish)
+        default: if let text = problem { announce(text) }
+        }
+    }
+
+    private func finish(_ words: String, after least: Duration = .zero) {
+        movesOn = true
+        cameBack()
+        announce(words)
+        let page = page
+        if least == .zero { stars.insert(page) }
+        work.append(Task { [weak self, pace, entered] in
+            try? await Task.sleep(until: entered + least)
+            guard !Task.isCancelled else { return }
+            self?.stars.insert(page)
+            // The iPhone's star takes a moment to reach the Mac, and there is a sentence to read.
+            try? await Task.sleep(for: page == .phone ? pace.done * 1.6 : pace.done)
+            if !Task.isCancelled { self?.leave() }
+        })
+    }
+
+    #if DEBUG
+    /// Shows a moment without running anything.
+    func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, hearsNothing: Bool = false) {
+        phonePart = part
+        self.hearsNothing = hearsNothing
+        self.looksAway = looksAway
+        self.movesOn = movesOn
+        self.stars = stars
+    }
+    #endif
+}
