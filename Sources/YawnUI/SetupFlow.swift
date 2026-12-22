@@ -52,6 +52,8 @@ import YawnCore
     @ObservationIgnored private var asking: Task<Void, Never>?
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var closed = false
+    /// The last problem or request that VoiceOver read out.
+    @ObservationIgnored private var said: String?
     /// Everything else was already behind the user when they entered the password after all.
     @ObservationIgnored private var isLate = false
 
@@ -137,6 +139,7 @@ import YawnCore
     func retry() {
         if page == .password || page == .finish { return enterPassword() }
         run()
+        said = nil      // it may end the same way
     }
 
     func useThisMac() {
@@ -144,11 +147,13 @@ import YawnCore
         run()
     }
 
-    func show(_ part: PhonePart) {
+    /// `words` are read out before the ones about this part.
+    func show(_ part: PhonePart, after words: String? = nil) {
         guard page == .phone, !movesOn else { return }
         listening?.cancel()
         phonePart = part
         hearsNothing = false
+        announce([words, PhoneWords.long(part), PhoneWords.detail(part)].compactMap { $0 }.joined(separator: " "))
         guard part == .press else { return }
         listening = Task { [weak self, pace] in
             try? await Task.sleep(for: pace.listen)
@@ -272,9 +277,11 @@ import YawnCore
         case .phone where controller.steps[.phone] == .notNeeded: leave()
         case .phone where newKey == .wanted && request != nil && !controller.phoneIsTaken:
             newKey = .made
-            show(.press)        // the iPhone has nothing to add, only to try
-            announce(PhoneWords.newKeyMade)
-        default: if let text = problem { announce(text) }
+            show(.press, after: PhoneWords.newKeyMade)      // the iPhone has nothing to add, only to try
+        default:
+            let news = problem ?? (page == .agents ? request.map { "\(SetupView.approve) \($0)" } : nil)
+            if let news, news != said { announce(news) }
+            said = news
         }
     }
 

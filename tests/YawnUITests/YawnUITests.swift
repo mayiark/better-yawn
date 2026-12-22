@@ -59,8 +59,13 @@ import YawnCore
         let fake = fake(done: [.keepAwake])
         fake.results[.codex] = [.needsYou("Allow Yawn.")]
         let flow = SetupFlow(controller: fake, pace: quick)
+        var said: [String] = []
+        flow.announce = { said.append($0) }
         flow.start()
         try await wait("asks") { flow.request == "Allow Yawn." && flow.isDone(.claude) }
+        fake.steps[.phone] = .waiting       // news that changes nothing here
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(said == ["\(SetupView.approve) Allow Yawn."], "VoiceOver hears it once")
         #expect(flow.page == .agents && !flow.movesOn)
         fake.steps[.codex] = .done
         try await wait("finishes") { flow.page == .finish }
@@ -80,10 +85,14 @@ import YawnCore
 
     @Test func triesAFailedAgentAgain() async throws {
         let fake = fake(done: [.keepAwake])
-        fake.results[.claude] = [.failed("No."), .done]
+        fake.results[.claude] = [.failed("No."), .failed("No."), .done]
         let flow = SetupFlow(controller: fake, pace: quick)
+        var said: [String] = []
+        flow.announce = { said.append($0) }
         flow.start()
-        try await wait("shows the error") { flow.problem == "No." }
+        try await wait("shows the error") { flow.problem == "No." && said == ["No."] }
+        flow.retry()
+        try await wait("says it again") { said == ["No.", "No."] && flow.problem == "No." }
         flow.retry()
         try await wait("finishes") { flow.page == .finish }
     }
@@ -134,6 +143,18 @@ import YawnCore
         let request = VNDetectBarcodesRequest()
         try VNImageRequestHandler(ciImage: image).perform([request])
         #expect(request.results?.map(\.payloadStringValue) == [FakeController.link.absoluteString])
+    }
+
+    @Test func theCodeHasAName() throws {
+        let code = try #require(Accessible.elements(Shots.setup(.phone)).first { $0.label == "QR code for Wake Mac" })
+        let image = CIImage(cgImage: try Shots.render(Shots.setup(.phone), .light))
+        let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil))
+        let seen = try #require(detector.features(in: image).first).bounds
+        // Pictures count from the bottom, in pixels.
+        let scale = image.extent.width / SetupView.size.width
+        let place = CGRect(x: seen.minX / scale, y: (image.extent.height - seen.maxY) / scale, width: seen.width / scale, height: seen.height / scale)
+        #expect(code.frame.insetBy(dx: -4, dy: -4).contains(place) && code.frame.width < place.width * 1.4, "\(code.frame) \(place)")
+        #expect(!Accessible.elements(Shots.setup(.password)).contains { $0.label.contains("QR") })
     }
 
     /// Reads the pictures like a person would. The buttons for Codex were missing once, and nothing else noticed.

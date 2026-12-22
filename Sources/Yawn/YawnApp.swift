@@ -106,7 +106,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
     /// Opening Yawn again while it runs, for people who can't find the menu bar icon.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         guard started, !hasVisibleWindows else { return false }
-        if controller.hasBegunSetup || controller.removal != .no { YawnWindows.showSettings(controller) } else { YawnWindows.showSetup(controller) }
+        if controller.opensSettings { YawnWindows.showSettings(controller) } else { YawnWindows.showSetup(controller) }
         return false
     }
 

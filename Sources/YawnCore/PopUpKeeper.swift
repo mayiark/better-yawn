@@ -60,6 +60,9 @@ public protocol Surroundings: Sendable {
 
     public func pointer(inside: Bool) { tell(.pointer(inside: inside)) }
 
+    /// Whether it waits until it is closed or answered.
+    public func staysOpen(_ stays: Bool) { tell(.staysOpen(stays)) }
+
     public func close() { tell(.closed) }
 
     /// The button. With one button for each agent, say whose it is. Otherwise it opens the first one's app.

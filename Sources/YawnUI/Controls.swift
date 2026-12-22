@@ -61,7 +61,7 @@ struct StarSwitch: ToggleStyle {
                     .fill(isOn ? Brand.yellow : .white)
                     .stroke(.black, style: .init(lineWidth: 3 * u, lineJoin: .round))
                     .frame(width: 19 * u, height: 19 * u)
-                    .rotationEffect(.degrees(isOn ? 576 : 0))       // as far as something this big rolls
+                    .rotationEffect(.degrees(isOn && !still ? 576 : 0))     // as far as something this big rolls. It looks the same after.
                     .offset(x: (isOn ? 57 : -57) * u)
                     .animation(still ? .easeOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.72), value: isOn)
             }

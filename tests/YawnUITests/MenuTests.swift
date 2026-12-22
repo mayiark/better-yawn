@@ -73,8 +73,9 @@ import YawnCore
     }
 
     @Test func theKeyboardGoesThroughTheButtons() {
-        var opened = 0
+        var opened = 0, said: [String] = []
         let stage = PopUpStage()
+        stage.chose = { said.append($0) }
         stage.show(.menu(MenuCard(controller(), enterPassword: {}, openSetup: {}, openSettings: { opened += 1 })))
         stage.pressSelected()
         #expect(opened == 0)
@@ -82,6 +83,7 @@ import YawnCore
         #expect(stage.selected == 1)
         stage.select(1)
         #expect(stage.selected == 0)
+        #expect(said == ["Quit Yawn", "Settings"], "VoiceOver hears where the keyboard is")
         stage.pressSelected()
         #expect(opened == 1)
     }
@@ -101,6 +103,44 @@ import YawnCore
         #expect(stage.shape.frame.height < 5)
         PopUpTests.run(stage, 0.2)
         #expect(gone && stage.card == nil)
+    }
+
+    /// VoiceOver reads which button the keyboard is on.
+    @Test func theChosenButtonIsMarked() {
+        let stage = MenuShot.stage(controller(.init(), [.keepAwake: .failed("")]))
+        func marked() -> [String] { Accessible.elements(PopUpView(stage: stage)).filter(\.isSelected).map(\.label) }
+        #expect(marked() == [])
+        for title in ["Enter password", "Finish setup", "Settings", "Quit Yawn"] {
+            stage.select(1)
+            #expect(marked() == [title])
+        }
+    }
+
+    @Test func theIconAndTheMenuAgree() {
+        for step in [StepState.failed(""), .needsYou("")] {
+            let fake = controller(.init(decision: .hold(.agentsWorking), workingAgents: [.claude]), [.keepAwake: step])
+            let card = MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {})
+            #expect(fake.menuLook.face == .problem && fake.menuLook.words == .password)
+            #expect(card.face == .problem && card.words == .password)
+        }
+        #expect(controller(.init(decision: .hold(.agentsWorking), workingAgents: [.claude])).menuLook.face == .work)
+    }
+
+    /// Icons can be far to the left too, on displays of any width and place. On the right there is always the clock.
+    @Test(arguments: [(0.0, 1024.0), (0, 1440), (-1920, 1920), (1440, 3840)]) func staysOnEveryScreen(minX: Double, width: Double) {
+        let screen = CGRect(x: minX, y: 0, width: width, height: 900)
+        let menu = MenuCard(controller(.init(), [.keepAwake: .failed("")]), enterPassword: {}, openSetup: {}, openSettings: {})
+        for icon in stride(from: minX + 10, through: screen.maxX - 70, by: 35) {
+            for content in [PopUpStage.Content.hello, .ask(PopUpTests.claude), .ask(PopUpTests.both), .menu(menu)] {
+                let stage = PopUpStage()
+                stage.hang(at: icon, on: screen, besideMiddle: false)
+                stage.show(content)
+                PopUpTests.run(stage, 2)
+                let shape = stage.shape.frame.insetBy(dx: -Line.popUp / 2, dy: 0), left = icon - stage.iconX
+                #expect(left + shape.minX >= screen.minX && left + shape.maxX <= screen.maxX, "\(icon)")
+                #expect(shape.minX >= 0 && shape.maxX <= PopUpStage.size.width, "the window cuts nothing off, \(icon - minX) of \(width): \(shape)")
+            }
+        }
     }
 
     @Test func staysOnTheScreen() {
@@ -168,6 +208,23 @@ import YawnCore
         #expect(!gone && stage.shape.frame.height < 3)
         Self.run(stage, 0.1)
         #expect(gone && stage.content == nil)
+    }
+
+    /// VoiceOver finds "Close" without a pointer, and it can be seen.
+    @Test func showsHowToCloseItWhenItStays() throws {
+        func picture(_ stays: Bool) throws -> Data? {
+            let stage = PopUpStage()
+            stage.staysOpen = stays
+            stage.show(.ask(Self.claude))
+            Self.run(stage, 3)
+            return try Shots.render(PopUpView(stage: stage), .light).dataProvider?.data as Data?
+        }
+        #expect(try picture(true) != picture(false))
+        let stage = PopUpStage()
+        stage.staysOpen = true
+        stage.show(.ask(Self.claude))
+        Self.run(stage, 3)
+        #expect(Accessible.elements(PopUpView(stage: stage)).contains { $0.label == "Close" })
     }
 
     @Test func noticesThePointer() {

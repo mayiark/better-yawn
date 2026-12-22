@@ -147,6 +147,19 @@ private struct Desk {
     desk.ask("b"); desk.wait(20); #expect(desk.title == nil)
 }
 
+@Test func staysForPeopleWhoNeedLonger() {
+    var desk = Desk()
+    desk.tell(.staysOpen(true)); desk.ask("a"); desk.wait(600); desk.send()
+    #expect(desk.title != nil && desk.rules.nextCheck == nil)
+    desk.answer("a"); #expect(desk.title == nil)
+    desk.ask("a"); desk.wait(20); desk.tell(.closed); #expect(desk.title == nil)
+    desk.ask("a"); desk.wait(20); desk.tell(.staysOpen(false))
+    #expect(desk.title != nil, "not in the middle of a word")
+    desk.wait(2.5); #expect(desk.title == nil)
+    desk.ask("b"); desk.wait(3); desk.tell(.staysOpen(true)); desk.wait(60)
+    #expect(desk.title != nil, "it is on the screen already")
+}
+
 @Test func hidesAtOnce() {
     var desk = Desk()
     desk.ask("a"); desk.wait(2); desk.answer("a")

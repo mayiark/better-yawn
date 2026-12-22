@@ -19,11 +19,9 @@ struct MenuCard: Equatable {
     var choices: [Choice] { [main, later].compactMap { $0 } + others }
 
     @MainActor init(_ controller: any YawnControlling, enterPassword: @escaping () -> Void, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void) {
-        let status = controller.status, setup = controller.needsSetup ? Choice(title: "Finish setup", press: openSetup) : nil
-        face = status.face
-        words = status.menuWords(controller.settings)
+        let setup = controller.needsSetup ? Choice(title: "Finish setup", press: openSetup) : nil
+        (face, words) = controller.menuLook
         if controller.needsPassword {
-            (face, words) = (.problem, .password)
             main = .init(title: "Enter password", press: enterPassword)
             later = setup
         } else if !controller.settings.enabled {
@@ -106,6 +104,7 @@ struct MenuCardView: View, @preconcurrency Equatable {
             HStack(spacing: 14) {
                 ForEach(card.others, id: \.title) { choice in
                     Button(choice.title, action: choice.press).buttonStyle(WhiteButton(selected: isSelected(choice)))
+                        .accessibilityAddTraits(isSelected(choice) ? .isSelected : [])
                 }
             }
         }
@@ -138,6 +137,11 @@ extension YawnControlling {
         case .waiting: status.problem != nil
         case .working, .done, .notNeeded, nil: false
         }
+    }
+
+    /// For the menu and for its icon, so they never disagree.
+    var menuLook: (face: MenuBarArt.Face, words: MenuWords) {
+        needsPassword ? (.problem, .password) : (status.face, status.menuWords(settings))
     }
 }
 

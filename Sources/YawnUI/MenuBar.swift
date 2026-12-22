@@ -125,19 +125,35 @@ private extension NSScreen {
     /// What closes the menu from outside, while it is open.
     private var monitors: [Any] = []
     private var closedAt = 0.0
+    private var voiceOver: NSKeyValueObservation?
 
     override init() {
         super.init()
         stage.pointerMoved = { [weak self] in self?.keeper?.pointer(inside: $0) }
         stage.closePressed = { [weak self] in self?.keeper?.close() }
         stage.gone = { [weak self] in self?.takeDown() }
+        stage.chose = { [weak self] in self?.say($0) }
     }
 
     func start(_ controller: any YawnControlling, _ keeper: PopUpKeeper?, _ openSetup: @escaping () -> Void, _ openSettings: @escaping () -> Void) {
         self.controller = controller; self.keeper = keeper; self.openSetup = openSetup; self.openSettings = openSettings
         icon = MenuBarItem { [weak self] in self?.iconPressed() }
+        voiceOver = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor in self?.voiceOverChanged() }
+        }
         followStatus()
         followPopUp()
+    }
+
+    /// It takes a while to hear the pop-up and to get to its buttons, so it stays until it is closed or answered.
+    private func voiceOverChanged() {
+        stage.staysOpen = NSWorkspace.shared.isVoiceOverEnabled
+        keeper?.staysOpen(stage.staysOpen)
+    }
+
+    private func say(_ words: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: words, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     // MARK: Icon and menu
@@ -146,9 +162,9 @@ private extension NSScreen {
     private func followStatus() {
         guard let controller else { return }
         withObservationTracking {
-            let status = controller.status, motion = IconMotion.shared
-            icon?.show(MenuBarArt.image(motion.isShowingWink ? .needs : status.face, left: motion.left, stretch: motion.stretch, room: 2),
-                       "Yawn. \(status.menuWords(controller.settings).title)")
+            let look = controller.menuLook, motion = IconMotion.shared
+            icon?.show(MenuBarArt.image(motion.isShowingWink ? .needs : look.face, left: motion.left, stretch: motion.stretch, room: 2),
+                       "Yawn. \(look.words.title)")
             if stage.isMenu {
                 let card = card(controller)
                 if stage.card != card { stage.show(.menu(card)) }
@@ -330,9 +346,7 @@ private extension NSScreen {
     private func show(_ content: PopUpStage.Content) {
         guard putUp() else { return }
         stage.show(content)
-        guard case .ask(let ask) = content else { return }
-        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                             userInfo: [.announcement: ask.text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        if case .ask(let ask) = content { say(ask.text) }
     }
 
     // MARK: Putting it up
@@ -343,11 +357,7 @@ private extension NSScreen {
         guard let screen = screen ?? NSScreen.main ?? NSScreen.screens.first else { return false }
         let place = screen.place(of: icon), size = PopUpStage.size
         stage.isCalm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // macOS's password window is in the middle, up to 280 wide, and must not cover the face.
-        let shift = besideMiddle ? max(0, screen.frame.midX + 205 - place.x) : 0
-        stage.iconX = PopUpStage.home - shift
-        stage.rightEdge = stage.iconX + screen.frame.maxX - place.x
-        stage.middle = stage.iconX + screen.frame.midX - place.x
+        stage.hang(at: place.x, on: screen.frame, besideMiddle: besideMiddle)
         let panel = Panel(contentRect: .init(x: place.x - stage.iconX, y: place.y - size.height, width: size.width, height: size.height),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Yawn"

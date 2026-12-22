@@ -60,6 +60,10 @@ struct SetupScene: View {
                 }
                 .tracked(by: pointer)
             }
+            if picture == .phone, link != nil {
+                Color.clear.frame(width: 190, height: 190).offset(x: 417, y: 198).allowsHitTesting(false)
+                    .accessibilityElement().accessibilityLabel("QR code for Wake Mac").accessibilityAddTraits(.isImage)
+            }
             if picture == .ready { LastScreen(face: face, still: still, onDone: onDone) }
         }
         .frame(width: Stage.size.width, height: Stage.size.height)

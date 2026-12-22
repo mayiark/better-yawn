@@ -297,6 +297,16 @@ struct NoPhone: PhoneLinking {
         }
     }
 
+    /// What opening Yawn again shows. Without the password it can't do its job, so then it is setup.
+    var opensSettings: Bool {
+        if removal != .no { return true }
+        let lacksPassword = switch steps[.keepAwake] {
+        case .waiting, .needsYou, .failed: true
+        case .working, .done, .notNeeded, nil: false
+        }
+        return hasBegunSetup && !lacksPassword
+    }
+
     func run(_ step: SetupStep) async {
         guard removal == .no else { return }
         running[step, default: 0] += 1

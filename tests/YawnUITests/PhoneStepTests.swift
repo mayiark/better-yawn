@@ -44,7 +44,10 @@ import YawnCore
         #expect(!flow.hearsNothing, "it only waits for the press")
         flow.show(.press)
         try await wait { flow.hearsNothing }
-        #expect(said == [PhoneWords.nothing])
+        let parts = [SetupFlow.PhonePart.automate, .press].map { part in
+            [PhoneWords.long(part), PhoneWords.detail(part)].compactMap { $0 }.joined(separator: " ")
+        }
+        #expect(said == parts + [PhoneWords.nothing], "VoiceOver hears every step")
         let before = fake.ran.count
         flow.scanAgain()
         #expect(flow.phonePart == .add && !flow.hearsNothing)
@@ -88,6 +91,8 @@ import YawnCore
 
     @Test func aNewKeyIsMadeOnlyWhenAsked() async throws {
         let (flow, fake, ended) = try await startAgain()
+        var said: [String] = []
+        flow.announce = { said.append($0) }
         flow.scanAgain()
         try await wait { fake.ran.count == 2 }
         #expect(fake.newKeys == [false, false] && flow.newKey == .none)
@@ -101,6 +106,7 @@ import YawnCore
         flow.makeNewKey()       // a second click
         try await wait { flow.newKey == .made }
         #expect(fake.newKeys == [false, false, true] && flow.phonePart == .press)
+        #expect(said.count == 2 && said[1].hasPrefix(PhoneWords.newKeyMade + " " + PhoneWords.long(.press)), "in one go, so neither cuts off the other")
         flow.scanAgain()
         #expect(fake.newKeys.last == false && flow.newKey == .made)
         flow.skip()

@@ -470,6 +470,18 @@ private struct QuickClock: TimeKeeping {
         await w.end()
     }
 
+    /// Without the password Yawn can't do its job, whatever else is done.
+    @Test func openingYawnAgainAsksForAMissingPassword() async {
+        let w = World()
+        await w.app.start()
+        #expect(!w.app.opensSettings)
+        await w.app.run(.claude)
+        #expect(w.app.hasBegunSetup && !w.app.opensSettings)
+        await w.app.run(.keepAwake)
+        #expect(w.app.steps[.keepAwake] == .done && w.app.opensSettings)
+        await w.end()
+    }
+
     @Test func aFailedHookSaysWhy() async {
         let w = World()
         w.hooks.fails = true

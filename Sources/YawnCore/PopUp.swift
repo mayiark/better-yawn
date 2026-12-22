@@ -85,6 +85,8 @@ public struct PopUpRules: Sendable {
         case screen(visible: Bool)
         case setting(on: Bool)
         case pointer(inside: Bool)
+        /// It doesn't go away by itself, for people who need longer to get to it.
+        case staysOpen(Bool)
         /// The person closed it, or pressed the button about Yawn itself.
         case closed
         /// The person pressed the button for this app. Whoever waits in another one stays on screen.
@@ -114,7 +116,7 @@ public struct PopUpRules: Sendable {
     private var apps: [String: HostApp] = [:]
     private var need: YawnNeed?
     private var front: pid_t?
-    private var lidClosed = false, screenVisible = false, turnedOn = true, pointerInside = false
+    private var lidClosed = false, screenVisible = false, turnedOn = true, pointerInside = false, staysOpen = false
 
     // What it did.
     private var showing: [AgentQuestion] = []
@@ -141,6 +143,9 @@ public struct PopUpRules: Sendable {
         case .pointer(let inside):
             if pointerInside, !inside { until = max(until, now + Self.staysAfterPointer) }
             pointerInside = inside
+        case .staysOpen(let stays):
+            if staysOpen, !stays { until = max(until, now + Self.staysAfterPointer) }
+            staysOpen = stays
         case .closed:
             finish(now)
             notBefore = max(notBefore, now + Self.settles)      // so the next one doesn't look like the same one again
@@ -189,7 +194,7 @@ public struct PopUpRules: Sendable {
             }
         }
         if showingNeed, need == nil || needHandled { showingNeed = false }
-        if !showing.isEmpty || showingNeed, now >= until, !pointerInside { finish(now) }
+        if !showing.isEmpty || showingNeed, now >= until, !pointerInside, !staysOpen { finish(now) }
         if canShowNeed, now >= max(notBefore, needNotBefore) { showingNeed = true; until = now + Self.stays }
     }
 
@@ -219,7 +224,7 @@ public struct PopUpRules: Sendable {
     private func checks() -> [Double] {
         if isAway { return [] }
         var checks = new.flatMap { [$0.asked + Self.settles, notBefore] }
-        if popUp != nil, !pointerInside { checks.append(until) }
+        if popUp != nil, !pointerInside, !staysOpen { checks.append(until) }
         if canShowNeed { checks.append(max(notBefore, needNotBefore)) }
         return checks
     }

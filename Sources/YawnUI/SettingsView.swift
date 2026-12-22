@@ -161,6 +161,10 @@ struct SettingsView: View {
         }
         .fixedSize()
         .onAppear { titleFocused = true }
+        .onChange(of: page) {       // another title, so VoiceOver has to be sent there again
+            titleFocused = false
+            Task { titleFocused = true }
+        }
     }
 
     @ViewBuilder private func asked(_ title: String, _ texts: [String]) -> some View {

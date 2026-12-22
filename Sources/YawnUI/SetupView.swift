@@ -10,6 +10,7 @@ struct SetupView: View {
 
     static let size = CGSize(width: 760, height: 500)
     static let column = 318.0
+    static let approve = "Approve Yawn in Codex so it can tell when Codex is working."
 
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.textScale) private var textScale
@@ -132,7 +133,7 @@ struct SetupView: View {
             Screen {
                 title("Yawn found \(flow.agents.map(\.agent.name).joined(separator: " and "))")
                 if let request = flow.request {
-                    text("Approve Yawn in Codex so it can tell when Codex is working.")
+                    text(Self.approve)
                     text(request)
                     buttons {
                         main(flow.controller.codexIsInTerminal ? "Open Terminal" : "Open ChatGPT") { flow.controller.openHelp(for: .codex) }
@@ -362,7 +363,7 @@ private struct PhonePartRow: View {
                 .fixedSize()
                 .frame(minHeight: 34)
             }
-            .opacity(isNow ? 1 : 0.55)
+            .opacity(isNow ? 1 : 0.6)
             .contentShape(Rectangle())
         }
         .buttonStyle(Bare())

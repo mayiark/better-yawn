@@ -81,25 +81,47 @@ import YawnCore
     private(set) var takesPresses = true
     private(set) var opacity = 1.0
 
-    /// Where the icon, the right edge and the middle of the screen are, in this window.
+    /// Where the icon, both edges and the middle of the screen are, in this window.
     @ObservationIgnored var iconX = PopUpStage.home
+    @ObservationIgnored var leftEdge = -10_000.0
     @ObservationIgnored var rightEdge = 10_000.0
     @ObservationIgnored var middle = -10_000.0
     @ObservationIgnored var isCalm = false
+    /// The pop-up doesn't go away by itself, so it always shows how to close it.
+    var staysOpen = false
     @ObservationIgnored var pointerMoved: (Bool) -> Void = { _ in }
     @ObservationIgnored var closePressed: () -> Void = {}
     @ObservationIgnored var gone: () -> Void = {}
+    /// The keyboard went to this button.
+    @ObservationIgnored var chose: (String) -> Void = { _ in }
     @ObservationIgnored private var later = Later()
 
     func after(_ seconds: Double, _ job: @escaping () -> Void) { later.after(seconds, job) }
 
     var isMenu: Bool { if isOpen, case .menu = content { true } else { false } }
 
-    /// Near the edge of the screen it hangs a little to the left of its icon.
+    /// Puts the window where the icon is on the screen, both in the screen's own points.
+    func hang(at icon: Double, on screen: CGRect, besideMiddle: Bool) {
+        // macOS's password window is in the middle, up to 280 wide, and must not cover the face.
+        let middleShift = besideMiddle ? screen.midX + 205 - icon : 0
+        // With the icon far to the left there must be more room on its right.
+        let leftShift = Self.home - 60 - (icon - screen.minX)
+        iconX = Self.home - max(0, middleShift, leftShift)
+        leftEdge = iconX + screen.minX - icon
+        rightEdge = iconX + screen.maxX - icon
+        middle = iconX + screen.midX - icon
+    }
+
+    /// Near an edge of the screen it doesn't hang right under its icon.
     private func home(for content: Content) -> Double {
-        switch content {
-        case .ask, .hello: min(iconX, rightEdge - Self.edge)
-        case .menu(let card): min(iconX, rightEdge - card.reach - Line.popUp - 5)
+        func inside(_ width: Double, _ reach: Double) -> Double {
+            let gap = Self.edge - Self.reach
+            return max(min(iconX, rightEdge - reach - gap), leftEdge + gap + width - reach)
+        }
+        return switch content {
+        case .ask(let ask): inside(ask.width, Self.reach)
+        case .hello: inside(Self.onlyPillow, Self.reach)
+        case .menu(let card): inside(card.width, card.reach)
         case .shut: min(max(min(iconX, rightEdge - Self.edge), middle + 205), Self.size.width - Self.edge)
         }
     }
@@ -191,7 +213,9 @@ import YawnCore
 
     func select(_ step: Int) {
         guard let count = card?.choices.count, count > 0 else { return }
-        selected = selected.map { ($0 + step + count) % count } ?? (step > 0 ? 0 : count - 1)
+        let new = selected.map { ($0 + step + count) % count } ?? (step > 0 ? 0 : count - 1)
+        selected = new
+        if let card { chose(card.choices[new].title) }
     }
 
     func pressSelected() {
@@ -474,15 +498,16 @@ struct PopUpView: View {
     }
 
     private var close: some View {
-        Button { stage.closePressed() } label: {
+        let shows = stage.isUnderPointer || stage.staysOpen
+        return Button { stage.closePressed() } label: {
             Path(svg: "M7.5 7.5L14.5 14.5M14.5 7.5L7.5 14.5").stroke(.white, style: .init(lineWidth: 2.4, lineCap: .round))
                 .frame(width: 22, height: 22)
                 .background(.black, in: Circle())
         }
         .buttonStyle(.plain)
-        .scaleEffect(stage.isUnderPointer || stage.isCalm ? 1 : 0.6)
-        .opacity(stage.isUnderPointer ? 1 : 0)
-        .animation(stage.isCalm ? .easeOut(duration: 0.15) : .spring(duration: 0.25, bounce: 0.4), value: stage.isUnderPointer)
+        .scaleEffect(shows || stage.isCalm ? 1 : 0.6)
+        .opacity(shows ? 1 : 0)
+        .animation(stage.isCalm ? .easeOut(duration: 0.15) : .spring(duration: 0.25, bounce: 0.4), value: shows)
         .accessibilityLabel("Close")
     }
 }
