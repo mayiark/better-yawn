@@ -91,7 +91,7 @@ private final class Watch: @unchecked Sendable {
         // Processes first: an agent seen without its newest event would look like one without hooks.
         // The other way round, a new agent is only seen at the next look, which its event causes at once.
         let running = processes()
-        let current = tracker.sessions(events: AgentEvent.readAndTidy(paths.events, clock), processes: running, hooked: hooked, clock: clock)
+        let current = tracker.sessions(events: AgentEvent.readAndTidy(paths.events, clock, running), processes: running, hooked: hooked, clock: clock)
         if current != previous || clock.now.awake - reported >= pace.report {
             report(current); previous = current; reported = clock.now.awake
         }

@@ -55,8 +55,11 @@ struct AgentEvent: Codable, Equatable {
         }
     }
 
+    /// Whether this is the process it came from, and not a later one with the same number.
+    func isFrom(_ process: AgentProcess) -> Bool { process.pid == pid && abs(process.started - (started ?? 0)) < 0.001 }
+
     /// Reads every event, deleting those of ended sessions, very old ones and unreadable leftovers.
-    static func readAndTidy(_ folder: URL, _ clock: Clock) -> [AgentEvent] {
+    static func readAndTidy(_ folder: URL, _ clock: Clock, _ processes: [AgentProcess]) -> [AgentEvent] {
         let found = read(from: folder), readable = Set(found.map(\.file.lastPathComponent))
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !readable.contains(name) {
             let path = folder.appending(path: name).path
@@ -67,7 +70,9 @@ struct AgentEvent: Codable, Equatable {
             guard let last = group.max(by: { $0.event.awake < $1.event.awake })?.event else { continue }
             // The wait avoids deleting a file that a resumed session is just replacing.
             let keep: TimeInterval = last.event == "SessionEnd" ? 60 : 24 * 3600
-            if group.allSatisfy({ $0.event.boot != clock.boot }) || (last.boot == clock.boot && clock.age(of: last.moment) > keep) {
+            // In the middle of a turn, the agent may be waiting for a command that runs for days.
+            var isWaiting: Bool { processes.contains(where: last.isFrom) && SessionTracker.turnIsOpen(group.map(\.event)) }
+            if group.allSatisfy({ $0.event.boot != clock.boot }) || (last.boot == clock.boot && clock.age(of: last.moment) > keep && !isWaiting) {
                 group.forEach { try? FileManager.default.removeItem(at: $0.file) }
             }
         }

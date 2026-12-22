@@ -29,7 +29,7 @@ struct SessionTracker {
         for (id, group) in Dictionary(grouping: usable, by: { "\($0.agent.rawValue)-\($0.session)" }) {
             let sorted = group.sorted { $0.awake < $1.awake }
             guard let last = sorted.last else { continue }
-            let process = processes.first { $0.pid == last.pid && abs($0.started - (last.started ?? 0)) < 0.001 }
+            let process = processes.first(where: last.isFrom)
             if let process { covered.insert(process.pid) }
             else if last.pid != nil { continue }   // the agent crashed or was closed
             guard let state = Self.replay(sorted) else { continue }
@@ -74,6 +74,8 @@ struct SessionTracker {
 
     /// `over` is whether the turn has ended, as opposed to waiting for an answer in the middle of it.
     private typealias State = (working: Bool, since: Moment, tasks: Int?, shells: Int?, over: Bool, question: Moment?)
+
+    static func turnIsOpen(_ events: [AgentEvent]) -> Bool { replay(events.sorted { $0.awake < $1.awake }).map { !$0.over } ?? false }
 
     /// What a session's events add up to. Nil when it has ended.
     private static func replay(_ events: [AgentEvent]) -> State? {

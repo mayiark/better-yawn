@@ -518,10 +518,29 @@ extension SessionTracker {
         let leftover = box.paths.events.appending(path: ".1.tmp")
         try Data("half".utf8).write(to: leftover)
         try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-30)], ofItemAtPath: leftover.path)
-        _ = AgentEvent.readAndTidy(box.paths.events, clock())
+        _ = AgentEvent.readAndTidy(box.paths.events, clock(), [])
         #expect(try names(box) == ["live_Stop.json", ".1.tmp"])       // may still be being written
-        _ = AgentEvent.readAndTidy(box.paths.events, clock(after: 60))
+        _ = AgentEvent.readAndTidy(box.paths.events, clock(after: 60), [])
         #expect(try names(box) == ["live_Stop.json"])
+    }
+
+    /// The agent may be waiting for one command that runs for days.
+    @Test func anUnfinishedTurnIsKeptWhileItsAgentRuns() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        func save(_ name: String, _ secondsAgo: Double, session: String, pid: pid_t?) throws {
+            try JSONEncoder().encode(event(name, secondsAgo, session: session, pid: pid)).write(to: box.paths.events.appending(path: "\(session)_\(name).json"))
+        }
+        try save("Stop", 90_100, session: "runs", pid: 1); try save("UserPromptSubmit", 90_000, session: "runs", pid: 1)
+        try save("UserPromptSubmit", 90_100, session: "finished", pid: 1); try save("Stop", 90_000, session: "finished", pid: 1)
+        try save("UserPromptSubmit", 90_100, session: "ended", pid: 1); try save("SessionEnd", 90_000, session: "ended", pid: 1)
+        try save("UserPromptSubmit", 90_000, session: "closed", pid: 2)
+        try save("UserPromptSubmit", 90_000, session: "reused", pid: 3)     // another program has this number now
+        try save("UserPromptSubmit", 90_000, session: "unknown", pid: nil)
+        let running = [process(.claude), process(.claude, pid: 3, started: 99)]
+        _ = AgentEvent.readAndTidy(box.paths.events, clock(), running)
+        #expect(try names(box) == ["runs_Stop.json", "runs_UserPromptSubmit.json"])
+        _ = AgentEvent.readAndTidy(box.paths.events, clock(after: 2), [])
+        #expect(try names(box).isEmpty)
     }
 }
 
