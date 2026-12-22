@@ -133,7 +133,7 @@ me=$(id -un)
     printf '%s\n' "/Users/" "/home/" "/var/folders/" "/private/tmp/" "/Volumes/" "$HOME" "/$me/" "$me@"
     # A real name, or a Mac named after its owner. Skipped when it's only the account name, which may be an ordinary word.
     for name in "$(id -F)" "$(scutil --get ComputerName 2>/dev/null)" "$(scutil --get LocalHostName 2>/dev/null)" "$(hostname -s)"; do
-        [ ${#name} -ge 5 ] && [ "$name" != "$me" ] && echo "$name"
+        [ ${#name} -ge 5 ] && ! grep -qixF -- "$me" <<<"$name" && echo "$name"
     done
     # The name and email that commits would use, read straight from the settings files.
     sed -nE 's/^[[:space:]]*(name|email)[[:space:]]*=[[:space:]]*"?([^"]*)"?[[:space:]]*$/\2/p' \
