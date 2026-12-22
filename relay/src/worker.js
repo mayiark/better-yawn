@@ -5,7 +5,10 @@ import { RelayCore } from "./core.js";
 
 const json = (status, body) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const MAX_BODY = 32_768;
-const ROUTES = ["GET /time", "GET /mac", "POST /send", "POST /rounds", "GET /rounds"];
+const ROUTES = ["GET /mac", "POST /send"];
+const TEST_ROUTES = ["GET /time", "POST /rounds", "GET /rounds"];
+// The public server never takes test settings, not even from a deploy that asks for them.
+const testMode = (env) => env.TEST_MODE === "1" && !env.PUBLIC;
 
 // Reads the body but gives up as soon as it is too big, whatever length the sender claims.
 async function smallBody(request) {
@@ -26,12 +29,13 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/") return new Response("Yawn relay\n");
     const route = `${request.method} ${url.pathname}`;
-    if (!ROUTES.includes(route)) return json(404, { ok: false, error: "not_found" });
-    // The address is only used for this limit. It is never stored or logged by Yawn.
-    const { success } = await env.LIMITER.limit({ key: limitKey(request.headers.get("CF-Connecting-IP")) });
-    if (!success) return json(429, { ok: false, error: "rate_limited" });
+    if (!ROUTES.includes(route) && !(testMode(env) && TEST_ROUTES.includes(route))) return json(404, { ok: false, error: "not_found" });
+    const tooMany = async (limiter, key) => !(await limiter.limit({ key })).success;
+    // The address is only used for this limit. Yawn never stores or logs it.
+    if (await tooMany(env.PER_ADDRESS, limitKey(request.headers.get("CF-Connecting-IP")))) return json(429, { ok: false, error: "rate_limited" });
     const id = await macId(request.headers.get("Authorization"));
     if (!id) return json(401, { ok: false, error: "unauthorized" });
+    if (await tooMany(env.PER_MAC, id)) return json(429, { ok: false, error: "rate_limited" });
     const region = url.searchParams.get("region") || "";
     const lane = url.searchParams.get("lane") || "main";
     if ((region && !REGIONS.includes(region)) || !LANE.test(lane)) return json(400, { ok: false, error: "bad_request" });
@@ -40,12 +44,11 @@ export default {
 
     // With no region, Cloudflare puts the object near whoever connects first.
     const object = env.MAC.get(env.MAC.idFromName(`${region}:${id}`), region ? { locationHint: region } : {});
-    const headers = new Headers(request.headers);
-    headers.delete("Authorization");
-    headers.delete("CF-Connecting-IP");
-    headers.delete("Content-Length");
+    // The object gets nothing else about the sender: no pass, no address, no place, no other headers.
+    const upgrade = request.headers.get("Upgrade");
+    const headers = upgrade ? { Upgrade: upgrade } : {};
     try {
-      return await object.fetch(request.url, { method: request.method, headers, body, cf: request.cf });
+      return await object.fetch(request.url, { method: request.method, headers, body });
     } catch {
       return json(503, { ok: false, error: "unavailable" });
     }
@@ -63,7 +66,7 @@ export class MacObject extends DurableObject {
       connected: (lane) => !!open(lane),
       setAlarm: (ms) => ctx.storage.setAlarm(ms),
       now: () => Date.now(),
-      testMode: env.TEST_MODE === "1",
+      testMode: testMode(env),
       send(lane, text) {
         const socket = open(lane);
         if (!socket) return false;
@@ -75,7 +78,7 @@ export class MacObject extends DurableObject {
 
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === "/time") return json(200, { now: Date.now(), colo: request.cf?.colo });
+    if (url.pathname === "/time") return json(200, { now: Date.now() });
     if (url.pathname === "/mac") {
       if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json(426, { ok: false, error: "bad_request" });
       const lane = url.searchParams.get("lane") || "main";

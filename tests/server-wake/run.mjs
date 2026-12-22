@@ -97,11 +97,11 @@ out(`Server wake test: ${o.rounds} wakes.`);
 let best = { trip: Infinity, offset: 0 };
 for (let i = 0; i < 5; i++) {
   const sent = Date.now();
-  const { now, colo } = await api("/time");
+  const { now } = await api("/time");
   const trip = Date.now() - sent;
-  if (trip < best.trip) best = { trip, offset: now - (sent + trip / 2), colo };
+  if (trip < best.trip) best = { trip, offset: now - (sent + trip / 2) };
 }
-out(`Server answers in ${best.trip} ms${best.colo ? `, through ${best.colo}` : ""}.`);
+out(`Server answers in ${best.trip} ms.`);
 
 const lanes = {};
 for (const name of Object.keys(LANES)) lanes[name] = new Lane(name);

@@ -1,4 +1,7 @@
 {
+  // Without --env: a server for yourself or for tests, on workers.dev. For a private test only, add
+  // `--var TEST_MODE:1` to `wrangler dev` or `wrangler deploy`. It lets a Mac ask for timed test wakes.
+  // The next deploy without it turns it off again.
   "name": "yawn-relay",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
@@ -6,9 +9,26 @@
   "preview_urls": false,
   // No request logs are kept.
   "observability": { "enabled": false },
-  "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MacObject"] }],
-  "ratelimits": [{ "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }]
-  // For a private test only, add `--var TEST_MODE:1` to `wrangler dev` or `wrangler deploy`. It lets a Mac ask
-  // for timed test wakes. The next deploy without it turns it off again.
+  "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
+  // Requests a minute, counted roughly and by each Cloudflare location for itself.
+  // An address can be a whole office. A Mac and its iPhone need a few, also when the connection is bad.
+  "ratelimits": [
+    { "name": "PER_ADDRESS", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PER_MAC", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "env": {
+    // The server for everybody: `wrangler deploy --env public`. A separate worker that ignores TEST_MODE.
+    // It can't be reached until its own domain is added here:
+    // "routes": [{ "pattern": "<name>.<domain>", "custom_domain": true }]
+    "public": {
+      "workers_dev": false,
+      "vars": { "PUBLIC": "1" },
+      "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
+      "ratelimits": [
+        { "name": "PER_ADDRESS", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } },
+        { "name": "PER_MAC", "namespace_id": "2002", "simple": { "limit": 30, "period": 60 } }
+      ]
+    }
+  }
 }

@@ -40,13 +40,12 @@ Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never g
 `region` is optional: one of Cloudflare's location hints (`wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, `apac-ne`, `apac-se`, `oc`, `afr`, `me`). Left out or empty, the object is placed near whoever connects first. Each region is its own object, and so is no region, so the iPhone and the Mac must use the same one.
 
 - `GET /`: plain text, so people can see the relay is up.
-- `GET /time?region=`: `{"now":<ms>,"colo":"FRA"}`, answered by the object, for clock and latency checks.
 - `GET /mac?lane=&region=`: WebSocket upgrade for the Mac. A new socket on a lane replaces the old one, which is closed with code 4000. Requests still waiting on that lane are sent again on the new one.
-- `POST /rounds`, `GET /rounds`: timed test wakes and their results. Only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on.
 - `POST /send?region=`: body `{"v":1,"type","ts","nonce","lane","proof"}`, at most 1 KB.
+- `POST /rounds`, `GET /rounds`: timed test wakes and their results. `GET /time?region=`: `{"now":<ms>}`, the object's clock. Both only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on, and the public server (`--env public`) ignores it.
 
 `type` is always `wake`. Anything else is refused, by the relay and by the Mac.
-The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour. Nothing is saved when the Mac is not connected, and everything about a Mac is deleted after an hour without use (a day in test mode).
+The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour. Nothing is saved when the Mac is not connected.
 It then forwards the message and holds the request for up to 20 s while it waits for the Mac's reply.
 
 A connection can die without the relay noticing. So if the Mac connects while a request is waiting, the relay sends that request again on the new connection at once, exactly as before, `forwarded` included. This doesn't make the wait longer and doesn't count towards the limits. The first reply with the right nonce is the answer, whether it comes on the new connection or late on the old one. The waiting request is only kept in memory, and is gone once it is answered or the 20 s are over. If the Mac isn't connected when the request arrives, the answer is still `mac_not_connected` at once.
@@ -55,7 +54,9 @@ Success:
 
     {"ok":true,"reply":{"nonce","body","proof"},"t":{"received":<ms>,"forwarded":<ms>,"replied":<ms>}}
 
-Failure: `{"ok":false,"error":"<code>","t":{...}}` with a code of `unauthorized`, `bad_request`, `stale`, `replayed`, `rate_limited`, `mac_not_connected` or `mac_timeout`. Before a message gets that far it can also be `not_found` (404, no such address, or test mode is off), `too_big` (413, over 32 KB; a message over 1 KB is a `bad_request`) or `unavailable` (503, the object didn't answer: try again later). An error can come without `t`. The front door also limits each internet address to 30 requests a minute and never stores it.
+Failure: `{"ok":false,"error":"<code>","t":{...}}` with a code of `unauthorized`, `bad_request`, `stale`, `replayed`, `rate_limited`, `mac_not_connected` or `mac_timeout`. Before a message gets that far it can also be `not_found` (404, no such address, or test mode is off), `too_big` (413, over 32 KB; a message over 1 KB is a `bad_request`) or `unavailable` (503, the object didn't answer: try again later). An error can come without `t`.
+
+Before anything reaches a Mac's object, the front door also refuses more than 60 requests a minute from one internet address (an IPv6 /64 counts as one) and more than 30 a minute with one pass, connecting included. Both answer `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
 
 ## WebSocket messages, JSON text
 
@@ -84,10 +85,19 @@ Anything that arrives can wake a closed Mac. So after more than 100 useless arri
 A `wake` keeps the Mac awake for the usual time, or starts that time again if it was awake already.
 `body` is a JSON string with only: `awake` (bool, false if a limit like a low battery sends the Mac back to sleep), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown). More reasons may be added, so ignore one you don't know.
 
+## What the server stores and sees
+
+- **Stored**, under the Mac's private name: when its latest wakes came, at most 60, and their nonces. It is deleted an hour after the last wake. Cloudflare keeps a history of such storage for up to 30 days, so it may still be possible to bring it back.
+- **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address.
+- **In test mode** it also stores the planned wakes and when connections opened and closed, for a day.
+- Cloudflare carries the traffic and sees what any host sees. Whoever runs the server gets totals from Cloudflare, such as the number of requests, and could watch requests live or change the code. That's why `K` never goes there.
+
 ## What a stranger could do
 
 - With both secrets, which are in the pairing file in iCloud Drive: wake the Mac and read its answers. Nothing else: no message runs, opens, reads or unlocks anything. Only new secrets shut them out.
-- With only the pass, or as a dishonest relay: read the answers, and delay or drop a `wake`. They can never make one up, change one or use one twice, because each needs its own proof made with `K`.
+- With only the pass: pose as the Mac and catch a `wake`, use up the limits so that real ones are refused, or briefly disturb the Mac's sleep with junk and by taking over its connection. The limits above and the Mac's own break slow this down, and new secrets end it.
+- As a dishonest relay: the same without limits, and read the answers.
+- Neither can make a `wake` up or change one, because each needs its own proof made with `K`. An old one works again only if somebody also sets the Mac's clock back by more than an hour.
 
 ## Test vector
 

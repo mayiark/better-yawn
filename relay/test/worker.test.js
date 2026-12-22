@@ -5,26 +5,37 @@ import fs from "node:fs";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { unstable_readConfig as readConfig } from "wrangler";
 import { frame, readFrames } from "../../tests/server-wake/ws.mjs";
 import { macId } from "../src/protocol.js";
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
+const config = (env) => readConfig({ config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)), env }, { hideWarnings: true });
+const running = [];
 let mf, url, count = 0;
 
-before(async () => {
-  mf = new Miniflare(convertV4MiniflareOptions({
+// The worker with the settings from wrangler.jsonc. `vars` is what a deploy adds with --var.
+async function start(env, { vars = {}, spy = "" } = {}) {
+  const { ratelimits, vars: own } = config(env);
+  const module = (path, contents) => ({ type: "ESModule", path: src + path, contents });
+  const mf = new Miniflare(convertV4MiniflareOptions({
     name: "relay", host: "127.0.0.1", cf: false, compatibilityDate: "2026-12-01", modulesRoot: src,
-    modules: ["worker.js", "core.js", "protocol.js"].map((name) => ({ type: "ESModule", path: src + name, contents: fs.readFileSync(src + name, "utf8") })),
+    modules: [...(spy ? [module("spy.js", spy)] : []), ...["worker.js", "core.js", "protocol.js"].map((name) => module(name, fs.readFileSync(src + name, "utf8")))],
     durableObjects: { MAC: { className: "MacObject", useSQLite: true } },
-    ratelimits: { LIMITER: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
+    ratelimits: Object.fromEntries(ratelimits.map(({ name, ...rest }) => [name, rest])),
+    bindings: { ...own, ...vars },
   }));
-  url = await mf.ready;
-});
-after(() => mf.dispose());
+  running.push(mf);
+  return { mf, url: await mf.ready };
+}
+const pass = (n) => "Bearer " + n.toString(16).padStart(64, "0");
+
+before(async () => ({ mf, url } = await start("public")));
+after(() => Promise.all(running.map((mf) => mf.dispose())));
 
 // Each test is another Mac.
 function pair() {
-  const authorization = "Bearer " + (++count).toString(16).padStart(64, "0");
+  const authorization = pass(++count);
   const mac = {
     press: async () => {
       const m = { v: 1, type: "wake", ts: Math.floor(Date.now() / 1000), nonce: (++count).toString(16).padStart(32, "0"), lane: "main", proof: "b".repeat(64) };
@@ -113,4 +124,50 @@ test("it also works after the object has hibernated, and nothing old is sent aft
   assert.notEqual(last.got[0].nonce, old.got[0].nonce);
   last.answer(last.got[0], "next");
   assert.equal((await next).reply.body, "next");
+});
+
+test("the public server is a worker of its own, without test settings or a workers.dev address", () => {
+  const [open, own] = [config("public"), config()];
+  assert.notEqual(open.name, own.name);
+  assert.equal(own.name, "yawn-relay");
+  assert.deepEqual([open.workers_dev, open.preview_urls, own.workers_dev, own.preview_urls], [false, false, true, false]);
+  for (const c of [open, own]) {
+    assert.equal("TEST_MODE" in c.vars, false);
+    assert.equal(c.observability.enabled, false);
+  }
+  // What an environment doesn't inherit has to be written twice, so make sure it stays the same.
+  for (const part of ["durable_objects", "migrations"]) assert.deepEqual(open[part], own[part]);
+  assert.deepEqual(open.ratelimits.map((l) => [l.name, l.simple]), own.ratelimits.map((l) => [l.name, l.simple]));
+  assert.equal(new Set([...open.ratelimits, ...own.ratelimits].map((l) => l.namespace_id)).size, 4);
+});
+test("test mode can't be turned on for the public server", async () => {
+  const status = async (url, path) => (await fetch(new URL(path, url), { headers: { authorization: pass(++count) } })).status;
+  const open = await start("public", { vars: { TEST_MODE: "1" } });
+  const own = await start(undefined, { vars: { TEST_MODE: "1" } });
+  for (const path of ["/time", "/rounds"]) {
+    assert.equal(await status(open.url, path), 404);
+    assert.equal(await status(own.url, path), 200);
+  }
+});
+test("one Mac's limit leaves the others in the office alone, and one address can't try passes forever", async () => {
+  const { url } = await start("public");
+  const send = async (n) => (await fetch(new URL("/send", url), { method: "POST", headers: { authorization: pass(n) }, body: "{}" })).status;
+  // The count can start again once while this runs, hence twice the limit.
+  const allowed = async (limit, n) => { let i = 0; while (i <= 2 * limit && (await send(n(i))) !== 429) i++; return i; };
+  const mac = await allowed(30, () => 1);
+  assert.ok(mac >= 30 && mac <= 60, `${mac} for one Mac`);
+  assert.equal(await send(2), 400);
+  const others = await allowed(60, (i) => 100 + i);
+  assert.ok(others >= 20 && others <= 120, `${others} more for the address`);
+});
+test("the object learns nothing about the sender", async () => {
+  const spy = `import worker from "./worker.js"; export default worker;
+    import { DurableObject } from "cloudflare:workers";
+    export class MacObject extends DurableObject { fetch(r) { return Response.json([[...r.headers], r.cf ?? null]); } }`;
+  const { url } = await start("public", { spy });
+  const response = await fetch(new URL("/send", url), { method: "POST", body: "{}",
+    headers: { authorization: pass(1), "CF-Connecting-IP": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Forwarded-For": "192.0.2.1", "CF-IPCountry": "XX", "User-Agent": "someone" } });
+  const [headers, cf] = await response.json();
+  assert.deepEqual(headers.filter(([name]) => !["content-length", "content-type"].includes(name)), []);
+  assert.equal(cf, null);
 });
