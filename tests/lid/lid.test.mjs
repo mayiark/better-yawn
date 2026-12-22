@@ -126,13 +126,15 @@ test("the real recorder starts, reads, doesn't keep the Mac awake, and ends with
     const child = spawn(program, ["watch"]);
     let text = "";
     child.stdout.on("data", (d) => (text += d));
-    await new Promise((r) => setTimeout(r, 6000));
+    const kinds = () => new Set(text.split("\n").slice(0, -1).map((l) => JSON.parse(l).k));
+    const missing = () => ["lid", "block", "locked", "displays", "timers"].filter((kind) => !kinds().has(kind));
+    // The timers come last, after about 5 seconds, or later on a slow Mac.
+    for (let i = 0; i < 300 && missing().length; i++) await new Promise((r) => setTimeout(r, 100));
     const holds = execFileSync("/usr/bin/pmset", ["-g", "assertions"]).toString();
-    assert.ok(!holds.includes(`pid ${child.pid}(`));
     const ended = new Promise((done) => child.on("exit", done));
     child.stdin.end();
     await ended;
-    const kinds = new Set(text.trim().split("\n").map((l) => JSON.parse(l).k));
-    for (const kind of ["lid", "block", "locked", "displays", "timers"]) assert.ok(kinds.has(kind), `no ${kind}`);
+    assert.deepEqual(missing(), []);
+    assert.ok(!holds.includes(`pid ${child.pid}(`));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

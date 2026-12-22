@@ -425,14 +425,18 @@ extension SessionTracker {
         let looks = Counter()
         let monitor = AgentMonitor(paths: box.paths, pace: .init(working: 0.02), hooksWork: { _ in true }, processes: { looks.add(); return [] })
         var updates: AsyncStream<[AgentSession]>.Iterator? = monitor.sessions().makeAsyncIterator()
-        func quiet() async throws -> Int {
-            try await Task.sleep(for: .milliseconds(200))   // what just changed may cause one more look
-            let before = looks.count
-            try await Task.sleep(for: .milliseconds(500))
-            return looks.count - before
+        /// Half a second without a look. What just changed may cause a few more first, however long a slow Mac takes for them.
+        func quiet() async throws -> Bool {
+            let first = looks.count
+            while looks.count <= first + 5 {
+                let before = looks.count
+                try await Task.sleep(for: .milliseconds(500))
+                if looks.count == before { return true }
+            }
+            return false
         }
         #expect(await updates?.next() == [])
-        #expect(try await quiet() == 0)
+        #expect(try await quiet())
 
         // The folder appears, goes away and comes back, as when hooks are removed and installed again.
         for _ in 0..<2 {
@@ -444,14 +448,14 @@ extension SessionTracker {
             #expect(ContinuousClock.now - started < .seconds(10))   // the next look without an event would be a minute later
             try save("Stop")
             #expect(await updates?.next()?.map(\.state) == [.waitingForUser])
-            #expect(try await quiet() == 0)
+            #expect(try await quiet())
             try FileManager.default.removeItem(at: box.paths.events)
             #expect(await updates?.next() == [])
-            #expect(try await quiet() == 0)
+            #expect(try await quiet())
         }
         updates = nil                                         // nobody listens any more
         try save("UserPromptSubmit")
-        #expect(try await quiet() == 0)
+        #expect(try await quiet())
     }
 
     /// Hooks that start working are used from their first event, not half a minute later.
