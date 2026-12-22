@@ -1,0 +1,49 @@
+import Foundation
+import Testing
+@testable import YawnCore
+
+private let now = Date(timeIntervalSince1970: 1_800_000_000)
+private func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
+private func run(_ sessions: [AgentSession] = [], phone: Date? = nil, mac: MacState = .init(), change: (inout YawnSettings) -> Void = { _ in }) -> Decision {
+    var settings = YawnSettings()
+    change(&settings)
+    return decide(sessions: sessions, phoneSeen: phone, mac: mac, settings: settings, now: now)
+}
+private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes: Double, commands: Int = 0) -> AgentSession {
+    AgentSession(id: "s", agent: agent, state: state, since: ago(minutes), runningCommands: commands)
+}
+
+@Test func nothingRunningSleeps() { #expect(run() == .allowSleep(.agentsDone)) }
+
+@Test(arguments: AgentKind.allCases) func bothAgentsAreTreatedTheSame(agent: AgentKind) {
+    #expect(run([session(agent, .working, 90)]) == .hold(.agentsWorking))
+    #expect(run([session(agent, .waitingForUser, 4)]) == .hold(.waitingForYou))
+    #expect(run([session(agent, .waitingForUser, 6)]) == .allowSleep(.agentsDone))
+    #expect(run([session(agent, .waitingForUser, 60, commands: 1)]) == .hold(.agentsWorking))
+}
+
+@Test func phoneHoldsForAFewMinutes() {
+    #expect(run(phone: ago(4)) == .hold(.phoneInUse))
+    #expect(run(phone: ago(6)) == .allowSleep(.agentsDone))
+}
+
+@Test func safetyBeatsEverything() {
+    let busy = [session(.claude, .working, 1), session(.codex, .working, 1)]
+    #expect(run(busy, phone: now, mac: .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.batteryFloor))
+    #expect(run(busy, mac: .init(onBattery: false, batteryPercent: 5)) == .hold(.agentsWorking))
+    #expect(run(busy, phone: now, mac: .init(heat: .serious)) == .allowSleep(.heat))
+    #expect(run(busy, mac: .init(heat: .warm)) == .hold(.agentsWorking))
+    #expect(run(busy, mac: .init(lidClosedSince: ago(30 * 60), onBattery: true)) == .hold(.agentsWorking), "work has no time limit")
+    #expect(run(busy) { $0.enabled = false } == .allowSleep(.turnedOff))
+}
+
+@Test func aClockFarInTheFutureCannotHoldForever() {
+    #expect(run([session(.codex, .waitingForUser, -500)], phone: ago(-500)) == .allowSleep(.agentsDone))
+}
+
+@Test func settingsSavedWithTheOldTimeLimitsStillLoad() throws {
+    let old = #"{"enabled":true,"batteryFloor":30,"heatLimit":2,"maxLidClosedHours":3,"maxLidClosedHoursCharging":12,"graceMinutes":10,"popsUp":false}"#
+    var expected = YawnSettings()
+    expected.batteryFloor = 30; expected.graceMinutes = 10; expected.popsUp = false
+    #expect(try JSONDecoder().decode(YawnSettings.self, from: Data(old.utf8)) == expected)
+}

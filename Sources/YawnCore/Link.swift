@@ -1,0 +1,39 @@
+import Foundation
+
+// How the iPhone and this Mac's own sensors reach the rest of the app.
+
+public enum PhoneEvent: Equatable, Sendable {
+    /// The user pressed "Wake Mac". Only sent after the proof was checked.
+    case wake(Date)
+    /// Whether the server can reach this Mac right now.
+    case connected(Bool)
+}
+
+/// What the Mac tells the iPhone. Nothing else ever leaves the Mac.
+public struct PhoneReply: Codable, Equatable, Sendable {
+    public var awake = true
+    public var battery: Int
+    public var charging: Bool
+    public var agents: [AgentKind]
+    public var lastSleep: SleepReason?
+    public init(battery: Int, charging: Bool, agents: [AgentKind], lastSleep: SleepReason?) {
+        self.battery = battery; self.charging = charging; self.agents = agents; self.lastSleep = lastSleep
+    }
+}
+
+/// The connection to the relay. `answer` is asked for when a genuine message arrives.
+public protocol PhoneLinking: Sendable {
+    func events() -> AsyncStream<PhoneEvent>
+    /// The event the message brought comes along, because `events` may deliver it later than the question.
+    func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async
+    func stop() async
+    /// Tests the connection now and repairs it if it died quietly. Doesn't wait for the result.
+    func check()
+}
+
+/// Lid, battery and heat, sent whenever one of them changes.
+public protocol MacSensing: Sendable {
+    func states() -> AsyncStream<MacState>
+    /// Looks now, because news about the lid may still be on its way. False at a desk with an external display.
+    func lidIsClosed() async -> Bool
+}

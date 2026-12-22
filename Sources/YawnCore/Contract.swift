@@ -1,0 +1,214 @@
+import Foundation
+
+// How Yawn's pieces talk to each other. Every other target depends on this file, so change it first.
+
+public enum AgentKind: String, Codable, CaseIterable, Sendable { case claude, codex }
+
+/// One Claude Code or Codex conversation on this Mac.
+public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
+    public enum State: String, Codable, Sendable { case working, waitingForUser }
+    public var id: String
+    public var agent: AgentKind
+    public var state: State
+    /// When it entered this state. For `waitingForUser` the grace period counts from here.
+    public var since: Date
+    /// Commands it started that are still running. More than zero counts as working.
+    public var runningCommands: Int
+    /// Set while it can't go on without an answer.
+    public var question: AgentQuestion?
+    public init(id: String, agent: AgentKind, state: State, since: Date, runningCommands: Int = 0, question: AgentQuestion? = nil) {
+        self.id = id; self.agent = agent; self.state = state; self.since = since; self.runningCommands = runningCommands
+        self.question = question
+    }
+}
+
+/// Watches both agents. Ended or dead sessions disappear from the list.
+public protocol AgentMonitoring: Sendable {
+    /// While an agent is working, repeats the list at least once a minute, as a sign of life.
+    func sessions() -> AsyncStream<[AgentSession]>
+}
+
+public enum HookStatus: Equatable, Sendable {
+    case agentMissing, notInstalled, outdated, installed
+    /// Codex asks the user to review and trust new hooks once.
+    case needsTrust
+}
+
+/// Adds Yawn's hooks to an agent's settings without touching anything else in them.
+public protocol HookInstalling: Sendable {
+    func status(of agent: AgentKind) -> HookStatus
+    func install(for agent: AgentKind) throws
+    func uninstall(for agent: AgentKind) throws
+    /// Call once at launch. Brings hooks from an older Yawn up to date, and adds none. It may run Codex for a moment,
+    /// like `install` and `uninstall`, so never call these on the main thread.
+    func refresh()
+}
+
+public enum BlockerStatus: Equatable, Sendable {
+    case ready
+    case notInstalled
+    case unavailable(String)
+}
+
+public enum BlockerError: Error, Equatable {
+    /// The blocker works, but its own safety limits forbid holding the Mac awake now.
+    case refused
+    /// The blocker only listens to the user on screen, and someone switched to another user or the login window.
+    case notOnScreen
+    /// The user said no when macOS asked for permission. That means "not now" and isn't a failure.
+    case cancelled
+}
+
+/// Keeps the Mac awake with the lid closed. Normal sleep must come back within 30 s if Yawn dies or hangs.
+public protocol SleepBlocking: Sendable {
+    func status() async -> BlockerStatus
+    /// Asks for whatever approval is needed. Safe to call again.
+    func prepare() async throws
+    /// Call again at least every 10 s while true: that is also the "still here" signal.
+    /// Throws `BlockerError.refused` if it won't hold for safety, and `notOnScreen` if another user is on screen.
+    func setBlocked(_ blocked: Bool) async throws
+    /// Real Apple sleep, for when the lid is already closed and the block was released.
+    func sleepNow() async throws
+}
+
+public enum Heat: Int, Codable, Comparable, Sendable {
+    case normal, warm, serious, critical
+    public static func < (a: Heat, b: Heat) -> Bool { a.rawValue < b.rawValue }
+}
+
+public struct MacState: Equatable, Sendable {
+    /// Nil too at a desk with an external display, whatever the lid does.
+    public var lidClosedSince: Date?
+    public var onBattery: Bool
+    public var batteryPercent: Int
+    public var heat: Heat
+    /// When the screen last turned on, which means someone is at the Mac. It stays off when the Mac wakes by itself.
+    public var screenOnSince: Date?
+    public init(lidClosedSince: Date? = nil, onBattery: Bool = false, batteryPercent: Int = 100, heat: Heat = .normal,
+                screenOnSince: Date? = nil) {
+        self.lidClosedSince = lidClosedSince; self.onBattery = onBattery; self.batteryPercent = batteryPercent; self.heat = heat
+        self.screenOnSince = screenOnSince
+    }
+}
+
+public struct YawnSettings: Codable, Equatable, Sendable {
+    public var enabled = true
+    public var batteryFloor = 20
+    public var heatLimit = Heat.serious
+    public var graceMinutes = 5.0
+    /// How long a wake or an "I'm here" from the iPhone keeps the Mac awake by itself.
+    public var phoneMinutes = 5.0
+    /// Whether Yawn pops up when an agent needs an answer.
+    public var popsUp = true
+    /// Whether the iPhone may wake this Mac. Off means there is no connection at all.
+    public var wakesFromPhone = true
+    public init() {}
+}
+
+extension YawnSettings {
+    /// Keeps every setting it can read. A missing, broken or impossible one gets its usual value.
+    public init(from decoder: any Decoder) throws {
+        self.init()
+        guard let saved = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        func read<Value: Decodable & Comparable>(_ key: CodingKeys, _ allowed: ClosedRange<Value>, or usual: Value) -> Value {
+            guard let value = try? saved.decode(Value.self, forKey: key), allowed.contains(value) else { return usual }
+            return value
+        }
+        // If the switch is there but can't be read, off is the safe guess: the Mac then sleeps as usual.
+        if saved.contains(.enabled) { enabled = (try? saved.decode(Bool.self, forKey: .enabled)) ?? false }
+        // Never connect to a server against someone's wish.
+        if saved.contains(.wakesFromPhone) { wakesFromPhone = (try? saved.decode(Bool.self, forKey: .wakesFromPhone)) ?? false }
+        popsUp = (try? saved.decode(Bool.self, forKey: .popsUp)) ?? true
+        batteryFloor = read(.batteryFloor, 1...100, or: batteryFloor)
+        heatLimit = read(.heatLimit, .warm ... .critical, or: heatLimit)
+        graceMinutes = read(.graceMinutes, 0...120, or: graceMinutes)
+        phoneMinutes = read(.phoneMinutes, 0...120, or: phoneMinutes)
+    }
+}
+
+public enum HoldReason: String, Codable, Sendable { case agentsWorking, waitingForYou, phoneInUse }
+public enum SleepReason: String, Codable, Sendable {
+    case agentsDone, batteryFloor, heat, turnedOff
+    /// Yawn couldn't hold the Mac awake.
+    case yawnFailed
+    /// The Mac slept while Yawn was holding it, usually because the user chose Sleep.
+    case choseSleep
+}
+
+public enum Decision: Equatable, Sendable {
+    case hold(HoldReason)
+    case allowSleep(SleepReason)
+}
+
+/// Everything the menu bar shows.
+public struct YawnStatus: Equatable, Sendable {
+    public var decision: Decision
+    public var workingAgents: [AgentKind]
+    public var mac: MacState
+    /// Why the Mac last went to sleep, if known.
+    public var lastSleep: SleepReason?
+    /// A short problem the user should know about, or nil.
+    public var problem: String?
+    /// What agents are waiting for.
+    public var questions: [AgentQuestion] = []
+    public init(decision: Decision = .allowSleep(.agentsDone), workingAgents: [AgentKind] = [], mac: MacState = .init(),
+                lastSleep: SleepReason? = nil, problem: String? = nil) {
+        self.decision = decision; self.workingAgents = workingAgents; self.mac = mac
+        self.lastSleep = lastSleep; self.problem = problem
+    }
+}
+
+public enum SetupStep: String, Codable, CaseIterable, Sendable, Identifiable {
+    case keepAwake, claude, codex, phone
+    public var id: String { rawValue }
+}
+
+public enum StepState: Equatable, Sendable {
+    case waiting, working, done
+    /// Something only the user can do, in one short sentence.
+    case needsYou(String)
+    /// This Mac doesn't have it, so the step is skipped.
+    case notNeeded
+    case failed(String)
+}
+
+public enum Removal: Equatable, Sendable {
+    case no, running
+    /// Yawn is off this Mac except for the app itself. What is left for the user to do, one short sentence each.
+    case left([String])
+}
+
+/// What the screens may ask the app to do. The app and the previews each provide one.
+@MainActor public protocol YawnControlling: AnyObject {
+    var status: YawnStatus { get }
+    var settings: YawnSettings { get set }
+    /// Whether macOS opens Yawn at login. Always what macOS says, because people can change it in System Settings too.
+    var opensAtLogin: Bool { get set }
+    var steps: [SetupStep: StepState] { get }
+    /// The link behind the iPhone QR code, once there is one.
+    var phoneLink: URL? { get }
+    /// Whether this Mac has keys for an iPhone button.
+    var phoneIsPaired: Bool { get }
+    /// The iPhone button belongs to another Mac, or to an earlier setup of this one. The phone step stops there until
+    /// the user agrees to replace that.
+    var phoneIsTaken: Bool { get }
+    /// The user agreed. Run the phone step again after this.
+    func replaceOtherMac()
+    func run(_ step: SetupStep) async
+    /// The user reached the end of setup, perhaps after skipping steps.
+    func finishSetup()
+    func openHelp(for step: SetupStep)
+    /// Codex is only there as a Terminal command, without the ChatGPT app.
+    var codexIsInTerminal: Bool { get }
+    var removal: Removal { get }
+    /// Whether macOS will ask for the password when Yawn is removed.
+    var removingNeedsPassword: Bool { get }
+    /// Takes Yawn off this Mac. If the user changes their mind at the password, `removal` goes back to `no`. If nothing
+    /// is left to do, Yawn goes to the Trash and quits by itself. A second call only waits for the first.
+    func remove() async
+    /// For after the user read what is left. Moves Yawn to the Trash and quits. If macOS doesn't allow the move, `left`
+    /// says so first, and the next call quits.
+    func finishRemoving()
+    /// Does nothing while Yawn is being removed, because that ends with quitting or with something to read.
+    func quit()
+}
