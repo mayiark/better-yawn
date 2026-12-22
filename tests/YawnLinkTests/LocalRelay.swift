@@ -1,0 +1,187 @@
+import Foundation
+import Security
+@testable import YawnLink
+
+/// The relay's own code, run by Node on 127.0.0.1, behind a small door that can break connections on command.
+/// Node leaves by itself when its input closes, so nothing outlives the tests.
+final class LocalRelay: @unchecked Sendable {
+    struct Failed: Error {}
+    /// `flooding` sends 100 MB to whoever connects.
+    let plain: URL, secure: URL, flooding: URL, certificate: SecCertificate
+    private let process = Process(), input = Pipe(), folder: URL
+
+    private static let script = """
+        import net from "node:net"; import tls from "node:tls"; import fs from "node:fs"; import readline from "node:readline";
+        const [local, dir] = process.argv.slice(1);
+        const { startLocal } = await import(local);
+        const { frame, readFrames } = await import(new URL("ws.mjs", local));
+        const relay = await startLocal();
+        const pairs = new Set();
+        let refused = -1;
+        const count = {};
+        const door = (client) => {
+          client.on("error", () => {});
+          let unread = Buffer.alloc(0), upgraded = false, isMac = false;
+          client.on("data", (data) => {
+            unread = Buffer.concat([unread, data]);
+            if (!upgraded) {
+              const end = unread.indexOf("\\r\\n\\r\\n");
+              if (end < 0) return;
+              upgraded = true;
+              isMac = unread.toString().startsWith("GET /mac");
+              unread = unread.subarray(end + 4);
+            }
+            if (!isMac) return;
+            unread = readFrames(unread, (op, text) => {
+              const kind = op === 10 ? "pongs" : op !== 1 ? "other" : text.toString() === "yawn-ping" ? "pings" : "answers";
+              count[kind] = (count[kind] || 0) + 1;
+              fs.writeFileSync(dir + "/" + kind, String(count[kind]));
+            });
+          });
+          client.once("data", (first) => fs.writeFileSync(dir + "/request", first));
+          if (refused >= 0) {
+            fs.writeFileSync(dir + "/refused", String(++refused));
+            return client.once("data", () => client.end("HTTP/1.1 503 Service Unavailable\\r\\nContent-Type: text/html\\r\\n\\r\\n<html>Error 1101</html>"));
+          }
+          const inner = net.connect(Number(new URL(relay.url).port), "127.0.0.1");
+          const pair = { client, inner };
+          // Only the Mac's connections are broken on command, not the iPhone's requests.
+          client.once("data", (first) => { if (first.toString().startsWith("GET /mac")) pairs.add(pair); });
+          // Resets, because the local relay does not notice a connection that is only half closed.
+          client.on("data", () => { if (pair.stalled && --pair.stalled === 0) setTimeout(() => inner.pipe(client), 2500); });
+          for (const [from, to] of [[client, inner], [inner, client]]) {
+            from.on("error", () => {}); from.on("close", () => { if (!pair.frozen) to.resetAndDestroy(); pairs.delete(pair); }); from.pipe(to);
+          }
+        };
+        const plain = net.createServer(door);
+        const identity = { key: fs.readFileSync(dir + "/key.pem"), cert: fs.readFileSync(dir + "/cert.pem") };
+        const secure = tls.createServer(identity, door);
+        const plain6 = net.createServer(door);
+        const flooding = tls.createServer(identity, (client) => { client.on("error", () => {}); client.write(Buffer.alloc(100_000_000)); });
+        flooding.on("tlsClientError", () => {});
+        secure.on("tlsClientError", () => {});
+        const listen = (server) => new Promise((done) => server.listen(0, "127.0.0.1", () => done(server.address().port)));
+        plain.once("listening", () => plain6.listen(plain.address().port, "::1"));
+        const ready6 = new Promise((done) => plain6.once("listening", done));
+        console.log(await listen(plain) + " " + await listen(secure) + " " + await listen(flooding) + (await ready6, ""));
+        const lines = readline.createInterface({ input: process.stdin });
+        lines.on("line", (line) => {
+          if (line === "freeze") for (const p of pairs) { p.frozen = true; p.client.unpipe(); p.inner.unpipe(); }
+          else if (line === "cut" || line === "refuse") { if (line === "refuse") refused = 0; for (const p of pairs) p.client.destroy(); }
+          else if (line.startsWith("stall ")) for (const p of pairs) { p.stalled = Number(line.split(" ")[1]); p.inner.unpipe(); }
+          else if (line === "mute") for (const p of pairs) { p.client.unpipe(); p.client.resume(); }
+          else if (line === "resend") for (const mac of relay.macs.values()) mac.core.macConnected("main");
+          else if (line.startsWith("raw ")) for (const mac of relay.macs.values()) for (const s of mac.sockets.values()) s.write(Buffer.from(line.slice(4), "hex"));
+          else if (line.startsWith("frames ")) {
+            const [, opcode, count, hex] = line.split(" ");
+            const all = Buffer.concat(Array(Number(count)).fill(frame(Number(opcode), Buffer.from(hex, "hex"), false)));
+            for (const mac of relay.macs.values()) for (const s of mac.sockets.values()) s.write(all);
+          }
+          else for (const mac of relay.macs.values()) for (const s of mac.sockets.values()) s.write(frame(1, line, false));
+        });
+        lines.on("close", () => process.exit(0));
+        """
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: "yawn-link-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let config = """
+            [req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=127.0.0.1
+            [ext]\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:TRUE\n
+            """
+        try config.write(to: folder.appending(path: "c.cnf"), atomically: true, encoding: .utf8)
+        let openssl = Process()
+        openssl.executableURL = URL(filePath: "/usr/bin/openssl")
+        openssl.currentDirectoryURL = folder
+        openssl.arguments = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-sha256", "-config", "c.cnf", "-keyout", "key.pem", "-out", "cert.pem"]
+        openssl.standardError = FileHandle.nullDevice
+        // Not `waitUntilExit`, which can wait forever on the threads that tests run on.
+        let finished = DispatchSemaphore(value: 0)
+        openssl.terminationHandler = { _ in finished.signal() }
+        try openssl.run()
+        finished.wait()
+        let pem = try String(contentsOf: folder.appending(path: "cert.pem"), encoding: .utf8)
+        let base64 = pem.split(separator: "\n").filter { !$0.hasPrefix("-") }.joined()
+        guard let der = Data(base64Encoded: base64), let certificate = SecCertificateCreateWithData(nil, der as CFData) else { throw Failed() }
+        self.certificate = certificate
+
+        let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let node else { throw Failed() }
+        let output = Pipe()
+        process.executableURL = URL(filePath: node)
+        process.arguments = ["--input-type=module", "-e", Self.script, tests.appending(path: "server-wake/local-server.mjs").absoluteString, folder.path]
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        var line = ""
+        while !line.hasSuffix("\n") {
+            let data = output.fileHandleForReading.availableData
+            if data.isEmpty { throw Failed() }
+            line += String(decoding: data, as: UTF8.self)
+        }
+        let ports = line.split(whereSeparator: \.isWhitespace)
+        plain = URL(string: "http://127.0.0.1:\(ports[0])")!
+        secure = URL(string: "https://127.0.0.1:\(ports[1])")!
+        flooding = URL(string: "https://127.0.0.1:\(ports[2])")!
+    }
+
+    deinit {
+        process.terminate()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Keeps every current connection open but silent, like a path that died while the Mac slept.
+    func freeze() { command("freeze") }
+    /// Nothing reaches the Mac any more, until 2.5 s after its next message, or after a later one.
+    func stall(untilMessage count: Int = 1) { command("stall \(count)") }
+    /// Loses everything the Mac says from now on, on its current connection.
+    func mute() { command("mute") }
+    /// What the relay does when the Mac has a new connection: sends the requests again that still wait for an answer.
+    func resend() { command("resend") }
+    /// Closes the Mac's current connection.
+    func cut() { command("cut") }
+    /// Closes every connection and answers new ones with a web page, as Cloudflare does when something is wrong.
+    func refuse() { command("refuse") }
+    /// Sends any text straight to the Mac, as a broken or hostile relay could.
+    func push(_ text: String) { command(text) }
+    /// Sends the same frame many times over.
+    func push(opcode: Int, _ payload: [UInt8], count: Int = 1) { command("frames \(opcode) \(count) \(payload.hex)") }
+    /// Sends bytes as they are.
+    func push(raw bytes: [UInt8]) { command("raw \(bytes.hex)") }
+    private func command(_ line: String) { input.fileHandleForWriting.write(Data((line + "\n").utf8)) }
+
+    /// What the Mac sent, on all of its connections.
+    var answers: Int { saved("answers").flatMap(Int.init) ?? 0 }
+    var pings: Int { saved("pings").flatMap(Int.init) ?? 0 }
+    var pongs: Int { saved("pongs").flatMap(Int.init) ?? 0 }
+    var refusals: Int { saved("refused").flatMap(Int.init) ?? 0 }
+    var lastRequest: String { saved("request") ?? "" }
+    private func saved(_ name: String) -> String? { try? String(contentsOf: folder.appending(path: name), encoding: .utf8) }
+
+    /// What the iPhone does.
+    func send(_ type: String, _ secrets: Secrets, nonce: String = newNonce()) async throws -> (status: Int, reply: [String: String]?) {
+        var request = URLRequest(url: plain.appending(path: "send"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(secrets.pass)", forHTTPHeaderField: "Authorization")
+        let ts = Int(Date().timeIntervalSince1970)
+        request.httpBody = try JSONSerialization.data(withJSONObject: message(type, key: secrets.key, ts: ts, nonce: nonce).merging(["v": 1]) { $1 })
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return ((response as! HTTPURLResponse).statusCode, body?["reply"] as? [String: String])
+    }
+}
+
+func newNonce() -> String { try! randomBytes(16).hex }
+
+func message(_ type: String, key: String, ts: Int, nonce: String = newNonce(), lane: String = "main") -> [String: Any] {
+    ["type": type, "ts": ts, "nonce": nonce, "lane": lane, "proof": Proof.make(key, "yawn1\n\(type)\n\(ts)\n\(nonce)\n\(lane)")]
+}
+
+/// The JSON text a relay sends to the Mac.
+func relayed(_ message: [String: Any], forwarded: Int? = nil) -> String {
+    var all = message
+    all["t"] = all["t"] ?? "msg"
+    all["forwarded"] = forwarded.map { $0 * 1000 }
+    return String(decoding: try! JSONSerialization.data(withJSONObject: all), as: UTF8.self)
+}

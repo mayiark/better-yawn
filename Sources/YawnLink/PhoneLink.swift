@@ -1,0 +1,277 @@
+import Foundation
+import os
+import YawnCore
+
+public enum PhoneLinkError: LocalizedError, Equatable {
+    /// The relay must use https, except on this Mac itself.
+    case badRelay
+    /// The secrets can't be read or saved, with the reason macOS gave.
+    case cannotSave(Int32)
+    /// The pairing file in iCloud Drive holds another Mac's key. Only `pair(takingOver: true)` replaces it.
+    case pairedWithAnotherMac
+    /// There is no Shortcuts folder in iCloud Drive.
+    case noShortcutsFolder
+    /// macOS or the user keeps Yawn out of iCloud Drive.
+    case folderNotAllowed
+
+    /// Shown to the user as it is.
+    public var errorDescription: String? {
+        switch self {
+        case .badRelay: "This copy of Yawn isn't complete. Download it again."
+        case .cannotSave: "macOS didn't let Yawn save the pairing. Restart your Mac, then try again."
+        case .pairedWithAnotherMac: "Your iPhone already wakes another Mac. Use this Mac instead, or keep the other one."
+        case .noShortcutsFolder: "Turn on iCloud Drive in System Settings, open the Shortcuts app once, then try again."
+        case .folderNotAllowed: "Allow Yawn to use iCloud Drive in System Settings, under Privacy & Security, then try again."
+        }
+    }
+}
+
+/// The Mac's side of "Wake from iPhone": pairing, the connection to the relay and the checks on what arrives.
+public final class PhoneLink: PhoneLinking {
+    /// A message that was accepted, and what was answered once that is known.
+    private struct Answered {
+        let message: Data, at: Double
+        var answer: String?
+    }
+
+    private struct State {
+        var connection: Connection?
+        var answer: (@Sendable (PhoneEvent) async -> PhoneReply)?
+        /// Nil until it was read from disk.
+        var check: MessageCheck?
+        var answered: [Answered] = []
+        /// Nil while disconnected.
+        var live: LiveConnection?
+        var isPaired: Bool?
+        /// Goes up with every `connect`, so an older plan to try again does nothing.
+        var turn = 0
+        var listeners: [UUID: AsyncStream<PhoneEvent>.Continuation] = [:]
+        var liveListeners: [UUID: AsyncStream<LiveConnection?>.Continuation] = [:]
+
+        func tell(_ event: PhoneEvent) { listeners.values.forEach { $0.yield(event) } }
+        mutating func set(_ new: LiveConnection?) {
+            live = new
+            tell(.connected(new != nil))
+            liveListeners.values.forEach { $0.yield(new) }
+        }
+    }
+
+    private let relay: URL, region: String?, folder: URL, history: URL
+    private let store: any SecretStore, clock: Clock, anchors: [SecCertificate]?, readAgain: Double
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    /// Pairing, starting and stopping, one after the other.
+    private let queue = DispatchQueue(label: "Yawn iPhone link", qos: .userInitiated)
+    private static let lane = "main"
+    /// For how long, and how many. The relay asks again within 20 s and passes on 6 messages a minute.
+    private static let keepAnswers = (seconds: 60.0, count: 10)
+
+    /// Without a `region`, the relay settles near whoever connects first, which is this Mac.
+    /// `pairingFolder` is the Shortcuts folder in iCloud Drive. It must already exist.
+    /// `supportFolder` is Yawn's own, for the secrets and for which messages it has had.
+    public convenience init(relay: URL, region: String? = nil, pairingFolder: URL,
+                            supportFolder: URL = .applicationSupportDirectory.appending(path: "Yawn")) throws {
+        try self.init(relay: relay, region: region, pairingFolder: pairingFolder, supportFolder: supportFolder, store: FileStore(folder: supportFolder))
+    }
+
+    init(relay: URL, region: String? = nil, pairingFolder: URL, supportFolder: URL, store: any SecretStore, clock: Clock = Clock(),
+         anchors: [SecCertificate]? = nil, readAgain: Double = 60) throws {
+        guard relay.scheme == "https" && relay.host() != nil || relay.scheme == "http" && relay.host() == "127.0.0.1" else {
+            throw PhoneLinkError.badRelay
+        }
+        self.relay = relay; self.region = region; folder = pairingFolder
+        self.store = store; self.clock = clock; self.anchors = anchors; self.readAgain = readAgain
+        history = supportFolder.appending(path: "messages.json")
+    }
+
+    deinit { state.withLock { $0.connection?.stop() } }
+
+    // MARK: Pairing
+
+    /// Reads the file only the first time.
+    public var isPaired: Bool {
+        if let known = state.withLock({ $0.isPaired }) { return known }
+        guard let found = try? store.load() != nil else { return false }
+        return state.withLock { state in
+            let answer = state.isPaired ?? found
+            state.isPaired = answer
+            return answer
+        }
+    }
+
+    /// Writes the file the iPhone shortcut reads, making the secrets first if there are none.
+    /// `replacing` makes new ones, which cuts off every iPhone paired before.
+    /// Throws `pairedWithAnotherMac` if the file belongs to another Mac, unless `takingOver`.
+    public func pair(replacing: Bool = false, takingOver: Bool = false) async throws {
+        try await inOrder { [self] in
+            let old = try store.load()
+            if !takingOver, let key = try PairingFile.key(in: folder), key != old?.key { throw PhoneLinkError.pairedWithAnotherMac }
+            let secrets = try replacing ? .random() : old ?? .random()
+            let base = relay.absoluteString.trimmingCharacters(in: ["/"])
+            let file = PairingFile(url: base, key: secrets.key, pass: secrets.pass, region: region ?? "", lane: Self.lane)
+            if secrets != old { try store.save(secrets) }
+            do { try file.write(to: folder) } catch {
+                // The iPhone never saw the new ones, so leave everything as it was.
+                state.withLock { $0.isPaired = old != nil }
+                if secrets != old { if let old { try store.save(old) } else { try store.delete() } }
+                switch error {
+                case CocoaError.fileNoSuchFile: throw PhoneLinkError.noShortcutsFolder
+                case CocoaError.fileWriteNoPermission: throw PhoneLinkError.folderNotAllowed
+                default: throw error
+                }
+            }
+            let isConnecting = state.withLock { state in
+                state.isPaired = true
+                if secrets != old {
+                    state.check = MessageCheck(now: clock.now())
+                    state.answered = []
+                    save(state.check)
+                }
+                return state.connection != nil
+            }
+            if secrets != old || !isConnecting { connect() }
+        }
+    }
+
+    /// Disconnects and removes everything `pair` made, but never another Mac's file. Safe to call again.
+    public func unpair() async throws {
+        try await inOrder { [self] in
+            // The file goes first: without the key there is no telling whose it is.
+            if let ours = try store.load(), try PairingFile.key(in: folder) == ours.key {
+                try FileManager.default.removeItem(at: folder.appending(path: PairingFile.name))
+            }
+            try store.delete()
+            state.withLock { $0.isPaired = false; $0.check = nil; $0.answered = [] }
+            connect()
+            do { try FileManager.default.removeItem(at: history) } catch CocoaError.fileNoSuchFile {}
+        }
+    }
+
+    /// Runs one change at a time, away from the caller's thread: iCloud Drive can be slow.
+    private func inOrder(_ work: @escaping @Sendable () throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { done in
+            queue.async { done.resume(with: Result(catching: work)) }
+        }
+    }
+
+    // MARK: PhoneLinking
+
+    public func events() -> AsyncStream<PhoneEvent> {
+        AsyncStream { continuation in
+            let id = UUID()
+            continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.listeners[id] = nil } }
+            state.withLock {
+                $0.listeners[id] = continuation
+                continuation.yield(.connected($0.live != nil))
+            }
+        }
+    }
+
+    /// The connection that is up, now and whenever it changes, or nil while there is none.
+    public func liveConnections() -> AsyncStream<LiveConnection?> {
+        AsyncStream { continuation in
+            let id = UUID()
+            continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.liveListeners[id] = nil } }
+            state.withLock {
+                $0.liveListeners[id] = continuation
+                continuation.yield($0.live)
+            }
+        }
+    }
+
+    /// Before pairing this waits, and connects as soon as `pair` is called.
+    public func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {
+        try? await inOrder { [self] in
+            state.withLock { $0.answer = answer }
+            connect()
+        }
+    }
+
+    public func stop() async {
+        try? await inOrder { [self] in
+            state.withLock { $0.answer = nil }
+            connect()
+        }
+    }
+
+    /// Makes sure the connection still works, for right before the Mac is allowed to sleep.
+    public func check() { state.withLock { $0.connection?.check() } }
+
+    /// For tests: looks at the clock now instead of at the next tick.
+    func poke() { state.withLock { $0.connection?.poke() } }
+
+    private func save(_ check: MessageCheck?) {
+        try? FileManager.default.createDirectory(at: history.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(check).write(to: history, options: .atomic)
+    }
+
+    /// Replaces the current connection with one for the current secrets, or with none when stopped. Only used inside `inOrder`.
+    private func connect(failures: Int = 0) {
+        let secrets: Secrets?, failed: Bool
+        do { (secrets, failed) = (try store.load(), false) } catch { (secrets, failed) = (nil, true) }
+        let turn = state.withLock { state in
+            state.turn += 1
+            return state.turn
+        }
+        if failed {
+            // That is not the same as not being paired. Wall time, so a wake after a long sleep tries at once.
+            queue.asyncAfter(wallDeadline: .now() + min(3600, readAgain * pow(2, Double(failures)))) { [weak self] in
+                guard let self, self.state.withLock({ $0.turn == turn && $0.answer != nil }) else { return }
+                connect(failures: failures + 1)
+            }
+        }
+        state.withLock { state in
+            state.connection?.stop()
+            state.connection = nil
+            if state.live != nil { state.set(nil) }
+            guard state.answer != nil, let secrets else { return }
+            if state.check == nil {
+                state.check = MessageCheck(saved: try? Data(contentsOf: history), now: clock.now())
+                save(state.check)
+            }
+            let address = Connection.Address(url: relay, lane: Self.lane, region: region, pass: secrets.pass, anchors: anchors)
+            let id = Box()
+            let connection = Connection(address, clock: clock) { [weak self] in self?.handle($0, from: id, key: secrets.key) ?? false }
+            id.connection = connection
+            state.connection = connection
+            connection.start()
+        }
+    }
+
+    /// Returns whether a message was a genuine new one.
+    private func handle(_ event: Connection.Event, from id: Box, key: String) -> Bool {
+        state.withLock { state in
+            // A connection that was just replaced has nothing more to say.
+            guard let connection = state.connection, connection === id.connection else { return true }
+            switch event {
+            case .up(let live): state.set(live)
+            case .down: state.set(nil)
+            case .message(let text):
+                let now = clock.now(), uptime = clock.uptime, message = Data(text.utf8)
+                state.answered.removeAll { uptime - $0.at > Self.keepAnswers.seconds }
+                if let repeated = state.answered.first(where: { $0.message == message }) {
+                    // After a reconnect the relay asks again, because the first answer may be lost. That is no new wake.
+                    if let text = repeated.answer { connection.send(text) }  // otherwise it is still being made
+                    return false
+                }
+                guard let request = state.check?.accept(text, key: key, now: now) else { return false }
+                save(state.check)
+                guard let ask = state.answer else { return true }
+                // Told first, so the app can hold the Mac awake while the answer is made.
+                let wake = PhoneEvent.wake(Date(timeIntervalSince1970: now))
+                state.tell(wake)
+                state.answered = (state.answered + [Answered(message: message, at: uptime)]).suffix(Self.keepAnswers.count)
+                Task { [weak self] in
+                    guard let text = answer(to: request.nonce, with: await ask(wake), key: key) else { return }
+                    self?.state.withLock { state in
+                        if let index = state.answered.firstIndex(where: { $0.message == message }) { state.answered[index].answer = text }
+                        state.connection?.send(text)
+                    }
+                }
+            }
+            return true
+        }
+    }
+}
+
+/// Lets a connection's own callback know which connection it belongs to.
+private final class Box: @unchecked Sendable { weak var connection: Connection? }
