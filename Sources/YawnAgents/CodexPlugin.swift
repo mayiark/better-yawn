@@ -1,0 +1,235 @@
+import CryptoKit
+import Foundation
+import YawnCore
+
+/// For Codex, Yawn's hooks are in a plugin of their own. ChatGPT lists them apart from the user's hooks, so "Trust all"
+/// there approves only Yawn's. Codex's own program installs the plugin.
+///
+/// Codex wants a new approval when anything in the plugin changes, even its version number. So it has to stay as it is,
+/// unless the hooks themselves must change.
+struct CodexPlugin: Sendable {
+    struct Hook: Sendable { var event: String, matcher: String?, command: String, timeout: Int }
+
+    private static let id = "yawn@yawn", version = "1.0.0"
+
+    let paths: AgentPaths
+    let hooks: [Hook]
+    /// Runs Codex's program with these arguments.
+    let codex: @Sendable ([String]) throws -> Void
+    let save: @Sendable (_ new: Data, _ file: URL, _ old: Data) throws -> Void
+
+    private var source: URL { paths.yawn.appending(path: "codex-plugin") }
+    /// Codex runs its own copy.
+    private var copy: URL { paths.codex.appending(path: "plugins/cache/yawn/yawn/\(Self.version)") }
+    private var config: URL { paths.codex.appending(path: "config.toml") }
+
+    /// Written out, so that every macOS makes the same bytes.
+    private var plugin: [String: String] {
+        let events = hooks.sorted { $0.event < $1.event }.map { hook in
+            let command = hook.command.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
+            let matcher = hook.matcher.map { ",\n        \"matcher\" : \"\($0)\"" } ?? ""
+            return """
+                "\(hook.event)" : [
+                  {
+                    "hooks" : [
+                      {
+                        "command" : "\(command)",
+                        "timeout" : \(hook.timeout),
+                        "type" : "command"
+                      }
+                    ]\(matcher)
+                  }
+                ]
+            """
+        }
+        return [
+            ".codex-plugin/plugin.json": """
+            {
+              "description" : "Tells Yawn when Codex is working.",
+              "interface" : {
+                "displayName" : "Yawn"
+              },
+              "name" : "yawn",
+              "version" : "\(Self.version)"
+            }
+            """,
+            "hooks/hooks.json": "{\n  \"hooks\" : {\n\(events.joined(separator: ",\n"))\n  }\n}",
+        ]
+    }
+    /// The list of plugins Codex finds it in.
+    private let list = """
+    { "name": "yawn", "interface": { "displayName": "Yawn" }, "plugins": [{
+      "name": "yawn", "source": { "source": "local", "path": "./yawn" }, "category": "Productivity",
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" } }] }
+    """
+
+    // MARK: Status
+
+    var isInstalled: Bool { settings[["plugins", Self.id, "enabled"]] == "true" }
+
+    var isCurrent: Bool { plugin.allSatisfy { (try? Data(contentsOf: copy.appending(path: $0.key))) == Data($0.value.utf8) } }
+
+    var isTurnedOff: Bool {
+        let settings = settings
+        return (settings[["features", "hooks"]] ?? settings[["features", "codex_hooks"]]) == "false" || settings[["features", "plugins"]] == "false"
+    }
+
+    /// Whether Codex will really run the hooks. It keeps a hash of each hook the user trusted in config.toml.
+    /// That format isn't documented (checked with codex-cli 0.179.0). If nothing there makes sense any more,
+    /// an event that arrived counts as proof.
+    var isTrusted: Bool {
+        let settings = settings
+        var trusted = 0
+        for hook in hooks {
+            let name = hook.event.replacing(/([a-z])([A-Z])/) { "\($0.1)_\($0.2)" }.lowercased()
+            let state = ["hooks", "state", "\(Self.id):hooks/hooks.json:\(name):0:0"]
+            if settings[state + ["enabled"]] == "false" { return false }
+            if settings[state + ["trusted_hash"]] == hash(of: hook, name) { trusted += 1 }
+        }
+        if trusted > 0 { return trusted == hooks.count }
+        let file = copy.appending(path: "hooks/hooks.json").path
+        guard let installed = try? FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date else { return false }
+        return AgentEvent.read(from: paths.events).contains { $0.event.agent == .codex && $0.event.time > installed.timeIntervalSince1970 }
+    }
+
+    private func hash(of hook: Hook, _ name: String) -> String? {
+        var identity: [String: Any] = ["event_name": name, "hooks": [
+            ["async": false, "command": hook.command, "timeout": hook.timeout, "type": "command"] as [String: Any]]]
+        identity["matcher"] = hook.matcher
+        let json = try? JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys, .withoutEscapingSlashes])
+        return json.map { "sha256:" + SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
+    }
+
+    // MARK: Codex's config.toml
+
+    /// The path is the table, and for a `key = value` line also the key. It's empty for anything else.
+    private typealias Line = (bytes: Data, path: [String], value: String?)
+
+    /// Understands headers and values on one line, which is how Codex writes everything Yawn looks for.
+    private static func lines(of toml: Data) -> [Line] {
+        // The quote marks of the text being read: one, or three if it may go on over several lines.
+        var table: [String] = [], quote: [Unicode.Scalar] = []
+        return toml.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { bytes -> Line in
+            var path: [String] = [], word = "", isHeader = false, isValue = false, isOther = !quote.isEmpty
+            var rest = String(decoding: bytes, as: UTF8.self).unicodeScalars[...]
+            while let next = rest.popFirst() {
+                if let mark = quote.first {
+                    if next == "\\", mark == "\"" { _ = rest.popFirst(); continue }
+                    if next == mark, rest.starts(with: quote.dropFirst()) { rest = rest.dropFirst(quote.count - 1); quote = []; continue }
+                    word.unicodeScalars.append(next)
+                    continue
+                }
+                switch next {
+                case "\"", "'":
+                    quote = rest.starts(with: [next, next]) ? [next, next, next] : [next]
+                    rest = rest.dropFirst(quote.count - 1)
+                case "#": rest = rest.suffix(0)
+                case " ", "\t", "\r": break
+                case "[" where !isValue: isHeader = true
+                case "]" where !isValue: break
+                case "," where !isValue: isOther = true     // inside a list
+                case "." where !isValue, "=" where !isValue:
+                    path.append(word)
+                    word = ""
+                    isValue = next == "="
+                default: word.unicodeScalars.append(next)
+                }
+            }
+            if quote.count == 1 { quote = [] }
+            if isOther { return (bytes, [], nil) }
+            if isValue { return (bytes, table + path, word) }
+            if isHeader { table = path + [word] }
+            return (bytes, isHeader ? table : [], nil)
+        }
+    }
+
+    private var settings: [[String]: String] {
+        let lines = Self.lines(of: (try? Data(contentsOf: config)) ?? Data())
+        return Dictionary(lines.compactMap { line in line.value.map { (line.path, $0) } }) { $1 }
+    }
+
+    /// Takes out these tables, and leaves every other byte as it is.
+    private func remove(_ ours: ([String]) -> Bool) throws {
+        guard let old = try? Data(contentsOf: config) else { return }
+        let lines = Self.lines(of: old)
+        var kept: [Data] = []
+        for line in lines {
+            if !ours(line.path) { kept.append(line.bytes); continue }
+            // Codex puts an empty line above each table.
+            if line.value == nil, let last = kept.last, last.allSatisfy({ $0 == UInt8(ascii: "\r") }) { kept.removeLast() }
+        }
+        if kept.count == lines.count { return }
+        if kept.last?.last == UInt8(ascii: "\r") { kept.append(Data()) }     // Codex can't read a file that ends in half a line break
+        try save(Data(kept.joined(separator: [UInt8(ascii: "\n")])), config, old)
+    }
+
+    private static func isApproval(_ path: [String]) -> Bool {
+        path.count > 2 && path.starts(with: ["hooks", "state"]) && path[2].hasPrefix(id + ":")
+    }
+
+    // MARK: Install and uninstall
+
+    func install() throws {
+        if isInstalled, isCurrent { return }
+        let files = FileManager.default
+        if files.fileExists(atPath: config.path), !files.isWritableFile(atPath: config.path) { throw HookError.readOnly(config.lastPathComponent) }
+        // Codex won't run a changed plugin until it's approved again, but keeps the old approvals.
+        if files.fileExists(atPath: copy.deletingLastPathComponent().path), !isCurrent { try remove(Self.isApproval) }
+        try? files.removeItem(at: source)
+        for (path, content) in plugin { try write(content, to: "yawn/" + path) }
+        try write(list, to: ".agents/plugins/marketplace.json")
+        try? codex(["plugin", "marketplace", "remove", "yawn"])     // one from another place would be in the way
+        try codex(["plugin", "marketplace", "add", source.path])
+        try codex(["plugin", "add", Self.id])
+        guard isInstalled, isCurrent else { throw HookError.codexTooOld }
+    }
+
+    func uninstall() throws {
+        if settings.keys.contains(where: Self.isPlugin) {
+            do {
+                try codex(["plugin", "remove", Self.id])
+                try codex(["plugin", "marketplace", "remove", "yawn"])
+            } catch {}      // Codex may be gone, or the user removed one of them. The rest goes here.
+        }
+        try remove { Self.isPlugin($0) || Self.isApproval($0) }
+        let cache = copy.deletingLastPathComponent()
+        for folder in [cache, source] { try? FileManager.default.removeItem(at: folder) }
+        rmdir(cache.deletingLastPathComponent().path)       // only if it's empty
+    }
+
+    private static func isPlugin(_ path: [String]) -> Bool {
+        path.starts(with: ["plugins", id]) || path.starts(with: ["marketplaces", "yawn"])
+    }
+
+    private func write(_ content: String, to path: String) throws {
+        let file = source.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: file)
+    }
+
+    // MARK: Codex's program
+
+    /// The one inside ChatGPT, or else the Terminal command.
+    static func program(_ agent: InstalledAgent?) -> URL? {
+        let inside = ["codex-cli/bin/codex", "codex"].compactMap { agent?.app?.appending(path: "Contents/Resources/" + $0) }
+        return inside.first { FileManager.default.isExecutableFile(atPath: $0.path) } ?? agent?.command
+    }
+
+    /// `folders` is where to look for the node that a Codex from npm needs.
+    static func run(_ program: URL, _ arguments: [String], home: URL, folders: [URL] = AgentFinder().folders(), patience: TimeInterval = 20) throws {
+        let process = Process()
+        process.executableURL = program
+        process.arguments = arguments
+        let path = ([program.deletingLastPathComponent()] + folders).map(\.path).joined(separator: ":") + ":/usr/bin:/bin"
+        process.environment = ProcessInfo.processInfo.environment.merging(["CODEX_HOME": home.path, "PATH": path]) { $1 }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        for (wait, signal) in [(patience, SIGTERM), (patience + 2, SIGKILL)] {
+            DispatchQueue.global().asyncAfter(deadline: .now() + wait) { if process.isRunning { kill(process.processIdentifier, signal) } }
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw HookError.codexTooOld }
+    }
+}

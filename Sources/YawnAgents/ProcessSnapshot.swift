@@ -1,0 +1,114 @@
+import Foundation
+import YawnCore
+
+/// A running Claude Code or Codex.
+struct AgentProcess: Equatable {
+    struct Command: Equatable {
+        var pid: pid_t
+        var started: TimeInterval
+        /// CPU seconds, open ports and last visible output of the command and everything it started. The CPU seconds
+        /// include what already ended, or a script that runs many short programs would look idle.
+        var cpu: TimeInterval
+        var listens: Bool
+        var output: TimeInterval?
+    }
+    var agent: AgentKind
+    var pid: pid_t, parent: pid_t = 0
+    var started: TimeInterval
+    var cpu: TimeInterval = 0
+    var commands: [Command] = []
+}
+
+enum ProcessSnapshot {
+    static func now() -> [AgentProcess] {
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        var agents: [AgentProcess] = [], children: [pid_t: [(pid: pid_t, started: TimeInterval)]] = [:]
+        for pid in pids.prefix(Int(max(0, count))) {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid() else { continue }
+            let started = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6, parent = pid_t(info.pbi_ppid)
+            children[parent, default: []].append((pid, started))
+            if let agent = agent(at: path(of: pid)) {
+                agents.append(AgentProcess(agent: agent, pid: pid, parent: parent, started: started, cpu: cpu(of: pid)))
+            }
+        }
+        let known = Set(agents.map(\.pid)), now = Date().timeIntervalSince1970
+        for i in agents.indices {
+            for child in children[agents[i].pid] ?? [] {
+                // Both agents start each command in its own login session; MCP servers and helpers stay in the agent's.
+                // Under a second old is most likely a hook, not a command.
+                guard getsid(child.pid) == child.pid, !known.contains(child.pid), !(0...1).contains(now - child.started),
+                      // Claude keeps a git file watcher running that looks just like a command.
+                      !arguments(of: child.pid).contains("fsmonitor--daemon") else { continue }
+                var family = [child.pid], next = 0
+                while next < family.count { family += (children[family[next]] ?? []).map(\.pid); next += 1 }
+                agents[i].commands.append(.init(pid: child.pid, started: child.started, cpu: family.reduce(0) { $0 + cpu(of: $1, withEnded: true) },
+                                                listens: family.contains(where: listens), output: family.compactMap(output).max()))
+            }
+        }
+        return agents
+    }
+
+    /// YawnHook has the same test.
+    static func agent(at path: String) -> AgentKind? {
+        // The desktop app is "Claude", with a capital. The command line tool's file is named after its version.
+        // Installed with npm it is claude.exe, on a Mac too.
+        if path.hasSuffix("/claude") || path.hasSuffix("/claude.exe") || path.contains("/claude/versions/") { return .claude }
+        return path.hasSuffix("/codex") ? .codex : nil
+    }
+
+    private static func path(of pid: pid_t) -> String {
+        var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        return String(decoding: buffer.prefix(Int(max(0, length))), as: UTF8.self)
+    }
+
+    /// `withEnded` adds the children it waited for until they ended.
+    static func cpu(of pid: pid_t, withEnded: Bool = false) -> TimeInterval {
+        var info = rusage_info_v1(), base = mach_timebase_info()
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V1, $0) }
+        }
+        guard result == 0, mach_timebase_info(&base) == KERN_SUCCESS else { return 0 }
+        let ended = withEnded ? info.ri_child_user_time + info.ri_child_system_time : 0
+        return Double(info.ri_user_time + info.ri_system_time + ended) * Double(base.numer) / Double(base.denom) / 1e9
+    }
+
+    /// Whether it waits for TCP connections, as a dev server does.
+    static func listens(_ pid: pid_t) -> Bool {
+        let entry = MemoryLayout<proc_fdinfo>.stride
+        var files = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(max(0, proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0))) / entry)
+        let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &files, Int32(files.count * entry))
+        return files.prefix(Int(max(0, used)) / entry).contains { file in
+            guard file.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return false }
+            var info = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.size)
+            return proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size
+                && info.psi.soi_kind == Int32(SOCKINFO_TCP) && info.psi.soi_proto.pri_tcp.tcpsi_state == Int32(TSI_S_LISTEN)
+        }
+    }
+
+    /// When it last wrote to the file or terminal its output goes to. Pipes don't say.
+    static func output(_ pid: pid_t) -> TimeInterval? {
+        [1, 2].compactMap { (number: Int32) -> TimeInterval? in
+            var info = vnode_fdinfowithpath()
+            let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+            guard proc_pidfdinfo(pid, number, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
+            let file = info.pvip.vip_vi.vi_stat
+            let path = withUnsafeBytes(of: info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            // Everybody shares /dev/null, so its time says nothing.
+            return mode_t(file.vst_mode) & S_IFMT == S_IFREG || path.hasPrefix("/dev/ttys") ? TimeInterval(file.vst_mtime) : nil
+        }.max()
+    }
+
+    /// Only looked at, never kept.
+    private static func arguments(of pid: pid_t) -> String {
+        var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
+        guard sysctl(&name, 3, nil, &size, nil, 0) == 0 else { return "" }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0 else { return "" }
+        return String(decoding: buffer.prefix(size), as: UTF8.self)
+    }
+}

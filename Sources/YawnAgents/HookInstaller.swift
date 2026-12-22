@@ -1,0 +1,313 @@
+import Foundation
+import YawnCore
+
+public enum HookError: LocalizedError, Equatable {
+    case agentMissing, unreadable(String), readOnly(String), changedMeanwhile(String), hooksTurnedOff(String), hookProgramMissing, codexTooOld
+
+    /// Shown to people, who needn't know what a hook is.
+    public var errorDescription: String? {
+        switch self {
+        case .agentMissing: "Open this agent once so it can set itself up, then try again."
+        case .unreadable(let file): "Yawn couldn't read \(Self.name(file)), so nothing was changed. Fix that file, then try again."
+        case .readOnly(let file): "Yawn isn't allowed to change \(Self.name(file)). Unlock that file, then try again."
+        case .changedMeanwhile(let file): "Another program changed \(Self.name(file)) at the same time, so Yawn left it alone. Try again."
+        case .hooksTurnedOff(let file): "A setting in \(Self.name(file)) stops Yawn from knowing when the agent is working. Change it, then try again."
+        case .hookProgramMissing: "Part of Yawn is missing. Download it again."
+        case .codexTooOld: "Codex couldn't add Yawn. Update Codex, then try again."
+        }
+    }
+
+    private static func name(_ file: String) -> String {
+        switch file {
+        case "settings.json": "Claude Code's settings (settings.json)"
+        case "config.toml": "Codex's settings (config.toml)"
+        default: "a Codex settings file"
+        }
+    }
+}
+
+/// Pair it with the monitor: `AgentMonitor(hooksWork: { installer.status(of: $0) == .installed })`.
+public struct HookInstaller: HookInstalling {
+    private struct Entry: Hashable, Codable { var event: String, matcher: String?, command: String, timeout: Int }
+
+    private struct Record: Codable {
+        var entries: [Entry]
+        /// The settings file didn't exist before.
+        var madeFile: Bool
+    }
+
+    /// The turn starts, carries on, waits, stops, fails, is interrupted, or the session ends.
+    /// Codex runs no Stop hook when a request to the model fails, hence its two model request hooks,
+    /// and no PermissionRequest hook when it asks the user a question, hence PreToolUse for that one tool.
+    private static let events: [AgentKind: [(event: String, matcher: String?)]] = [
+        .claude: [("UserPromptSubmit", nil), ("PostToolBatch", nil), ("PermissionRequest", nil),
+                  ("Notification", "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog"),
+                  ("Stop", nil), ("StopFailure", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil)],
+        .codex: [("UserPromptSubmit", nil), ("PreModelRequest", nil), ("PostModelRequest", nil), ("PermissionRequest", nil),
+                 ("PreToolUse", "^request_user_input$"), ("Stop", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil)],
+    ]
+
+    /// How many Codex asks the user to trust.
+    public static let codexCount = events[.codex]!.count
+
+    private let paths: AgentPaths
+    private let program: URL
+    private let codex: @Sendable ([String]) throws -> Void
+    /// Lets a test save the file at the worst possible moment.
+    var beforeSaving: @Sendable () -> Void = {}
+
+    /// `program` is the YawnHook inside the app.
+    public init(paths: AgentPaths = .standard(), program: URL) {
+        self.init(paths: paths, program: program) { arguments in
+            guard let codex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) else { throw HookError.agentMissing }
+            try CodexPlugin.run(codex, arguments, home: paths.codex)
+        }
+    }
+
+    init(paths: AgentPaths, program: URL, codex: @escaping @Sendable ([String]) throws -> Void) {
+        self.paths = paths; self.program = program; self.codex = codex
+    }
+
+    /// Codex gets a plugin. The rest of this file is about Claude Code's settings.
+    private var plugin: CodexPlugin {
+        CodexPlugin(paths: paths, hooks: entries(.codex).map { .init(event: $0.event, matcher: $0.matcher, command: $0.command, timeout: $0.timeout) },
+                    codex: codex, save: { try save($0, to: $1, replacing: $2) })
+    }
+
+    // MARK: Status
+
+    public func status(of agent: AgentKind) -> HookStatus {
+        guard exists(paths.folder(agent)) else { return .agentMissing }
+        if agent == .codex {
+            if !plugin.isInstalled || plugin.isTurnedOff { return .notInstalled }
+            if !plugin.isCurrent || !programIsCurrent { return .outdated }
+            return plugin.isTrusted ? .installed : .needsTrust
+        }
+        guard let text = try? read(agent), !hooksTurnedOff else { return .notInstalled }
+        let found = ours(in: text, agent).map(\.entry)
+        if found.isEmpty { return .notInstalled }
+        return same(found, entries(agent)) && programIsCurrent ? .installed : .outdated
+    }
+
+    private var programIsCurrent: Bool {
+        let wanted = try? Data(contentsOf: program), copy = try? Data(contentsOf: paths.hook)
+        return copy != nil && (wanted == nil || copy == wanted)
+    }
+
+    private var hooksTurnedOff: Bool {
+        let settings = (try? Data(contentsOf: paths.settings(.claude))).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return settings?["disableAllHooks"] as? Bool == true
+    }
+
+    // MARK: Install and uninstall
+
+    public func install(for agent: AgentKind) throws {
+        guard exists(paths.folder(agent)) else { throw HookError.agentMissing }
+        if agent == .codex {
+            if plugin.isTurnedOff { throw HookError.hooksTurnedOff("config.toml") }
+            try installProgram()
+            paths.noteApp(program)
+            return try plugin.install()
+        }
+        let original = try read(agent)
+        if hooksTurnedOff { throw HookError.hooksTurnedOff("settings.json") }
+        try installProgram()
+        paths.noteApp(program)
+        let found = ours(in: original, agent).map(\.entry), wanted = entries(agent)
+        let madeFile = found.isEmpty ? !exists(paths.settings(agent)) : record(agent)?.madeFile ?? false
+        if !same(found, wanted) {
+            let text = try addingOurs(to: original, agent), file = paths.settings(agent)
+            guard JSONText(text.data) != nil else { throw HookError.unreadable(file.lastPathComponent) }
+            try save(text.data, to: file, replacing: original.data)
+        }
+        try write(try JSONEncoder().encode(Record(entries: wanted, madeFile: madeFile)), to: paths.record(agent), mode: 0o600)
+    }
+
+    /// Call once when the app starts, before watching the agents. After an update it brings Yawn's own copy of the
+    /// hook program up to date. An agent's settings change only if this version needs different entries and those of
+    /// the last version are all still there. Entries the user removed are never put back.
+    public func refresh() {
+        if plugin.isInstalled { try? install(for: .codex) }
+        guard let text = try? read(.claude) else { return }
+        let found = ours(in: text, .claude).map(\.entry)
+        if found.isEmpty { return }
+        try? installProgram()
+        if !same(found, entries(.claude)), let record = record(.claude), same(found, record.entries) { try? install(for: .claude) }
+    }
+
+    public func uninstall(for agent: AgentKind) throws {
+        guard exists(paths.folder(agent)) else { return }
+        defer { if !isUsed { for file in [paths.hook, paths.app, paths.events] { try? FileManager.default.removeItem(at: file) } } }
+        if agent == .codex { return try plugin.uninstall() }
+        let original = try read(agent)
+        let text = removingOurs(from: original, agent)
+        if text.bytes != original.bytes {
+            let file = paths.settings(agent)
+            if record(agent)?.madeFile == true, text.data == Self.empty, !isLink(file) {
+                guard try Data(contentsOf: file) == original.data else { throw HookError.changedMeanwhile(file.lastPathComponent) }
+                try FileManager.default.removeItem(at: file)
+            } else { try save(text.data, to: file, replacing: original.data) }
+        }
+        try? FileManager.default.removeItem(at: paths.record(agent))
+    }
+
+    private var isUsed: Bool {
+        plugin.isInstalled || (try? read(.claude)).map { !ours(in: $0, .claude).isEmpty } ?? exists(paths.settings(.claude))
+    }
+
+    /// Written fresh rather than copied, so the download's quarantine mark doesn't come along.
+    private func installProgram() throws {
+        guard let data = try? Data(contentsOf: program) else { throw HookError.hookProgramMissing }
+        if (try? Data(contentsOf: paths.hook)) == data { return }
+        try write(data, to: paths.hook, mode: 0o755)
+    }
+
+    // MARK: Yawn's own entries
+
+    private func command(_ agent: AgentKind) -> String {
+        func shell(_ path: String) -> String { "'" + path.replacing("'", with: "'\\''") + "'" }
+        let hook = shell(paths.hook.path)
+        let events = paths.yawn == AgentPaths.usualYawn ? "" : " " + shell(paths.events.path)
+        // If the program is gone the agent must not notice, so its input is still read.
+        return "if [ -x \(hook) ]; then \(hook) \(agent.rawValue)\(events); else cat >/dev/null; fi"
+    }
+
+    private func entries(_ agent: AgentKind) -> [Entry] {
+        // Codex allows Interrupt and SessionEnd hooks 3 seconds at most.
+        return Self.events[agent]!.map { Entry(event: $0.event, matcher: $0.matcher, command: command(agent), timeout: 3) }
+    }
+
+    private func record(_ agent: AgentKind) -> Record? {
+        (try? Data(contentsOf: paths.record(agent))).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
+    }
+
+    private func same(_ a: [Entry], _ b: [Entry]) -> Bool { a.count == b.count && Set(a) == Set(b) }
+
+    /// Only commands exactly as this version or the installed one wrote them. One the user changed is theirs.
+    private func ours(in text: JSONText, _ agent: AgentKind) -> [(entry: Entry, group: Int, handler: Int, path: [JSONText.Node])] {
+        guard let hooks = text.root["hooks"] else { return [] }
+        let commands = Set([command(agent)] + (record(agent)?.entries.map(\.command) ?? []))
+        return hooks.children.flatMap { event in
+            event.children.enumerated().flatMap { g, group in
+                (group["hooks"]?.children ?? []).enumerated().compactMap { h, handler in
+                    guard let command = text.string(handler["command"]), commands.contains(command) else { return nil }
+                    let timeout = handler["timeout"].flatMap { Int(String(decoding: text.bytes[$0.range], as: UTF8.self)) } ?? 0
+                    let list = group["hooks"]!, alone = list.children.count == 1   // then its whole group goes too
+                    return (Entry(event: event.key ?? "", matcher: text.string(group["matcher"]), command: command, timeout: timeout),
+                            g, h, [text.root, hooks, event, group] + (alone ? [] : [list, handler]))
+                }
+            }
+        }
+    }
+
+    private func removingOurs(from original: JSONText, _ agent: AgentKind) -> JSONText {
+        var text = original
+        while let next = ours(in: text, agent).last { text.remove(next.path) }
+        return text
+    }
+
+    private func addingOurs(to original: JSONText, _ agent: AgentKind) throws -> JSONText {
+        var text = removingOurs(from: original, agent)
+        let unreadable = HookError.unreadable(paths.settings(agent).lastPathComponent)
+        for entry in entries(agent) {
+            if text.root["hooks"] == nil { text.append("\"hooks\": {}", to: text.root, level: 1) }
+            guard let hooks = text.root["hooks"], hooks.isObject else { throw unreadable }
+            if hooks[entry.event] == nil { text.append("\"\(entry.event)\": []", to: hooks, level: 2) }
+            guard let groups = text.root["hooks"]?[entry.event], groups.isArray else { throw unreadable }
+            let matcher = entry.matcher.map { "\"matcher\": \(quoted($0)), " } ?? ""
+            text.append("{ \(matcher)\"hooks\": [{ \"type\": \"command\", \"command\": \(quoted(entry.command)), \"timeout\": \(entry.timeout) }] }",
+                        to: groups, level: 3)
+        }
+        return text
+    }
+
+    // MARK: Files
+
+    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+    private func quoted(_ text: String) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: text, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        return String(decoding: data ?? Data(), as: UTF8.self)
+    }
+
+    private static let empty = Data("{}\n".utf8)
+
+    private func isLink(_ url: URL) -> Bool { (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil }
+
+    private func read(_ agent: AgentKind) throws -> JSONText {
+        let file = paths.settings(agent)
+        // A link to a missing file, perhaps on a drive that isn't there, is not the same as no file.
+        guard exists(file) || !isLink(file) else { throw HookError.unreadable(file.lastPathComponent) }
+        let data = exists(file) ? try Data(contentsOf: file) : Self.empty
+        guard let text = JSONText(data) else { throw HookError.unreadable(file.lastPathComponent) }
+        return text
+    }
+
+    /// Puts the new text in place without ever losing what another program saves at the same moment.
+    private func save(_ new: Data, to place: URL, replacing old: Data) throws {
+        let name = place.lastPathComponent, file = place.resolvingSymlinksInPath()   // keeps a linked dotfile linked
+        let changed = HookError.changedMeanwhile(name)
+        let temporary = file.deletingLastPathComponent().appending(path: ".yawn-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        removeLeftovers(in: file.deletingLastPathComponent())
+        guard exists(file) else {
+            try write(new, to: temporary, mode: 0o600)
+            guard renamex_np(temporary.path, file.path, UInt32(RENAME_EXCL)) == 0 else { throw changed }
+            return
+        }
+        guard FileManager.default.isWritableFile(atPath: file.path) else { throw HookError.readOnly(name) }
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path), mode = attributes[.posixPermissions] as? Int
+        if attributes[.referenceCount] as? Int ?? 1 > 1 { return try overwrite(file, with: new, replacing: old, or: changed) }
+        try write(new, to: temporary, mode: mode ?? 0o600)
+        guard copyfile(file.path, temporary.path, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        guard try Data(contentsOf: file) == old else { throw changed }
+        beforeSaving()
+
+        // Swapping, unlike replacing, hands back what was there, even if it was saved a moment ago.
+        func swap() throws -> Data {
+            guard renamex_np(temporary.path, file.path, UInt32(RENAME_SWAP)) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            return try Data(contentsOf: temporary)
+        }
+        var mine = new, theirs = try swap()
+        if theirs == old { return }
+        while true {   // put theirs back, and again if they saved once more in between
+            let out = try swap()
+            if out == mine { throw changed }
+            (mine, theirs) = (theirs, out)
+        }
+    }
+
+    /// For a file with several names (hard links), which a new file would break apart. Not all or nothing like
+    /// the swap, so only used here. The old text is put back if writing fails.
+    private func overwrite(_ file: URL, with new: Data, replacing old: Data, or changed: HookError) throws {
+        let handle = try FileHandle(forUpdating: file)
+        defer { try? handle.close() }
+        guard try handle.readToEnd() ?? Data() == old else { throw changed }
+        func put(_ data: Data) throws {
+            try handle.seek(toOffset: 0)
+            try handle.write(contentsOf: data)
+            try handle.truncate(atOffset: UInt64(data.count))
+            try handle.synchronize()
+        }
+        do { try put(new) } catch { try? put(old); throw error }
+    }
+
+    /// A crash while saving can leave a copy of the settings, which may hold API keys.
+    private func removeLeftovers(in folder: URL) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        where name.hasPrefix(".yawn-") && UUID(uuidString: String(name.dropFirst(6))) != nil {
+            try? FileManager.default.removeItem(at: folder.appending(path: name))
+        }
+    }
+
+    /// All or nothing, so a crash never leaves half a file.
+    private func write(_ data: Data, to file: URL, mode: Int) throws {
+        let folder = file.deletingLastPathComponent(), temporary = folder.appending(path: ".yawn-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: mode]),
+              rename(temporary.path, file.path) == 0 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
+        }
+    }
+}

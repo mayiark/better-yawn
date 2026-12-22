@@ -6,6 +6,9 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "YawnCore"),                                   // rules and shared types, no side effects
+        .target(name: "YawnAgents", dependencies: ["YawnCore"]),     // is Claude Code or Codex working?
+        .executableTarget(name: "YawnHook"),                         // tiny command the agents' hooks run
         .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
+        .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),
     ]
 )

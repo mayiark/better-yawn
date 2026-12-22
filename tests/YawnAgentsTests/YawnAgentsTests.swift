@@ -1,0 +1,1065 @@
+import CryptoKit
+import Foundation
+import Testing
+import YawnCore
+@testable import YawnAgents
+
+/// A temporary stand-in for the home folder. Nothing here touches the real one.
+private struct Sandbox {
+    let root = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID().uuidString)")
+    var paths: AgentPaths { AgentPaths(claude: root.appending(path: "claude"), codex: root.appending(path: "codex"), yawn: root.appending(path: "it's Yawn")) }
+    var program: URL { root.appending(path: "YawnHook") }
+    var config: URL { paths.codex.appending(path: "config.toml") }
+    var installer: HookInstaller { HookInstaller(paths: paths, program: program, codex: pretendCodex) }
+
+    /// Does what Codex's own program does with the plugin (seen with codex-cli 0.179.0).
+    func pretendCodex(_ arguments: [String]) throws {
+        let copy = paths.codex.appending(path: "plugins/cache/yawn/yawn")
+        var toml = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
+        func drop(_ header: String) {
+            var inside = false
+            toml = toml.split(separator: "\n", omittingEmptySubsequences: false).filter {
+                inside = $0 == header || (inside && $0.contains(/^\w+ =/))
+                return !inside
+            }.joined(separator: "\n")
+        }
+        switch arguments.dropFirst().prefix(2).joined(separator: " ") {
+        case "marketplace add":
+            #expect(FileManager.default.fileExists(atPath: arguments[3] + "/.agents/plugins/marketplace.json"))
+            toml += "[marketplaces.yawn]\nsource_type = \"local\"\nsource = \"\(arguments[3])\"\n"
+        case "marketplace remove":
+            guard toml.contains("[marketplaces.yawn]") else { throw HookError.codexTooOld }
+            drop("[marketplaces.yawn]")
+        case "add yawn@yawn":
+            try? FileManager.default.removeItem(at: copy)
+            try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: paths.yawn.appending(path: "codex-plugin/yawn"), to: copy.appending(path: "1.0.0"))
+            drop("[plugins.\"yawn@yawn\"]")
+            toml += "[plugins.\"yawn@yawn\"]\nenabled = true\n"
+        case "remove yawn@yawn":
+            try? FileManager.default.removeItem(at: copy)
+            drop("[plugins.\"yawn@yawn\"]")
+        default: Issue.record("Codex doesn't know \(arguments)")
+        }
+        try Data(toml.utf8).write(to: config)
+    }
+
+    /// What ChatGPT's "Trust all" on Yawn's page writes.
+    func approve() throws {
+        let file = paths.codex.appending(path: "plugins/cache/yawn/yawn/1.0.0/hooks/hooks.json")
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: [String: [[String: Any]]]]
+        var toml = try String(contentsOf: config, encoding: .utf8)
+        for (event, groups) in try #require(json?["hooks"]) {
+            let name = event.replacing(/([a-z])([A-Z])/) { "\($0.1)_\($0.2)" }.lowercased()
+            var identity = groups[0], handler = try #require((identity["hooks"] as? [[String: Any]])?.first)
+            handler["async"] = false
+            identity["hooks"] = [handler]
+            identity["event_name"] = name
+            let data = try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys, .withoutEscapingSlashes])
+            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            toml += "\n[hooks.state.\"yawn@yawn:hooks/hooks.json:\(name):0:0\"]\ntrusted_hash = \"sha256:\(hash)\"\ntrusted_content_hash = \"sha256:1\"\n"
+        }
+        try Data(toml.utf8).write(to: config)
+    }
+
+    init() throws {
+        for folder in [paths.claude, paths.codex, paths.events] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("program".utf8).write(to: program)
+    }
+    func write(_ text: String, _ agent: AgentKind) throws { try Data(text.utf8).write(to: paths.settings(agent)) }
+    func text(_ agent: AgentKind) throws -> String { try String(contentsOf: paths.settings(agent), encoding: .utf8) }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+/// A Mac that started 100,000 s ago.
+private let start = Moment(time: 1_800_000_000, total: 100_000, awake: 100_000)
+
+/// `after` seconds awake, then maybe a sleep, and maybe a changed clock.
+private func clock(after: Double = 0, slept: Double = 0, clockMoved: Double = 0) -> Clock {
+    Clock(now: Moment(time: start.time + after + slept + clockMoved, total: start.total + after + slept, awake: start.awake + after), boot: "boot")
+}
+private let now = Date(timeIntervalSince1970: start.time)
+
+private func event(_ name: String, _ secondsAgo: Double, _ agent: AgentKind = .claude, session: String = "s",
+                   pid: pid_t? = 1, shells: Int? = nil, tasks: Int? = nil) -> AgentEvent {
+    AgentEvent(agent: agent, session: session, event: name, time: start.time - secondsAgo, total: start.total - secondsAgo,
+               awake: start.awake - secondsAgo, boot: "boot", pid: pid, started: pid.map { Double($0) }, shells: shells, tasks: tasks)
+}
+
+private func process(_ agent: AgentKind, pid: pid_t = 1, parent: pid_t = 0, started: Double? = nil, cpu: Double = 0,
+                     commands: [AgentProcess.Command] = []) -> AgentProcess {
+    AgentProcess(agent: agent, pid: pid, parent: parent, started: started ?? Double(pid), cpu: cpu, commands: commands)
+}
+
+/// Started before everything else, unless said otherwise.
+private func command(_ pid: pid_t = 50, started: Double = 0, cpu: Double = 0, listens: Bool = false, output: Double? = nil) -> AgentProcess.Command {
+    .init(pid: pid, started: started, cpu: cpu, listens: listens, output: output)
+}
+
+extension SessionTracker {
+    /// Looks every 2 s, as the monitor does, and returns the last answer.
+    fileprivate mutating func watch(_ events: [AgentEvent], from: Double = 0, for seconds: Double, hooked: Set<AgentKind> = [.claude, .codex],
+                                    processes: (Double) -> [AgentProcess]) -> [AgentSession] {
+        var result: [AgentSession] = []
+        for t in stride(from: from, through: from + seconds, by: 2) {
+            result = sessions(events: events, processes: processes(t), hooked: hooked, clock: clock(after: t))
+        }
+        return result
+    }
+}
+
+@Suite struct TrackerTests {
+    private func look(_ events: [AgentEvent], _ processes: [AgentProcess]? = nil, _ time: Clock = clock()) -> [AgentSession] {
+        var tracker = SessionTracker()
+        let running = processes ?? AgentKind.allCases.filter { kind in events.contains { $0.agent == kind } }.map { process($0) }
+        return tracker.sessions(events: events, processes: running, hooked: [.claude, .codex], clock: time)
+    }
+
+    @Test(arguments: AgentKind.allCases) func ordinaryTurn(agent: AgentKind) {
+        let working = look([event("Stop", 90, agent), event("UserPromptSubmit", 30, agent), event("PreModelRequest", 5, agent)])
+        #expect(working.map(\.state) == [.working])
+        #expect(working[0].since == now.addingTimeInterval(-30))
+        let done = look([event("UserPromptSubmit", 30, agent), event("Stop", 3, agent)])
+        #expect(done.map(\.state) == [.waitingForUser])
+        #expect(done[0].since == now.addingTimeInterval(-3))
+    }
+
+    @Test(arguments: ["PermissionRequest", "PreToolUse", "Interrupt", "StopFailure", "ModelRequestFailed", "Notification"])
+    func waits(name: String) {
+        #expect(look([event("UserPromptSubmit", 30), event(name, 3)]).map(\.state) == [.waitingForUser])
+    }
+
+    @Test func lateReminderDoesNotRestartTheGracePeriod() {
+        let sessions = look([event("UserPromptSubmit", 90), event("Stop", 63, tasks: 1), event("Notification", 3)])
+        #expect(sessions[0].since == now.addingTimeInterval(-63))
+        #expect(sessions[0].runningCommands == 1)
+    }
+
+    @Test func workAfterTheTurn() {
+        let turn = [event("UserPromptSubmit", 90, .codex), event("Stop", 60, .codex), event("PreModelRequest", 30, .codex)]
+        #expect(look(turn).map(\.state) == [.working])
+        for end in ["SubagentStop", "ModelRequestDone"] {
+            #expect(look(turn + [event(end, 5, .codex)]).map(\.state) == [.waitingForUser])
+            #expect(look([event("UserPromptSubmit", 90), event("PreModelRequest", 30), event(end, 5)]).map(\.state) == [.working])
+        }
+    }
+
+    @Test func requestTriedAgainAfterAFailure() {
+        let failed = [event("UserPromptSubmit", 90, .codex), event("ModelRequestFailed", 60, .codex)]
+        #expect(look(failed).map(\.state) == [.waitingForUser])
+        #expect(look(failed + [event("PreModelRequest", 30, .codex), event("ModelRequestDone", 5, .codex)]).map(\.state) == [.working])
+    }
+
+    @Test func endedAndResumed() {
+        let ended = [event("Stop", 30), event("SessionEnd", 10)]
+        #expect(look(ended).isEmpty)
+        #expect(look(ended + [event("UserPromptSubmit", 5)]).map(\.state) == [.working])
+    }
+
+    @Test func commandsStillRunning() {
+        #expect(look([event("Stop", 5, .codex)], [process(.codex, commands: [command()])])[0].runningCommands == 1)
+        #expect(look([event("PermissionRequest", 5)], [process(.claude, commands: [command()])])[0].runningCommands == 1)   // approved, now running
+        #expect(look([event("Stop", 5, shells: 0, tasks: 0)], [process(.claude, commands: [command()])])[0].runningCommands == 0)
+        #expect(look([event("Stop", 5, shells: 1, tasks: 1)], [process(.claude, commands: [command()])])[0].runningCommands == 2)
+        #expect(look([event("Stop", 5, shells: 1, tasks: 0)], [process(.claude)])[0].runningCommands == 0)                  // it has finished since
+        #expect(look([event("Stop", 5, pid: nil, shells: 1, tasks: 1)])[0].runningCommands == 2)
+        let two = look([event("Stop", 50, .codex, session: "a"), event("Stop", 5, .codex, session: "b")], [process(.codex, commands: [command()])])
+        #expect(two.map(\.runningCommands) == [0, 1])
+    }
+
+    @Test(arguments: AgentKind.allCases) func crashedAgentDisappears(agent: AgentKind) {
+        let events = [event("UserPromptSubmit", 30, agent)]
+        let other = process(agent, pid: 2, commands: [command()])          // another session of the same agent, hard at work
+        #expect(look(events, [process(agent), other]).contains { $0.id == "\(agent.rawValue)-s" })
+        // Yawn never saw it alive.
+        #expect(!look(events, [other]).contains { $0.id == "\(agent.rawValue)-s" })
+        // Its process ID was given to something else.
+        #expect(!look(events, [process(agent, started: 99)]).contains { $0.id == "\(agent.rawValue)-s" })
+        // Not recognised by the hook, so there is nothing to check.
+        #expect(look([event("UserPromptSubmit", 30, agent, pid: nil)], []).count == 1)
+    }
+
+    @Test func sleepAndClockChangesInTheMiddleOfATurn() {
+        let turn = [event("Stop", 60), event("UserPromptSubmit", 30)]
+        #expect(look(turn, nil, clock(slept: 3 * 3600)).map(\.state) == [.working])
+        for moved in [-3600.0, 3600] {
+            let sessions = look(turn, nil, clock(clockMoved: moved))
+            #expect(sessions.map(\.state) == [.working])
+            #expect(sessions[0].since == now.addingTimeInterval(moved - 30))
+        }
+        // The clock went back an hour between the reply and the next prompt.
+        var prompt = event("UserPromptSubmit", 30)
+        prompt.time -= 3600
+        #expect(look([event("Stop", 60), prompt], nil, clock(clockMoved: -3600)).map(\.state) == [.working])
+        #expect(look([event("Stop", 60)], nil, clock(slept: 3 * 3600))[0].since == now.addingTimeInterval(-60))
+    }
+
+    @Test func oldEvents() {
+        let old = [event("UserPromptSubmit", 3700)]
+        var quiet = SessionTracker(), busy = SessionTracker()
+        #expect(quiet.watch(old, for: 3700) { _ in [process(.claude)] }.isEmpty)
+        #expect(busy.watch(old, for: 3700) { [process(.claude, cpu: $0 * 0.0025)] }.map(\.state) == [.working])
+        #expect(look([event("UserPromptSubmit", 7300, pid: nil)], []).isEmpty)
+        var before = event("UserPromptSubmit", 30)
+        before.boot = "previous"
+        #expect(look([before]).isEmpty)
+    }
+
+    /// Blocked prompts and, before Claude 2.1.335, interrupts leave no event behind.
+    @Test(arguments: AgentKind.allCases) func turnThatNeverSaysItEnded(agent: AgentKind) {
+        var idle = SessionTracker(), streaming = SessionTracker(), command = SessionTracker()
+        let events = [event("UserPromptSubmit", 0, agent)]
+        #expect(idle.watch(events, for: 3500) { [process(agent, cpu: $0 * 0.001)] }.map(\.state) == [.working])
+        #expect(idle.watch(events, from: 3502, for: 200) { [process(agent, cpu: $0 * 0.001)] }
+            == [AgentSession(id: "\(agent.rawValue)-s", agent: agent, state: .waitingForUser, since: now)])
+        #expect(streaming.watch(events, for: 9000) { [process(agent, cpu: $0 * 0.0025)] }.map(\.state) == [.working])
+        // However quiet, and even if it has a port open, the agent is waiting for it.
+        let own = YawnAgentsTests.command(started: start.time + 1, listens: true)
+        #expect(command.watch(events, for: 9000) { _ in [process(agent, commands: [own])] }.map(\.runningCommands) == [1])
+        #expect(command.watch(events, from: 9002, for: 2) { _ in [process(agent, commands: [own])] }.map(\.state) == [.working])
+    }
+
+    // MARK: Problems people reported in similar apps
+
+    /// Uses the real rule, so these show whether the Mac would sleep.
+    private func decision(_ sessions: [AgentSession], after: Double = 0) -> Decision {
+        decide(sessions: sessions, phoneSeen: nil, mac: MacState(), settings: YawnSettings(), now: now.addingTimeInterval(after))
+    }
+
+    @Test(arguments: [(AgentKind.claude, "PermissionRequest"), (.codex, "PermissionRequest"), (.codex, "PreToolUse")])
+    func unansweredQuestionStopsHolding(agent: AgentKind, question: String) {
+        #expect(decision(look([event("UserPromptSubmit", 700, agent), event(question, 290, agent)])) == .hold(.waitingForYou))
+        #expect(decision(look([event("UserPromptSubmit", 700, agent), event(question, 310, agent)])) == .allowSleep(.agentsDone))
+        // Claude's own reminder must not start the wait again.
+        #expect(decision(look([event(question, 310, agent), event("Notification", 304, agent)])) == .allowSleep(.agentsDone))
+    }
+
+    /// Nothing says when one is approved, and unlike a command it has no process to see.
+    @Test(arguments: AgentKind.allCases) func toolThatMayBeRunningHoldsForAnHour(agent: AgentKind) {
+        let request = [event("UserPromptSubmit", 1, agent), event("ToolRequest", 0, agent)]
+        var tracker = SessionTracker()
+        func after(_ seconds: Double, from: Double, _ events: [AgentEvent]) -> Decision {
+            decision(tracker.watch(events, from: from, for: seconds - from) { _ in [process(agent)] }, after: seconds)
+        }
+        #expect(after(3500, from: 0, request + [event("RequestReminder", -6, agent)]) == .hold(.agentsWorking))
+        #expect(after(3700, from: 3502, request) == .allowSleep(.agentsDone))
+        #expect(decision(look([event("PermissionRequest", 700, agent), event("ToolRequest", 650, agent)])) == .hold(.agentsWorking))
+        // The tool itself asks something.
+        #expect(decision(look([event("ToolRequest", 700, agent), event("Notification", 610, agent)])) == .allowSleep(.agentsDone))
+        #expect(decision(look([event("PermissionRequest", 610, agent), event("RequestReminder", 604, agent)])) == .allowSleep(.agentsDone))
+    }
+
+    @Test(arguments: AgentKind.allCases) func clearedContextLeavesNothingBehind(agent: AgentKind) {
+        let new = [event("UserPromptSubmit", 650, agent, session: "new"), event("Stop", 620, agent, session: "new")]
+        #expect(decision(look([event("UserPromptSubmit", 700, agent), event("SessionEnd", 690, agent)] + new)) == .allowSleep(.agentsDone))
+        // Even if the old session never says it ended, its last question runs out.
+        #expect(decision(look([event("PermissionRequest", 690, agent)] + new)) == .allowSleep(.agentsDone))
+    }
+
+    @Test(arguments: AgentKind.allCases) func workThatOutlivesTheReplyKeepsHolding(agent: AgentKind) {
+        let reply = event("Stop", 1000, agent, shells: agent == .claude ? 1 : nil, tasks: agent == .claude ? 0 : nil)
+        #expect(decision(look([reply], [process(agent, commands: [command()])])) == .hold(.agentsWorking))
+        #expect(decision(look([reply], [process(agent)])) == .allowSleep(.agentsDone))
+        let subagent = [reply, event("PreModelRequest", 900, agent)]
+        #expect(decision(look(subagent)) == .hold(.agentsWorking))
+        #expect(decision(look(subagent + [event("SubagentStop", 700, agent)])) == .allowSleep(.agentsDone))
+    }
+
+    @Test(arguments: AgentKind.allCases) func forgottenCommandsStopHoldingButABuildDoesNot(agent: AgentKind) {
+        let reply = event("Stop", 0, agent, shells: agent == .claude ? 1 : nil)
+        func after(_ seconds: Double, cpu: Double, listens: Bool, prints: Bool = false) -> Decision {
+            var tracker = SessionTracker()
+            let sessions = tracker.watch([reply], for: seconds) { [process(agent, commands: [command(cpu: $0 * cpu, listens: listens, output: prints ? $0 : 5)])] }
+            return decision(sessions, after: seconds)
+        }
+        #expect(after(700, cpu: 0.01, listens: true) == .allowSleep(.agentsDone))
+        #expect(after(200, cpu: 0.01, listens: true) == .hold(.agentsWorking))
+        #expect(after(7000, cpu: 0.5, listens: true) == .hold(.agentsWorking))     // tests that start their own server
+        #expect(after(7000, cpu: 0.01, listens: false) == .hold(.agentsWorking))   // a slow download
+        #expect(after(7000, cpu: 0, listens: false, prints: true) == .hold(.agentsWorking))
+        #expect(after(3500, cpu: 0, listens: false) == .hold(.agentsWorking))
+        #expect(after(3700, cpu: 0, listens: false) == .allowSleep(.agentsDone))   // `tail -f`
+    }
+
+    @Test(arguments: AgentKind.allCases, [true, false]) func agentWithoutEvents(agent: AgentKind, hooksInstalled: Bool) {
+        var tracker = SessionTracker()
+        let hooked: Set<AgentKind> = hooksInstalled ? [.claude, .codex] : []
+        // Another session that does send events must not hide it.
+        let events = hooksInstalled ? [event("Stop", 0, agent, pid: 1)] : []
+        func watch(from: Double, for seconds: Double, commands: [AgentProcess.Command] = [], cpu: @escaping (Double) -> Double) -> AgentSession? {
+            tracker.watch(events, from: from, for: seconds, hooked: hooked) { [process(agent, pid: 1), process(agent, pid: 2, cpu: cpu($0), commands: commands)] }
+                .first { $0.id == "\(agent.rawValue)-processes" }
+        }
+        #expect(watch(from: 0, for: 1000) { $0 * 0.001 } == nil)                    // idle
+        #expect(watch(from: 1002, for: 100) { _ in 3 } == nil)                      // a short burst
+        #expect(watch(from: 1500, for: 600) { 3 + ($0 - 1500) * 0.0025 }?.state == .working)
+        #expect(watch(from: 2102, for: 600) { _ in 4.5 }?.state == .waitingForUser)
+        #expect(watch(from: 2704, for: 2, commands: [command()]) { _ in 4.5 }?.state == .working)
+    }
+}
+
+@Suite struct ProcessTests {
+    @Test func recognisesAgents() {
+        #expect(ProcessSnapshot.agent(at: "/Applications/Claude.app/Contents/MacOS/Claude") == nil)
+        #expect(ProcessSnapshot.agent(at: "/x/claude.app/Contents/MacOS/claude") == .claude)
+        #expect(ProcessSnapshot.agent(at: "/x/.local/share/claude/versions/2.1.354") == .claude)
+        #expect(ProcessSnapshot.agent(at: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex") == .codex)
+        #expect(ProcessSnapshot.agent(at: "/x/codex-code-mode-host") == nil)
+        #expect(ProcessSnapshot.agent(at: "/x/node_modules/@anthropic-ai/claude-code/bin/claude.exe") == .claude)
+    }
+
+    @Test func noticesOutput() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "yawn-output-\(UUID().uuidString)")
+        #expect(FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8)))
+        defer { try? FileManager.default.removeItem(at: file) }
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file.path)
+        func output(to handle: FileHandle) throws -> Double? {
+            let run = Process()
+            run.executableURL = URL(fileURLWithPath: "/bin/sleep"); run.arguments = ["20"]
+            run.standardOutput = handle; run.standardError = FileHandle.nullDevice
+            try run.run()
+            defer { run.terminate(); run.waitUntilExit() }
+            return ProcessSnapshot.output(run.processIdentifier)
+        }
+        #expect(try output(to: FileHandle(forWritingTo: file)) == 1_000_000)
+        #expect(try output(to: .nullDevice) == nil)
+    }
+
+    @Test func noticesOpenPorts() throws {
+        #expect(!ProcessSnapshot.listens(getpid()))
+        let port = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(port) }
+        var address = sockaddr_in(sin_len: UInt8(MemoryLayout<sockaddr_in>.size), sin_family: sa_family_t(AF_INET), sin_port: 0,
+                                  sin_addr: in_addr(s_addr: inet_addr("127.0.0.1")), sin_zero: (0, 0, 0, 0, 0, 0, 0, 0))
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(port, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        #expect(bound == 0 && listen(port, 1) == 0)
+        #expect(ProcessSnapshot.listens(getpid()))
+    }
+}
+
+/// Runs the real YawnHook, which SwiftPM builds next to the tests.
+@Suite struct HookTests {
+    private final class Marker {}
+    private static let hook = Bundle(for: Marker.self).bundleURL.deletingLastPathComponent().appending(path: "YawnHook")
+
+    private func fire(_ box: Sandbox, _ json: String, agent: String = "claude") throws {
+        let run = Process(), input = Pipe(), output = Pipe()
+        run.executableURL = Self.hook; run.arguments = [agent, box.paths.events.path]
+        run.standardInput = input; run.standardOutput = output; run.standardError = output
+        try run.run()
+        input.fileHandleForWriting.write(Data(json.utf8)); try input.fileHandleForWriting.close()
+        run.waitUntilExit()
+        #expect(run.terminationStatus == 0)
+        #expect(output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+    }
+    private func names(_ box: Sandbox) throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: box.paths.events.path)) }
+
+    @Test func hookToMonitor() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        // If the tests themselves were started by an agent, the hook finds that one.
+        let events = box.paths.events
+        let alive: @Sendable () -> [AgentProcess] = {
+            AgentEvent.read(from: events).prefix(1).compactMap { _, e in e.pid.map { process(e.agent, pid: $0, started: e.started, commands: [command()]) } }
+        }
+        var updates = AgentMonitor(paths: box.paths, pace: .init(working: 0.02), hooksWork: { _ in true }, processes: alive).sessions().makeAsyncIterator()
+        #expect(await updates.next() == [])
+        try fire(box, #"{"session_id":"../x/1","hook_event_name":"UserPromptSubmit","prompt":"SECRET","cwd":"/SECRET"}"#)
+        let first = await updates.next()
+        #expect(first?.map(\.id) == ["claude-x1"] && first?.map(\.state) == [.working])
+        try fire(box, #"{"session_id":"../x/1","hook_event_name":"Stop","last_assistant_message":"SECRET","background_tasks":[{"type":"shell","command":"SECRET"},{"type":"subagent"},{"type":"cloud session"}]}"#)
+        #expect(await updates.next()?.map(\.runningCommands) == [2])
+        for bad in ["", "not json", "[]", "{}", #"{"session_id":5}"#] { try fire(box, bad, agent: "codex") }
+        #expect(try names(box) == ["claude_x1_UserPromptSubmit.json", "claude_x1_Stop.json"])
+        for (file, event) in AgentEvent.read(from: box.paths.events) {
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains("SECRET"))
+            #expect(event.boot == Clock.read().boot && (0...60).contains(Clock.read().age(of: event.moment)))
+        }
+    }
+
+    /// An event that lands in the middle of a look must not make its agent pass for one without hooks.
+    @Test func eventInTheMiddleOfALook() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let file = box.paths.events.appending(path: "s.json"), now = Clock.read()
+        let e = AgentEvent(agent: .claude, session: "s", event: "UserPromptSubmit", time: now.now.time, total: now.now.total,
+                           awake: now.now.awake, boot: now.boot, pid: 1, started: 1)
+        let monitor = AgentMonitor(paths: box.paths, pace: .init(working: 0.02), hooksWork: { _ in true }, processes: {
+            try? JSONEncoder().encode(e).write(to: file, options: .atomic)
+            return [process(.claude, commands: [command()])]
+        })
+        var updates = monitor.sessions().makeAsyncIterator()
+        #expect(await updates.next()?.map(\.id) == ["claude-s"])
+    }
+
+    @Test(arguments: [
+        (#""hook_event_name":"PermissionRequest","tool_name":"mcp__SECRET__x""#, "ToolRequest"),
+        (#""hook_event_name":"PermissionRequest","tool_name":"Bash""#, "PermissionRequest"),
+        (#""hook_event_name":"Notification","notification_type":"permission_prompt""#, "RequestReminder"),
+        (#""hook_event_name":"Notification","notification_type":"elicitation_dialog""#, "Notification"),
+    ]) func tellsRequestsApart(json: String, name: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        try fire(box, #"{"session_id":"s",\#(json)}"#)
+        #expect(try names(box) == ["claude_s_\(name).json"])
+        #expect(try !String(contentsOf: box.paths.events.appending(path: "claude_s_\(name).json"), encoding: .utf8).contains("SECRET"))
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
+    }
+
+    @Test func looksOnlyWhenSomethingHappens() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try FileManager.default.removeItem(at: box.paths.events)
+        func save(_ name: String) throws {
+            try FileManager.default.createDirectory(at: box.paths.events, withIntermediateDirectories: true)
+            let now = Clock.read()
+            let e = AgentEvent(agent: .claude, session: "s", event: name, time: now.now.time, total: now.now.total, awake: now.now.awake, boot: now.boot)
+            try JSONEncoder().encode(e).write(to: box.paths.events.appending(path: "s_\(name).json"), options: .atomic)
+        }
+        let looks = Counter()
+        let monitor = AgentMonitor(paths: box.paths, pace: .init(working: 0.02), hooksWork: { _ in true }, processes: { looks.add(); return [] })
+        var updates: AsyncStream<[AgentSession]>.Iterator? = monitor.sessions().makeAsyncIterator()
+        func quiet() async throws -> Int {
+            try await Task.sleep(for: .milliseconds(200))   // what just changed may cause one more look
+            let before = looks.count
+            try await Task.sleep(for: .milliseconds(500))
+            return looks.count - before
+        }
+        #expect(await updates?.next() == [])
+        #expect(try await quiet() == 0)
+
+        // The folder appears, goes away and comes back, as when hooks are removed and installed again.
+        for _ in 0..<2 {
+            let started = ContinuousClock.now
+            try save("UserPromptSubmit")
+            #expect(await updates?.next()?.map(\.state) == [.working])
+            let before = looks.count                          // working, so it keeps an eye on it
+            while looks.count < before + 5, ContinuousClock.now - started < .seconds(10) { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(ContinuousClock.now - started < .seconds(10))   // the next look without an event would be a minute later
+            try save("Stop")
+            #expect(await updates?.next()?.map(\.state) == [.waitingForUser])
+            #expect(try await quiet() == 0)
+            try FileManager.default.removeItem(at: box.paths.events)
+            #expect(await updates?.next() == [])
+            #expect(try await quiet() == 0)
+        }
+        updates = nil                                         // nobody listens any more
+        try save("UserPromptSubmit")
+        #expect(try await quiet() == 0)
+    }
+
+    /// Hooks that start working are used from their first event, not half a minute later.
+    @Test func noticesThatHooksWorkNow() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let trusted = Counter()
+        let monitor = AgentMonitor(paths: box.paths, pace: .init(working: 0.02), hooksWork: { _ in trusted.count > 0 }, processes: { [] })
+        var updates = monitor.sessions().makeAsyncIterator()
+        #expect(await updates.next() == [])
+        trusted.add()
+        let now = Clock.read()
+        let e = AgentEvent(agent: .codex, session: "s", event: "Stop", time: now.now.time, total: now.now.total, awake: now.now.awake, boot: now.boot)
+        try JSONEncoder().encode(e).write(to: box.paths.events.appending(path: "s_Stop.json"), options: .atomic)
+        #expect(await updates.next()?.map(\.agent) == [.codex])
+    }
+
+    @Test(arguments: [#"\ud83d"#, #"\ud83d x"#, #"\ude00"#, #"\ud83d\ud83d\ude00"#, #"\\\ud83d"#, #"\ud83d\n"#])
+    func textCutThroughAnEmoji(text: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        try fire(box, #"{"last_assistant_message":"\#(text)","session_id":"s","hook_event_name":"Stop"}"#)
+        #expect(try names(box) == ["claude_s_Stop.json"])
+    }
+
+    @Test func doesNothingOnceYawnIsDeleted() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let stop = #"{"session_id":"s","hook_event_name":"Stop"}"#
+        try fire(box, stop)
+        #expect(try names(box).isEmpty)
+        box.paths.noteApp(box.program)
+        try FileManager.default.removeItem(at: box.program)
+        try fire(box, stop)
+        #expect(try names(box).isEmpty)
+    }
+
+    @Test func filesDoNotPileUp() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        for name in ["UserPromptSubmit", "Stop", "SessionEnd"] { try fire(box, #"{"session_id":"s","hook_event_name":"\#(name)"}"#) }
+        #expect(try names(box) == ["claude_s_SessionEnd.json"])
+        for i in 0..<600 { try Data().write(to: box.paths.events.appending(path: "old\(i)")) }
+        try fire(box, #"{"session_id":"new","hook_event_name":"UserPromptSubmit"}"#)
+        #expect(try names(box).count == 400)
+        #expect(try names(box).contains("claude_new_UserPromptSubmit.json"))
+    }
+
+    @Test func eventStillBeingWrittenIsNotRead() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let data = try JSONEncoder().encode(event("Stop", 1))
+        try data.write(to: box.paths.events.appending(path: ".1.tmp"))
+        #expect(AgentEvent.read(from: box.paths.events).isEmpty)
+        try data.write(to: box.paths.events.appending(path: "s_Stop.json"))
+        #expect(AgentEvent.read(from: box.paths.events).count == 1)
+    }
+
+    @Test func monitorTidies() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        func save(_ e: AgentEvent) throws { try JSONEncoder().encode(e).write(to: box.paths.events.appending(path: "\(e.session)_\(e.event).json")) }
+        try save(event("Stop", 90, session: "ended")); try save(event("SessionEnd", 70, session: "ended"))
+        try save(event("Stop", 90_000, session: "old")); try save(event("Stop", 90, session: "live"))
+        var before = event("Stop", 90, session: "previous")
+        before.boot = "previous"
+        try save(before)
+        let leftover = box.paths.events.appending(path: ".1.tmp")
+        try Data("half".utf8).write(to: leftover)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-30)], ofItemAtPath: leftover.path)
+        _ = AgentEvent.readAndTidy(box.paths.events, clock())
+        #expect(try names(box) == ["live_Stop.json", ".1.tmp"])       // may still be being written
+        _ = AgentEvent.readAndTidy(box.paths.events, clock(after: 60))
+        #expect(try names(box) == ["live_Stop.json"])
+    }
+}
+
+@Suite struct InstallerTests {
+    static let files = [
+        "{}", "{}\n", "{\n}\n",
+        "{\"b\":1.0,\"a\":[1,2]}",
+        "{\n    \"z\": 1.50,\n    \"url\": \"https:\\/\\/x\",\n    \"a\": { \"k\": [ ] }\n}\n",
+        "{\n\t\"hooks\": {\n\t\t\"Stop\": [\n\t\t\t{ \"hooks\": [{ \"type\": \"command\", \"command\": \"say \\\"}\\\" done\" }] }\n\t\t],\n\t\t\"Interrupt\": []\n\t},\n\t\"model\": \"é\"\n}",
+    ]
+
+    @Test func codexGetsAPluginAndNothingElseChanges() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let theirs = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"say done\"}]}]}}"
+        let before = "model = \"x\"\n\n[hooks.state.\"/a/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"
+        try box.write(theirs, .codex)
+        try Data(before.utf8).write(to: box.config)
+        #expect(box.installer.status(of: .codex) == .notInstalled)
+        try box.installer.install(for: .codex)
+        #expect(box.installer.status(of: .codex) == .needsTrust)
+        try box.approve()
+        #expect(box.installer.status(of: .codex) == .installed)
+
+        // Anything written again could need a new approval.
+        let approved = try Data(contentsOf: box.config)
+        try box.installer.install(for: .codex)
+        try Data("newer program".utf8).write(to: box.program)
+        #expect(box.installer.status(of: .codex) == .outdated)
+        box.installer.refresh()
+        #expect(box.installer.status(of: .codex) == .installed)
+        #expect(try Data(contentsOf: box.config) == approved)
+
+        try box.installer.uninstall(for: .codex)
+        #expect(box.installer.status(of: .codex) == .notInstalled)
+        #expect(try String(contentsOf: box.config, encoding: .utf8).trimmingCharacters(in: .newlines) == before.trimmingCharacters(in: .newlines))
+        #expect(try box.text(.codex) == theirs)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.paths.yawn.path).filter { $0 != "bin" }.isEmpty)
+    }
+
+    /// A changed plugin would have to be approved again by everyone. If this fails, that must be on purpose.
+    @Test func codexPluginStaysTheSame() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.installer.install(for: .codex)
+        let folder = box.paths.codex.appending(path: "plugins/cache/yawn/yawn/1.0.0")
+        let text = try ["hooks/hooks.json", ".codex-plugin/plugin.json"].map { try String(contentsOf: folder.appending(path: $0), encoding: .utf8) }
+            .joined().replacing(box.root.path, with: "")
+        #expect(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() == "332257f5a776c2f2d9b0ffed9f40cd79adaf16edbc860d9bf39753eba619d26f")
+    }
+
+    @Test func codexThatCannotOrMayNot() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let old = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.codexTooOld }
+        #expect(throws: HookError.codexTooOld) { try old.install(for: .codex) }
+        #expect(old.status(of: .codex) == .notInstalled)
+        try Data("[features]\nhooks = false\n".utf8).write(to: box.config)
+        #expect(throws: HookError.hooksTurnedOff("config.toml")) { try box.installer.install(for: .codex) }
+        // Turned off by the user in ChatGPT.
+        try Data().write(to: box.config)
+        try box.installer.install(for: .codex)
+        try Data(String(contentsOf: box.config, encoding: .utf8).replacing("enabled = true", with: "enabled = false").utf8).write(to: box.config)
+        box.installer.refresh()
+        #expect(box.installer.status(of: .codex) == .notInstalled)
+    }
+
+    /// The user can write anything into Codex's settings, before and after what Yawn's plugin adds.
+    private static let theirs = "# my server, keep\n  [mcp_servers.mine]\n  command = \"npx\"\n  args = [\n    \"-y\",\n  ]\n"
+
+    private func change(_ box: Sandbox, _ change: (String) -> String) throws {
+        try Data(change(String(contentsOf: box.config, encoding: .utf8)).utf8).write(to: box.config)
+    }
+
+    private func codexWorked(_ box: Sandbox) throws {
+        let event = AgentEvent(agent: .codex, session: "s", event: "Stop", time: Date().timeIntervalSince1970 + 5, total: 1, awake: 1, boot: "b")
+        try JSONEncoder().encode(event).write(to: box.paths.events.appending(path: "e.json"))
+    }
+
+    private func approved() throws -> Sandbox {
+        let box = try Sandbox()
+        try box.installer.install(for: .codex)
+        try box.approve()
+        #expect(box.installer.status(of: .codex) == .installed)
+        return box
+    }
+
+    @Test(arguments: [true, false]) func removingThePluginKeepsEveryOtherByte(codexIsThere: Bool) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let before = "model = \"x\"\r\n\n\n[hooks.state.\"/a/hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:1\"\n"
+        try Data(before.utf8).write(to: box.config)
+        try box.installer.install(for: .codex)
+        try box.approve()
+        try change(box) { $0 + Self.theirs }
+        let gone = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.agentMissing }
+        try (codexIsThere ? box.installer : gone).uninstall(for: .codex)
+        #expect(try String(contentsOf: box.config, encoding: .utf8) == before + Self.theirs)
+        #expect(!FileManager.default.fileExists(atPath: box.paths.codex.appending(path: "plugins/cache/yawn").path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.paths.yawn.path) == ["bin"])
+    }
+
+    /// A text over several lines can quote Yawn's own tables.
+    @Test(arguments: ["\"\"\"", "\'\'\'"]) func textThatLooksLikeThePluginIsLeftAlone(quote: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let before = "# not \"\"\" or \'\'\'\nnotes = \(quote)it's\n[plugins.\"yawn@yawn\"]\nenabled = true\n\(quote)\nmodel = \"x\"\n"
+        try Data(before.utf8).write(to: box.config)
+        let never = HookInstaller(paths: box.paths, program: box.program) { _ in Issue.record("Codex isn't needed here") }
+        #expect(never.status(of: .codex) == .notInstalled)
+        never.refresh()
+        try never.uninstall(for: .codex)
+        #expect(try String(contentsOf: box.config, encoding: .utf8) == before)
+    }
+
+    @Test func removingThePluginNeverLeavesHalfALineBreak() throws {
+        let box = try approved(); defer { box.remove() }
+        try change(box) { "model = \"x\"\n" + $0.trimmingCharacters(in: .newlines) }
+        try change(box) { $0.replacing("\n", with: "\r\n") }
+        let gone = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.agentMissing }
+        try gone.uninstall(for: .codex)
+        #expect(try String(contentsOf: box.config, encoding: .utf8) == "model = \"x\"\r\n")
+    }
+
+    @Test(arguments: [",", "=", "#"]) func removingThePluginKeepsATableWithAnOddName(sign: String) throws {
+        let box = try approved(); defer { box.remove() }
+        let odd = "[projects.\"/a\\\"\(sign)b\"]\ntrust_level = \"trusted\"\n"
+        try change(box) { $0 + odd }
+        try box.installer.uninstall(for: .codex)
+        #expect(try String(contentsOf: box.config, encoding: .utf8) == odd)
+    }
+
+    @Test func pluginIsRemovedAfterItsMarketplaceWas() throws {
+        let box = try approved(); defer { box.remove() }
+        try box.pretendCodex(["plugin", "marketplace", "remove", "yawn"])
+        try box.installer.uninstall(for: .codex)
+        #expect(try !String(contentsOf: box.config, encoding: .utf8).contains("yawn"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.paths.yawn.path) == ["bin"])
+    }
+
+    /// An event only proves something when Codex writes approvals in a way Yawn doesn't know.
+    @Test func codexWorkedIsNotAlwaysProof() throws {
+        let box = try approved(); defer { box.remove() }
+        let toml = try String(contentsOf: box.config, encoding: .utf8)
+        try codexWorked(box)
+        try change(box) { _ in toml + "enabled = false\n" }        // the last one
+        #expect(box.installer.status(of: .codex) == .needsTrust)
+        let first = try #require(toml.range(of: "sha256:"))
+        try change(box) { _ in toml.replacingCharacters(in: first, with: "sha256:0") }
+        #expect(box.installer.status(of: .codex) == .needsTrust)
+        try change(box) { _ in toml.replacing("sha256:", with: "sha512:") }
+        #expect(box.installer.status(of: .codex) == .installed)
+    }
+
+    @Test func changedPluginNeedsANewApproval() throws {
+        let box = try approved(); defer { box.remove() }
+        let copies = box.paths.codex.appending(path: "plugins/cache/yawn/yawn")
+        // The same files again keep the approval.
+        try FileManager.default.removeItem(at: copies)
+        box.installer.refresh()
+        #expect(box.installer.status(of: .codex) == .installed)
+        // As if another version of Yawn had put it there.
+        try FileManager.default.moveItem(at: copies.appending(path: "1.0.0"), to: copies.appending(path: "0.9.0"))
+        try change(box) { $0 + Self.theirs }
+        box.installer.refresh()
+        #expect(box.installer.status(of: .codex) == .needsTrust)
+        let toml = try String(contentsOf: box.config, encoding: .utf8)
+        #expect(!toml.contains("hooks.state") && toml.contains(Self.theirs))
+    }
+
+    @Test(arguments: [
+        ("$\n[features]\nplugins = false\n", HookStatus.notInstalled),
+        ("features.hooks = false\n$", .notInstalled),
+        ("$\n[ features ] # mine\nhooks = false # off\n", .notInstalled),
+        ("$\n[features] # hooks = false\n#plugins = false\n", .installed),
+        ("notes = [\n  \"a\", # b\n]\n$", .installed),
+    ]) func readsWhatPeopleWriteIntoCodexSettings(text: String, status: HookStatus) throws {
+        let box = try approved(); defer { box.remove() }
+        try change(box) { text.replacing("$", with: $0.replacing("[plugins.\"yawn@yawn\"]", with: "[ plugins.'yawn@yawn' ] # Yawn")) }
+        #expect(box.installer.status(of: .codex) == status)
+    }
+
+    @Test func leavesReadOnlyCodexSettingsAlone() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        func lock(_ mode: Int) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: box.config.path) }
+        try Data("model = \"x\"\n".utf8).write(to: box.config)
+        try lock(0o400)
+        let old = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.codexTooOld }
+        #expect(throws: HookError.readOnly("config.toml")) { try old.install(for: .codex) }
+        try lock(0o600)
+        try box.installer.install(for: .codex)
+        try lock(0o400)
+        #expect(throws: HookError.readOnly("config.toml")) { try old.uninstall(for: .codex) }
+        #expect(old.status(of: .codex) == .needsTrust)
+    }
+
+    private func script(_ text: String, at file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+
+    @Test func codexFromNpmFindsItsNode() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let codex = box.root.appending(path: "Library/pnpm/codex")
+        try script("#!/usr/bin/env yawn-test-node\n", at: codex)
+        try script("#!/bin/sh\nexit 0\n", at: box.root.appending(path: ".nvm/versions/node/v1/bin/yawn-test-node"))
+        let folders = AgentFinder(home: box.root, root: box.root, path: "", apps: { _ in [] }).folders()
+        try CodexPlugin.run(codex, [], home: box.paths.codex, folders: folders)
+    }
+
+    @Test func stopsACodexThatHangs() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let codex = box.root.appending(path: "codex-hangs"), start = Date()
+        try script("#!/bin/sh\ntrap '' TERM\nwhile [ $SECONDS -lt 15 ]; do /bin/sleep 0.2; done\n", at: codex)
+        #expect(throws: HookError.codexTooOld) { try CodexPlugin.run(codex, [], home: box.paths.codex, patience: 0.5) }
+        #expect(Date().timeIntervalSince(start) < 10)
+    }
+
+    /// With the Codex on this Mac, in an empty folder of its own.
+    @Test(.enabled(if: realCodex != nil)) func realCodexTakesThePlugin() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try Data("cli_auth_credentials_store = \"file\"\n[analytics]\nenabled = false\n".utf8).write(to: box.config)
+        let home = box.paths.codex
+        let installer = HookInstaller(paths: box.paths, program: box.program) { try CodexPlugin.run(Self.realCodex!, $0, home: home) }
+        try installer.install(for: .codex)
+        #expect(installer.status(of: .codex) == .needsTrust)
+        try installer.install(for: .codex)
+        try installer.uninstall(for: .codex)
+        #expect(installer.status(of: .codex) == .notInstalled)
+        #expect(try !String(contentsOf: box.config, encoding: .utf8).contains("yawn"))
+    }
+    @Test(.enabled(if: realCodex != nil)) func realCodexRemovesThePluginAndNothingElse() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let before = "cli_auth_credentials_store = \"file\"\n[analytics]\nenabled = false\n", home = box.paths.codex
+        try Data(before.utf8).write(to: box.config)
+        let codex: @Sendable ([String]) throws -> Void = { try CodexPlugin.run(Self.realCodex!, $0, home: home) }
+        let installer = HookInstaller(paths: box.paths, program: box.program, codex: codex)
+        try installer.install(for: .codex)
+        try box.approve()
+        #expect(installer.status(of: .codex) == .installed)
+        try change(box) { $0 + Self.theirs }
+        try codex(["plugin", "marketplace", "remove", "yawn"])
+        try installer.uninstall(for: .codex)
+        #expect(try String(contentsOf: box.config, encoding: .utf8) == before + Self.theirs)
+    }
+    private static let realCodex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex })
+
+    @Test(arguments: [AgentKind.claude], files) func addsAndRemovesWithoutTouchingAnythingElse(agent: AgentKind, before: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write(before, agent)
+        #expect(box.installer.status(of: agent) == .notInstalled)
+        try box.installer.install(for: agent)
+        #expect(box.installer.status(of: agent) == .installed)
+        let installed = try box.text(agent)
+        #expect(try JSONSerialization.jsonObject(with: Data(installed.utf8)) is [String: Any])
+        try box.installer.install(for: agent)
+        #expect(try box.text(agent) == installed)
+
+        try box.installer.uninstall(for: agent)
+        // A list or an object that was already empty isn't told apart from one Yawn emptied.
+        let expected = before == "{\n}\n" ? "{}\n" : before.replacing(",\n\t\t\"Interrupt\": []", with: "")
+        #expect(try box.text(agent) == expected)
+        for file in [box.paths.hook, box.paths.app, box.paths.events, box.paths.record(agent)] { #expect(!FileManager.default.fileExists(atPath: file.path)) }
+    }
+
+    /// Settings can hold API keys.
+    @Test(arguments: [AgentKind.claude]) func keepsNoCopyOfTheSettings(agent: AgentKind) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write("{\"key\": \"SECRET\"}", agent)
+        let folder = box.paths.folder(agent), leftover = folder.appending(path: ".yawn-\(UUID().uuidString)"), other = folder.appending(path: ".yawn-mine")
+        for file in [leftover, other] { try Data("SECRET".utf8).write(to: file) }   // the first as if a save had crashed
+        try box.installer.install(for: agent)
+        let files = FileManager.default.enumerator(at: box.root, includingPropertiesForKeys: [.isRegularFileKey])!.compactMap { $0 as? URL }
+        let copies = files.filter { (try? String(contentsOf: $0, encoding: .utf8))?.contains("SECRET") == true }.map(\.lastPathComponent)
+        #expect(Set(copies) == [box.paths.settings(agent).lastPathComponent, ".yawn-mine"])
+    }
+
+    /// Rewrites what is installed as if an older Yawn had done it.
+    private func makeOld(_ box: Sandbox, _ agent: AgentKind) throws {
+        for file in [box.paths.settings(agent), box.paths.record(agent)] {
+            let text = try String(contentsOf: file, encoding: .utf8).replacing("\\/", with: "/")
+            #expect(text.contains("else cat >/dev/null; fi"))
+            try Data(text.replacing("else cat >/dev/null; fi", with: "fi").utf8).write(to: file)
+        }
+        try Data("newer program".utf8).write(to: box.program)
+    }
+
+    @Test(arguments: [AgentKind.claude]) func updateRefreshesOnlyWhatItMust(agent: AgentKind) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        func inode() throws -> Int? { try FileManager.default.attributesOfItem(atPath: box.paths.settings(agent).path)[.systemFileNumber] as? Int }
+        try box.write("{ \"a\": 1 }", agent)
+        box.installer.refresh()
+        #expect(!FileManager.default.fileExists(atPath: box.paths.hook.path))         // never installed
+        #expect(try box.text(agent) == "{ \"a\": 1 }")
+
+        try box.installer.install(for: agent)
+        let working = box.installer.status(of: agent), text = try box.text(agent), file = try inode()
+        try Data("newer program".utf8).write(to: box.program)
+        #expect(box.installer.status(of: agent) == .outdated)
+        box.installer.refresh()
+        #expect(box.installer.status(of: agent) == working)
+        #expect(try box.text(agent) == text)
+        #expect(try inode() == file)                                                  // not even saved again
+
+        try makeOld(box, agent)
+        #expect(box.installer.status(of: agent) == .outdated)
+        box.installer.refresh()
+        #expect(box.installer.status(of: agent) == working)
+        #expect(try box.text(agent) == text)
+    }
+
+    @Test(arguments: [AgentKind.claude], [false, true]) func updateNeverPutsBackWhatTheUserRemoved(agent: AgentKind, older: Bool) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.installer.install(for: agent)
+        if older { try makeOld(box, agent) }
+        let fewer = try box.text(agent).replacing("\"Stop\"", with: "\"Removed\"").replacing("yawn-hook", with: "gone", maxReplacements: 2)
+        try box.write(fewer, agent)
+        box.installer.refresh()
+        #expect(try box.text(agent) == fewer)
+        try box.write("{}", agent)
+        box.installer.refresh()
+        #expect(try box.text(agent) == "{}")
+    }
+
+    @Test(arguments: [AgentKind.claude], [false, true]) func removalLeavesNoEntriesBehind(agent: AgentKind, older: Bool) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write("{ \"a\": 1 }", agent)
+        try box.installer.install(for: agent)
+        if older { try makeOld(box, agent) }
+        else {
+            try box.write(box.text(agent).replacing("\"timeout\": 3", with: "\"timeout\": 9"), agent)
+            try box.installer.install(for: agent)
+        }
+        try box.installer.uninstall(for: agent)
+        #expect(try box.text(agent) == "{ \"a\": 1 }")
+    }
+
+    @Test(arguments: [AgentKind.claude]) func keepsHardLinksTogether(agent: AgentKind) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let other = box.root.appending(path: "other name")
+        try box.write("{ \"a\": 1 }", agent)
+        try FileManager.default.linkItem(at: box.paths.settings(agent), to: other)
+        try box.installer.install(for: agent)
+        #expect(try box.text(agent).contains("yawn-hook"))
+        #expect(try String(contentsOf: other, encoding: .utf8) == box.text(agent))
+        try box.installer.uninstall(for: agent)
+        #expect(try box.text(agent) == "{ \"a\": 1 }")                                // and nothing after it
+        #expect(try String(contentsOf: other, encoding: .utf8) == box.text(agent))
+    }
+
+    @Test(arguments: [AgentKind.claude]) func makesAndRemovesItsOwnFile(agent: AgentKind) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.installer.install(for: agent)
+        #expect(try box.text(agent).contains("UserPromptSubmit"))
+        try box.installer.uninstall(for: agent)
+        #expect(!FileManager.default.fileExists(atPath: box.paths.settings(agent).path))
+    }
+
+    @Test(arguments: [AgentKind.claude], ["{ \"a\": 1, ", "[]", "// note\n{}", "", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"])
+    func refusesWhatItCannotUnderstand(agent: AgentKind, text: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write(text, agent)
+        #expect(throws: HookError.unreadable(box.paths.settings(agent).lastPathComponent)) { try box.installer.install(for: agent) }
+        #expect(try box.text(agent) == text)
+    }
+
+    @Test func keepsPermissionsLinksAndAttributes() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let real = box.root.appending(path: "dotfile"), link = box.paths.settings(.claude)
+        #expect(FileManager.default.createFile(atPath: real.path, contents: Data("{}\n".utf8), attributes: [.posixPermissions: 0o640]))
+        #expect(setxattr(real.path, "yawn.test", "hello", 5, 0, 0) == 0)
+        let acl = acl_from_text("!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n")
+        #expect(acl_set_file(real.path, ACL_TYPE_EXTENDED, acl) == 0)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        func check() throws {
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == real.path)
+            #expect(try FileManager.default.attributesOfItem(atPath: real.path)[.posixPermissions] as? Int == 0o640)
+            #expect(getxattr(real.path, "yawn.test", nil, 0, 0, 0) == 5)
+            let kept = acl_get_file(real.path, ACL_TYPE_EXTENDED)
+            #expect(kept != nil)
+            acl_free(UnsafeMutableRawPointer(kept))
+        }
+        try box.installer.install(for: .claude); try check()
+        try box.installer.uninstall(for: .claude); try check()
+        #expect(try String(contentsOf: real, encoding: .utf8) == "{}\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: real.path)
+        #expect(throws: HookError.readOnly("settings.json")) { try box.installer.install(for: .claude) }   // not "dotfile"
+        acl_free(UnsafeMutableRawPointer(acl))
+    }
+
+    @Test(arguments: [AgentKind.claude]) func leavesReadOnlyFilesAndBrokenLinksAlone(agent: AgentKind) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let file = box.paths.settings(agent), name = file.lastPathComponent
+        try box.write("{}", agent)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
+        #expect(throws: HookError.readOnly(name)) { try box.installer.install(for: agent) }
+        #expect(try box.text(agent) == "{}")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "/nowhere/\(UUID().uuidString)")
+        #expect(throws: HookError.unreadable(name)) { try box.installer.install(for: agent) }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: file.path).hasPrefix("/nowhere"))
+    }
+
+    @Test func leavesOtherPeoplesHooksAlone() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let before = "{ \"hooks\": { \"Stop\": [{ \"hooks\": [{ \"type\": \"command\", \"command\": \"/x/my-yawn-hook-logger.sh\" }] }] } }"
+        try box.write(before, .claude)
+        try box.installer.install(for: .claude)
+        // The user adds something to one of Yawn's own commands.
+        try box.write(box.text(.claude).replacing("/dev/null; fi", with: "/dev/null; fi; say hi", maxReplacements: 1), .claude)
+        try box.installer.uninstall(for: .claude)
+        let left = try box.text(.claude)
+        #expect(left.contains("my-yawn-hook-logger.sh"))
+        #expect(left.components(separatedBy: "/bin/yawn-hook' claude").count == 2 && left.contains("say hi"))
+    }
+
+    @Test(arguments: [AgentKind.claude]) func neverLosesAnotherProgramsSave(agent: AgentKind) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write("{}", agent)
+        let file = box.paths.settings(agent), theirs = Data("{\"theirs\": true}".utf8)
+        var installer = box.installer
+        installer.beforeSaving = { try? theirs.write(to: file, options: .atomic) }
+        #expect(throws: HookError.changedMeanwhile(file.lastPathComponent)) { try installer.install(for: agent) }
+        #expect(try Data(contentsOf: file) == theirs)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.paths.folder(agent).path) == [file.lastPathComponent])
+        try box.installer.install(for: agent)
+        #expect(try box.text(agent).contains("theirs"))
+    }
+
+    @Test func missingOutdatedAndTurnedOff() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try FileManager.default.removeItem(at: box.paths.codex)
+        #expect(box.installer.status(of: .codex) == .agentMissing)
+        #expect(throws: HookError.agentMissing) { try box.installer.install(for: .codex) }
+
+        try box.installer.install(for: .claude)
+        try Data("newer program".utf8).write(to: box.program)
+        #expect(box.installer.status(of: .claude) == .outdated)
+        try box.installer.install(for: .claude)
+        #expect(box.installer.status(of: .claude) == .installed)
+        try box.write(box.text(.claude).replacing("\"timeout\": 3", with: "\"timeout\": 9"), .claude)
+        #expect(box.installer.status(of: .claude) == .outdated)
+        try box.installer.install(for: .claude)
+        #expect(box.installer.status(of: .claude) == .installed)
+
+        try box.write("{\"disableAllHooks\": true}", .claude)
+        #expect(box.installer.status(of: .claude) == .notInstalled)
+        #expect(throws: HookError.hooksTurnedOff("settings.json")) { try box.installer.install(for: .claude) }
+    }
+
+    @Test func messagesNeverSayHook() {
+        let files = ["settings.json", "hooks.json", "config.toml"]
+        let errors = [HookError.agentMissing, .hookProgramMissing]
+            + [.codexTooOld] + files.flatMap { [.unreadable($0), .readOnly($0), .changedMeanwhile($0), .hooksTurnedOff($0)] }
+        for error in errors { #expect(error.localizedDescription.range(of: "hook", options: .caseInsensitive) == nil) }
+    }
+
+    @Test func customAgentFolders() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let usual = AgentPaths.standard(environment: [:])
+        #expect([usual.claude, usual.codex].map(\.lastPathComponent) == [".claude", ".codex"])
+        var paths = AgentPaths.standard(environment: ["CLAUDE_CONFIG_DIR": box.paths.claude.path, "CODEX_HOME": box.paths.codex.path])
+        #expect(paths.yawn == usual.yawn)
+        paths.yawn = box.paths.yawn
+        let installer = HookInstaller(paths: paths, program: box.program)
+        try installer.install(for: .claude)
+        #expect(try box.text(.claude).contains("yawn-hook"))
+    }
+
+    @Test func codexEventProvesTrust() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.installer.install(for: .codex)
+        #expect(box.installer.status(of: .codex) == .needsTrust)
+        var proof = event("Stop", 0, .codex)
+        proof.time = Date().timeIntervalSince1970 + 1
+        try JSONEncoder().encode(proof).write(to: box.paths.events.appending(path: "proof.json"))
+        #expect(box.installer.status(of: .codex) == .installed)
+    }
+}
+
+@Suite struct FinderTests {
+    private func finder(_ box: Sandbox, path: String = "", apps: [String: [URL]] = [:]) -> AgentFinder {
+        AgentFinder(home: box.root.appending(path: "home"), root: box.root.appending(path: "root"), path: path, apps: { apps[$0] ?? [] })
+    }
+    private func add(_ file: URL, mode: Int = 0o755) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(FileManager.default.createFile(atPath: file.path, contents: Data(), attributes: [.posixPermissions: mode]))
+    }
+
+    @Test(arguments: [
+        "home/.local/bin", "home/.claude/local", "root/opt/homebrew/bin", "root/usr/local/bin", "root/opt/local/bin", "home/.npm-global/bin",
+        "home/.bun/bin", "home/Library/pnpm", "home/Library/pnpm/bin", "home/.yarn/bin", "home/.cargo/bin", "home/.volta/bin",
+        "home/.nvm/versions/node/v24.1.0/bin", "home/.nodenv/shims", "home/.local/share/fnm/node-versions/v24.1.0/installation/bin",
+        "home/Library/Application Support/fnm/node-versions/v24.1.0/installation/bin", "home/.local/share/mise/shims",
+        "home/.local/share/mise/installs/node/24/bin", "home/.asdf/shims", "home/.asdf/installs/nodejs/24.1.0/bin", "home/.nix-profile/bin",
+        "root/from/etc/paths", "root/from/etc/paths.d", "home/from/npmrc/bin", "root/from/PATH",
+    ]) func commandsInEveryPlace(place: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        func write(_ text: String, _ file: String) throws {
+            let url = box.root.appending(path: file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try write("/usr/bin\n/from/etc/paths\n", "root/etc/paths")
+        try write("/from/etc/paths.d\n", "root/etc/paths.d/tool")
+        try write("registry = x\nprefix=~/from/npmrc\n", "home/.npmrc")
+        let finder = finder(box, path: "/usr/bin:\(box.root.path)/root/from/PATH")
+        #expect(finder.installed().isEmpty)
+        for (agent, name) in [(AgentKind.claude, "claude"), (.codex, "codex")] {
+            let file = box.root.appending(path: place).appending(path: name)
+            try add(file)
+            #expect(finder.installed().map(\.agent) == (agent == .claude ? [.claude] : [.claude, .codex]))
+            #expect(finder.installed().last?.command?.resolvingSymlinksInPath() == file.resolvingSymlinksInPath())
+            #expect(finder.installed().last?.app == nil)
+        }
+    }
+
+    @Test func appsAndBoth() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let claude = box.root.appending(path: "Somewhere/Claude.app"), codex = box.root.appending(path: "ChatGPT.app")
+        let trashed = box.root.appending(path: ".Trash/Claude.app"), gone = box.root.appending(path: "Gone.app")
+        for app in [claude, codex, trashed] { try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true) }
+        func found(_ apps: [String: [URL]]) -> [InstalledAgent] { finder(box, apps: apps).installed() }
+        #expect(found(["com.anthropic.claudefordesktop": [gone, trashed]]).isEmpty)
+        #expect(finder(box, apps: ["com.anthropic.claudefordesktop": [gone, trashed]]).app(of: .claude) == nil, "never opened from the Trash")
+        #expect(finder(box, apps: ["com.anthropic.claudefordesktop": [trashed, claude]]).app(of: .claude) == claude)
+        #expect(found(["com.openai.chat": [codex]]).isEmpty)
+        #expect(found(["com.anthropic.claudefordesktop": [trashed, claude]]) == [InstalledAgent(agent: .claude, app: claude)])
+        #expect(found(["com.openai.codex": [codex]]) == [InstalledAgent(agent: .codex, app: codex)])
+        try add(box.root.appending(path: "home/.local/bin/codex"))
+        let both = found(["com.openai.codex": [codex], "com.anthropic.claudefordesktop": [claude]])
+        #expect(both.map(\.agent) == [.claude, .codex])
+        #expect(both[1].command != nil && both[1].app == codex)
+    }
+
+    @Test func leftoversDoNotCount() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let bin = box.root.appending(path: "home/.local/bin")
+        try add(box.root.appending(path: "home/.claude/settings.json")); try add(box.root.appending(path: "home/.codex/config.toml"))
+        try add(bin.appending(path: "codex"), mode: 0o644)
+        try FileManager.default.createSymbolicLink(atPath: bin.appending(path: "claude").path, withDestinationPath: "/nowhere/claude")
+        try FileManager.default.createDirectory(at: box.root.appending(path: "home/bin/claude"), withIntermediateDirectories: true)
+        #expect(finder(box).installed().isEmpty)
+    }
+}

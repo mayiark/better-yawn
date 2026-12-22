@@ -1,0 +1,123 @@
+import Foundation
+
+// Run by Claude Code's and Codex's hooks: `yawn-hook <agent> [events folder]`, with the hook's JSON on stdin.
+// Saves when each kind of event last happened in each session. Never prints and always exits 0, because
+// both agents act on a hook's output and exit code.
+
+/// Yawn clears old files itself. This keeps the folder small if Yawn isn't opened for a long time.
+func tidy(_ folder: URL, after event: String, prefix: String, keeping name: String) {
+    let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+    if event == "SessionEnd" {
+        for file in files where file.lastPathComponent.hasPrefix(prefix) && file.lastPathComponent != name { unlink(file.path) }
+    } else if files.count > 500 {
+        func age(_ file: URL) -> Date { (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
+        for (file, _) in files.map({ ($0, age($0)) }).sorted(by: { $0.1 < $1.1 }).prefix(files.count - 400) { unlink(file.path) }
+    }
+}
+
+/// Safe to use in a file name, whatever the agent sent.
+func clean(_ value: Any?) -> String? {
+    guard let text = value as? String else { return nil }
+    let kept = String(text.unicodeScalars.filter { $0.isASCII && ($0.properties.isAlphabetic || "0123456789-_".unicodeScalars.contains($0)) }.prefix(80).map(Character.init))
+    return kept.isEmpty ? nil : kept
+}
+
+func parse(_ data: Data) -> [String: Any]? {
+    if let object = try? JSONSerialization.jsonObject(with: data) { return object as? [String: Any] }
+    // Agents cut long text, sometimes through the middle of an emoji. The half that is left isn't valid JSON.
+    return (try? JSONSerialization.jsonObject(with: Data(mended(Array(String(decoding: data, as: UTF8.self).utf8))))) as? [String: Any]
+}
+
+/// Replaces half emoji (`\ud83d` without its `\ude00`) with `\ufffd`.
+func mended(_ bytes: [UInt8]) -> [UInt8] {
+    func unit(_ i: Int) -> UInt16? {   // the \uXXXX at i, if there is one
+        guard i + 6 <= bytes.count, bytes[i] == UInt8(ascii: "\\"), bytes[i + 1] == UInt8(ascii: "u") else { return nil }
+        return UInt16(String(decoding: bytes[i + 2..<i + 6], as: UTF8.self), radix: 16)
+    }
+    var result: [UInt8] = [], i = 0
+    result.reserveCapacity(bytes.count)
+    while i < bytes.count {
+        guard bytes[i] == UInt8(ascii: "\\") else { result.append(bytes[i]); i += 1; continue }
+        var length = 2, half = false
+        if let first = unit(i) {
+            length = 6
+            if (0xD800...0xDBFF).contains(first), let second = unit(i + 6), (0xDC00...0xDFFF).contains(second) { length = 12 }
+            else { half = (0xD800...0xDFFF).contains(first) }
+        }
+        result += half ? Array("\\ufffd".utf8) : Array(bytes[i..<min(i + length, bytes.count)])
+        i += length
+    }
+    return result
+}
+
+/// The agent that ran this hook, usually with a shell in between.
+func findAgent() -> (pid: pid_t, started: Double)? {
+    var pid = getppid()
+    for _ in 0..<6 where pid > 1 {
+        var info = proc_bsdinfo(), path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        let length = Int(proc_pidpath(pid, &path, UInt32(path.count)))
+        let file = String(decoding: path.prefix(max(0, length)), as: UTF8.self)
+        // The same test as ProcessSnapshot.agent(at:).
+        if file.hasSuffix("/claude") || file.hasSuffix("/claude.exe") || file.hasSuffix("/codex") || file.contains("/claude/versions/") {
+            return (pid, Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
+        }
+        pid = pid_t(info.pbi_ppid)
+    }
+    return nil
+}
+
+func bootID() -> String {
+    var buffer = [UInt8](repeating: 0, count: 64), size = 64
+    guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return "" }
+    return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+}
+
+// MARK: The hook itself
+
+signal(SIGALRM) { _ in _exit(0) }   // never hold an agent up, even if stdin stays open
+alarm(2)
+
+let args = CommandLine.arguments
+let time = Date().timeIntervalSince1970
+let awake = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9       // stands still while the Mac sleeps
+let total = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9    // doesn't, and neither follows clock changes
+let input = FileHandle.standardInput.readDataToEndOfFile()
+
+let folder = args.count > 2 ? URL(fileURLWithPath: args[2])
+    : FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Yawn/events")
+
+// Yawn notes where its app is. If that is gone, so is Yawn, and nothing should be saved any more.
+guard let app = try? String(contentsOf: folder.deletingLastPathComponent().appending(path: "app"), encoding: .utf8),
+      access(app, F_OK) == 0 else { exit(0) }
+
+guard args.count > 1, let agent = clean(args[1]), let hook = parse(input),
+      let session = clean(hook["session_id"]), var event = clean(hook["hook_event_name"]) else { exit(0) }
+if event == "PostModelRequest" { event = hook["status"] as? String == "failed" ? "ModelRequestFailed" : "ModelRequestDone" }
+// Once approved, a command shows up as a process. An MCP tool doesn't, so Yawn must know it may be running.
+if event == "PermissionRequest", (hook["tool_name"] as? String)?.hasPrefix("mcp__") == true { event = "ToolRequest" }
+if event == "Notification", hook["notification_type"] as? String == "permission_prompt" { event = "RequestReminder" }
+
+if event == "Notification", hook["notification_type"] as? String == "idle_prompt" { event = "IdleReminder" }   // not a question
+
+// Only these are kept. Prompts, code, paths and output are never written.
+var saved: [String: Any] = ["agent": agent, "session": session, "event": event,
+                            "time": time, "awake": awake, "total": total, "boot": bootID()]
+if let owner = findAgent() { saved["pid"] = Int(owner.pid); saved["started"] = owner.started }
+if let tasks = hook["background_tasks"] as? [[String: Any]] {
+    let shells = tasks.filter { $0["command"] != nil || $0["type"] as? String == "shell" }.count
+    saved["shells"] = shells
+    // Cloud sessions run elsewhere, so they don't need this Mac awake.
+    saved["tasks"] = tasks.count - shells - tasks.filter { $0["type"] as? String == "cloud session" }.count
+}
+
+try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+let prefix = "\(agent)_\(session)_", name = "\(prefix)\(event).json"
+let temporary = folder.appending(path: ".\(getpid()).tmp").path
+if let data = try? JSONSerialization.data(withJSONObject: saved) {
+    let written = FileManager.default.createFile(atPath: temporary, contents: data, attributes: [.posixPermissions: 0o600])
+    if !written || rename(temporary, folder.appending(path: name).path) != 0 { unlink(temporary) }
+}
+if event == "SessionEnd" || event == "UserPromptSubmit" { tidy(folder, after: event, prefix: prefix, keeping: name) }
+exit(0)
