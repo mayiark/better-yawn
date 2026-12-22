@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { analyse, plainReason, readSleepLog } from "./analyse.mjs";
+import { conclusion, judge, lastWork } from "./codex.mjs";
 import { run } from "./jobs.mjs";
 import { cleaner } from "./private.mjs";
 
@@ -99,6 +100,63 @@ test("a job that hangs is stopped, with everything it started", async () => {
   assert.ok(Date.now() - began < 4000);
   assert.throws(() => execFileSync("/usr/bin/pgrep", ["-f", "sleep 47.123"]));
 });
+
+
+/// Codex works from 0 to 300 s, the lid is closed from 40 s to 900 s, Yawn lets go at 605 s and the Mac sleeps at 610 s.
+function withCodex({ done = 300, letGo = 605, sleeps = [slept(610, 280)], open = 900, extra = [] } = {}) {
+  const at = (s, k, values) => ({ t: START + s * S, k, ...values });
+  return [at(-10, "lid", { closed: false }), at(-10, "block", { on: false }), at(2, "block", { on: true }), at(40, "lid", { closed: true }), at(open, "lid", { closed: false }),
+    ...Array.from({ length: 60 }, (_, i) => i * 5).filter((s) => s <= 300).map((s) => at(s, "codex", { last: START + s * S, state: "works", ended: null })),
+    ...(done === null ? [] : [at(done + 3, "codex", { last: START + done * S, state: "finished", ended: START + done * S })]),
+    ...(letGo === null ? [] : [at(letGo, "block", { on: false })]), at(100, "look", { charger: false }), ...sleeps, ...extra].sort((a, b) => a.t - b.t);
+}
+test("Codex: passes only if the Mac was awake for the work and slept afterwards", () => {
+  const all = (story) => judge(withCodex(story)).map((a) => a.verdict), end = (story) => conclusion(judge(withCodex(story)));
+  assert.deepEqual(all(), Array(5).fill("PASS"));
+  assert.match(end(), /^YES/);
+  assert.match(end({ sleeps: [slept(100, 30), slept(610, 280)] }), /^NO\. It slept 60 s after/);
+  assert.match(end({ letGo: 320, sleeps: [slept(325, 500)] }), /^NO\. It took 20 s/);
+  assert.match(end({ letGo: 1000, sleeps: [], open: 1300 }), /^NO\. It took 11.7 min/);
+  assert.match(end({ sleeps: [] }), /^NO\. It didn't sleep/);
+  assert.match(end({ letGo: null, sleeps: [], open: 500 }), /^NOT KNOWN YET\. It hadn't let go/);
+  assert.match(end({ done: null, letGo: null, sleeps: [], open: 200 }), /^NOT KNOWN YET.*hadn't finished/);
+  assert.match(end({ extra: [{ t: START + 200 * S, k: "look", charger: true }] }), /^NOT KNOWN YET\. The charger/);
+  assert.match(end({ extra: [{ t: START + 200 * S, k: "other" }] }), /^NOT KNOWN YET\. Claude Code/);
+  assert.match(conclusion(judge(withCodex().filter((e) => e.k !== "lid"))), /^NOT KNOWN YET\. The lid was never closed/);
+});
+test("Codex: what it last did comes from file names and times only", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yawn-lidtest-"));
+  try {
+    const put = (name, s) => { fs.writeFileSync(path.join(dir, name), "not even JSON"); fs.utimesSync(path.join(dir, name), s, s); };
+    assert.equal(lastWork(dir, "codex"), null);
+    assert.equal(lastWork(path.join(dir, "none"), "codex"), null);
+    put("codex_old_UserPromptSubmit.json", 100); put("codex_old_Stop.json", 900); put("claude_x_UserPromptSubmit.json", 950);
+    put("codex_new_UserPromptSubmit.json", 500); put("codex_new_Stop.json", 400); put("codex_new_PreModelRequest.json", 520); put("codex_new_Notification.json", 990);
+    assert.deepEqual(lastWork(dir, "codex"), { since: 500_000, last: 520_000, state: "works", ended: null });
+    put("codex_new_PermissionRequest.json", 530);
+    assert.equal(lastWork(dir, "codex").state, "asks");
+    put("codex_new_Stop.json", 600);
+    assert.deepEqual(lastWork(dir, "codex"), { since: 500_000, last: 600_000, state: "finished", ended: 600_000 });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+for (const [fault, end] of [["", /DID IT PASS\? YES\..*\n$/], ["slept", /DID IT PASS\? NO\. It slept.*\n$/], ["early", /Too early[\s\S]*DID IT PASS\? NOT KNOWN YET\..*\n$/]]) {
+  test(`whole Codex part with a pretend lid${fault && `: ${fault}`}`, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yawn-lidtest-")), folder = path.join(dir, "events");
+    fs.mkdirSync(folder);
+    try {
+      const child = spawn(process.execPath, [path.join(here, "run.mjs"), "codex", "--pretend", path.join(here, "pretend.mjs"), "--dir", dir, "--events", folder, "--grace", "2", "--look", "0.2", "--after", "0.3"],
+        { env: { ...process.env, STORY: "codex", FAULT: fault, EVENTS: folder } });
+      let text = "";
+      for (const from of [child.stdout, child.stderr]) from.on("data", (d) => (text += d));
+      assert.equal(await new Promise((done) => child.on("exit", done)), 0, text);
+      assert.match(text, /Paste this into a new Codex chat[\s\S]*Close the lid now/);
+      assert.match(text, end);
+      const log = fs.readFileSync(path.join(dir, fs.readdirSync(dir).find((f) => f.endsWith(".log"))), "utf8");
+      assert.match(log, /lid closed, Yawn holds, Codex works/);
+      assert.doesNotMatch(log, /made-up/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
 
 async function wholeRun(part, extra) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yawn-lidtest-"));
