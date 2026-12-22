@@ -8,7 +8,9 @@ let package = Package(
         .target(name: "YawnCore"),                                   // rules and shared types, no side effects
         .target(name: "YawnAgents", dependencies: ["YawnCore"]),     // is Claude Code or Codex working?
         .executableTarget(name: "YawnHook"),                         // tiny command the agents' hooks run
+        .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, battery and heat
         .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
         .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),
+        .testTarget(name: "YawnMacTests", dependencies: ["YawnMac"]),
     ]
 )
