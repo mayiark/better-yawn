@@ -814,6 +814,35 @@ extension SessionTracker {
         #expect(Set(copies) == [box.paths.settings(agent).lastPathComponent, ".yawn-mine"])
     }
 
+    /// The disk seems full halfway, and nothing in the folder can be deleted. So the unfinished copy stays as it was
+    /// while it was being written, and must not have been readable for other users of this Mac even then.
+    @Test func unfinishedCopyOfTheSettingsIsPrivate() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let megabyte = 1 << 20, text = "{\"key\": \"" + String(repeating: "SECRET..", count: 3 * megabyte / 8) + "\"}", folder = box.paths.claude.path
+        try box.write(text, .claude)
+        var limit = rlimit()
+        getrlimit(RLIMIT_FSIZE, &limit)
+        let usual = limit, action = signal(SIGXFSZ, SIG_IGN)
+        limit.rlim_cur = rlim_t(2 * megabyte)
+        #expect(chflags(folder, UInt32(UF_APPEND)) == 0 && setrlimit(RLIMIT_FSIZE, &limit) == 0)
+        #expect(throws: (any Error).self) { try box.installer.install(for: .claude) }
+        limit = usual
+        setrlimit(RLIMIT_FSIZE, &limit)
+        signal(SIGXFSZ, action)
+        chflags(folder, 0)
+
+        #expect(try box.text(.claude) == text)
+        let copies = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0 != "settings.json" }
+        #expect(copies.count == 1)
+        for copy in copies {
+            let attributes = try FileManager.default.attributesOfItem(atPath: folder + "/" + copy)
+            #expect(attributes[.posixPermissions] as? Int == 0o600 && attributes[.size] as? Int == 2 * megabyte)
+        }
+        // The next try cleans it up.
+        try box.installer.install(for: .claude)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder) == ["settings.json"])
+    }
+
     /// Rewrites what is installed as if an older Yawn had done it.
     private func makeOld(_ box: Sandbox, _ agent: AgentKind) throws {
         for file in [box.paths.settings(agent), box.paths.record(agent)] {

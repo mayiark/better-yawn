@@ -258,8 +258,10 @@ public struct HookInstaller: HookInstalling {
         guard FileManager.default.isWritableFile(atPath: file.path) else { throw HookError.readOnly(name) }
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path), mode = attributes[.posixPermissions] as? Int
         if attributes[.referenceCount] as? Int ?? 1 > 1 { return try overwrite(file, with: new, replacing: old, or: changed) }
-        try write(new, to: temporary, mode: mode ?? 0o600)
-        guard copyfile(file.path, temporary.path, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try write(new, to: temporary, mode: 0o600)
+        // Its own permissions come last, once its access list is there too.
+        guard copyfile(file.path, temporary.path, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) == 0,
+              chmod(temporary.path, mode_t(mode ?? 0o600)) == 0 else { throw CocoaError(.fileWriteUnknown) }
         guard try Data(contentsOf: file) == old else { throw changed }
         beforeSaving()
 
@@ -300,14 +302,22 @@ public struct HookInstaller: HookInstalling {
         }
     }
 
-    /// All or nothing, so a crash never leaves half a file.
+    /// All or nothing, so a crash never leaves half a file. The text may hold API keys, so the new file is private
+    /// from the start: `createFile` lets everyone read it until it's written.
     private func write(_ data: Data, to file: URL, mode: Int) throws {
         let folder = file.deletingLastPathComponent(), temporary = folder.appending(path: ".yawn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        guard FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: mode]),
-              rename(temporary.path, file.path) == 0 else {
-            try? FileManager.default.removeItem(at: temporary)
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
+        let failed = CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
+        let new = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard new >= 0 else { throw failed }
+        do {
+            let handle = FileHandle(fileDescriptor: new, closeOnDealloc: true)
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            guard fchmod(new, mode_t(mode)) == 0, rename(temporary.path, file.path) == 0 else { throw failed }
+        } catch {
+            unlink(temporary.path)
+            throw failed
         }
     }
 }
