@@ -1,0 +1,366 @@
+"""Runs the finished shortcut files step by step in Python, against a pretend relay and Mac.
+
+    python3 -m unittest -v test_shortcuts        (from this folder; no network, nothing is imported or run on the Mac)
+
+Each step copies how Apple's own code behaves where that could be checked: numbers become text in the phone's
+own digits, a missing key gives nothing, and reading a page that isn't JSON as a dictionary stops the shortcut.
+"""
+import hashlib
+import importlib.util
+import json
+import plistlib
+import random
+import re
+import shutil
+import subprocess
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PROTOCOL_JS = HERE.parent / "relay" / "src" / "protocol.js"
+spec = importlib.util.spec_from_file_location("make_shortcuts", HERE / "make-shortcuts.py")
+make = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(make)
+
+K = bytes(range(32)).hex()
+R = "ab" * 32
+PAIRING = {"v": 1, "url": "https://relay.example", "key": K, "pass": R, "region": "weur", "lane": "main"}
+VECTOR = "f94de39d212a14ab187a54c6024e4ce9b77298f277519ca025c53ba6564b220d"
+NOW = datetime(2027, 1, 15, 8, 0, 0, 437000, tzinfo=timezone.utc)
+AWAKE = {"awake": True, "battery": 82, "charging": True, "agents": ["claude", "codex"], "lastSleep": "agentsDone"}
+ARABIC = "٠١٢٣٤٥٦٧٨٩"
+
+
+def sha(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def proof(key, message):
+    return sha(key + sha(key + message))
+
+
+class Stopped(Exception):
+    """Shortcuts shows its own error and gives up."""
+
+
+class Phone:
+    def __init__(self, workflow, server=None, pairing=PAIRING, digits="0123456789", given=None, opened=None):
+        self.actions = workflow["WFWorkflowActions"]
+        self.server, self.pairing, self.digits, self.given, self.opened = server, pairing, digits, given, opened
+        self.made, self.vars, self.shown, self.sent, self.steps = {}, {}, [], [], 0
+        self.random = random.Random(1)
+
+    def as_text(self, value):
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return "Yes" if value else "No"
+        if isinstance(value, (int, float)):
+            plain = str(int(value)) if float(value).is_integer() else str(value)
+            return "".join(self.digits[int(c)] if c.isdigit() else {".": "٫" if self.digits == ARABIC else "."}[c] for c in plain)
+        if isinstance(value, (dict, list)):
+            return json.dumps(value)
+        return str(value)
+
+    def variable(self, v):
+        kind = v["Type"]
+        if kind == "ActionOutput":
+            if v["OutputUUID"] not in self.made:
+                raise AssertionError(f"{v['OutputName']} is used before it is made")
+            return self.made[v["OutputUUID"]]
+        return {"Variable": lambda: self.vars.get(v["VariableName"]), "ExtensionInput": lambda: self.given,
+                "TriggerOutput": lambda: self.opened}[kind]()
+
+    def value(self, field):
+        """A field as the action receives it."""
+        if not isinstance(field, dict) or "WFSerializationType" not in field:
+            return field
+        kind, inside = field["WFSerializationType"], field["Value"]
+        if kind == "WFTextTokenAttachment":
+            return self.variable(inside)
+        if kind == "WFDictionaryFieldValue":
+            result = {}
+            for item in inside["WFDictionaryFieldValueItems"]:
+                raw = self.value(item["WFValue"])
+                result[self.value(item["WFKey"])] = {0: self.as_text, 3: lambda x: int(self.as_text(x))}[item["WFItemType"]](raw)
+            return result
+        slots = inside["attachmentsByRange"]
+        if inside["string"] == make.SLOT and len(slots) == 1:
+            return self.variable(next(iter(slots.values())))  # a lone variable keeps its type
+        units, out, at = inside["string"].encode("utf-16-le"), "", 0
+        for place, v in sorted(slots.items(), key=lambda x: int(re.match(r"\{(\d+), 1\}", x[0])[1])):
+            start = int(re.match(r"\{(\d+)", place)[1])
+            assert units[start * 2:start * 2 + 2].decode("utf-16-le") == make.SLOT, "a variable is in the wrong place"
+            out += units[at * 2:start * 2].decode("utf-16-le") + self.as_text(self.variable(v))
+            at = start + 1
+        return out + units[at * 2:].decode("utf-16-le")
+
+    @staticmethod
+    def dictionary(value):
+        if isinstance(value, dict):
+            return value
+        if value is None:
+            return None
+        try:
+            found = json.loads(value)
+        except (TypeError, ValueError):
+            found = None
+        if not isinstance(found, dict):
+            raise Stopped("couldn't convert to Dictionary")
+        return found
+
+    def run(self):
+        skip_to, i = None, 0
+        while i < len(self.actions):
+            self.steps += 1
+            a = self.actions[i]
+            name = a["WFWorkflowActionIdentifier"].removeprefix("is.workflow.actions.")
+            p = a["WFWorkflowActionParameters"]
+            if name == "exit":
+                return self
+            if name == "conditional":
+                i = self.branch(i, p)
+                continue
+            result = getattr(self, "do_" + name.replace(".", "_"))({k: self.value(v) for k, v in p.items()})
+            if "UUID" in p:
+                self.made[p["UUID"]] = result
+            i += 1
+        return self
+
+    def branch(self, i, p):
+        """Returns the next action to run after an If, Otherwise or End If."""
+        group = p["GroupingIdentifier"]
+        parts = [j for j, a in enumerate(self.actions) if a["WFWorkflowActionParameters"].get("GroupingIdentifier") == group]
+        if p["WFControlFlowMode"] == 1:
+            return parts[-1]  # the first half has finished
+        if p["WFControlFlowMode"] == 2:
+            return i + 1
+        value = self.value(p["WFInput"]["Variable"])
+        wanted = self.value(p.get("WFConditionalActionString"))
+        true = {4: lambda: self.as_text(value) == self.as_text(wanted), 5: lambda: self.as_text(value) != self.as_text(wanted),
+                100: lambda: value is not None}[p["WFCondition"]]()
+        return i + 1 if true else parts[1] + (1 if len(parts) == 3 else 0)
+
+    def do_comment(self, p): pass
+    def do_gettext(self, p): return self.as_text(p["WFTextActionText"])
+    def do_setvariable(self, p): self.vars[p["WFVariableName"]] = p["WFInput"]
+    def do_dictionary(self, p): return p["WFItems"]
+    def do_date(self, p): return NOW
+    def do_format_date(self, p): return p["WFDate"].strftime("%Y%m%dT%H%M%S437+0000")
+    def do_number_random(self, p): return self.random.randint(p["WFRandomNumberMinimum"], p["WFRandomNumberMaximum"])
+    def do_alert(self, p): self.shown.append(("alert", p["WFAlertActionTitle"], p["WFAlertActionMessage"]))
+    def do_showresult(self, p): self.shown.append(("result", p["Text"]))
+    def do_notification(self, p): self.shown.append(("note", self.as_text(p["WFNotificationActionTitle"]), p["WFNotificationActionBody"]))
+
+    def do_hash(self, p):
+        assert p["WFHashType"] == "SHA256"
+        return sha(p["WFInput"])
+
+    def do_gettimebetweendates(self, p):
+        assert p["WFTimeUntilUnit"] == "Seconds" and p["WFTimeUntilFromDate"] == "1970-01-01T00:00:00Z"
+        return p["WFInput"].timestamp()
+
+    def do_text_match(self, p):
+        found = re.search(p["WFMatchTextPattern"], self.as_text(p["text"]))
+        return found[0] if found else None
+
+    def do_text_replace(self, p):
+        return re.sub(p["WFReplaceTextFind"], p["WFReplaceTextReplace"].replace("$", "\\"), self.as_text(p["WFInput"]))
+
+    def do_documentpicker_open(self, p):
+        assert p["WFGetFilePath"] == "yawn-pairing.json" and p["WFFileErrorIfNotFound"] is False
+        assert p["WFFile"]["fileLocation"]["WFFileLocationType"] == "Shortcuts"
+        return self.pairing
+
+    def do_getvalueforkey(self, p):
+        table, key = self.dictionary(p["WFInput"]), self.as_text(p["WFDictionaryKey"])
+        if not key:
+            raise Stopped("No Key Provided")
+        return None if table is None else table.get(key)
+
+    def do_downloadurl(self, p):
+        self.sent.append(p)
+        self.steps_before_sending = self.steps - 1
+        return self.server(p)
+
+
+class Relay:
+    """Follows docs/relay-protocol.md, with a Mac behind it."""
+
+    def __init__(self, body=AWAKE, error=None, page=None, change=lambda reply: reply):
+        self.body, self.error, self.page, self.change = body, error, page, change
+
+    def __call__(self, p):
+        assert re.fullmatch(r"https://relay\.example/send\?region=weur", p["WFURL"])
+        assert p["WFHTTPMethod"] == "POST" and p["WFHTTPBodyType"] == "JSON"
+        assert p["WFHTTPHeaders"] == {"Authorization": "Bearer " + R}
+        m = p["WFJSONValues"]
+        assert set(m) == {"v", "type", "ts", "nonce", "lane", "proof"} and m["v"] == 1 and m["type"] == "wake"
+        assert m["ts"] == int(NOW.timestamp()) and re.fullmatch("[0-9a-f]{32}", m["nonce"])
+        assert m["proof"] == proof(K, f"yawn1\nwake\n{m['ts']}\n{m['nonce']}\n{m['lane']}")
+        if self.page is not None:
+            return self.page
+        if self.error:
+            return {"ok": False, "error": self.error}
+        body = json.dumps(self.body, sort_keys=True, separators=(",", ":"))
+        reply = {"nonce": m["nonce"], "body": body, "proof": proof(K, f"yawn1-reply\n{m['nonce']}\n{body}")}
+        return {"ok": True, "reply": self.change(reply), "t": {"received": 1, "forwarded": 2, "replied": 3}}
+
+
+def press(server=None, name="Wake Mac", **phone):
+    return Phone(make.SHORTCUTS[name](name), server or Relay(), **phone).run()
+
+
+class WakeTests(unittest.TestCase):
+    def test_success_shows_one_short_status(self):
+        self.assertEqual(press().shown, [("note", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
+
+    def test_every_status(self):
+        for agents, words in [([], "No agents are working."), (["claude"], "Claude Code is working."), (["codex"], "Codex is working.")]:
+            for reason in ["agentsDone", "batteryFloor", "heat", "turnedOff", "yawnFailed", "choseSleep", None]:
+                body = {"awake": True, "battery": 7, "charging": False, "agents": agents}
+                if reason:
+                    body["lastSleep"] = reason
+                (_, title, shown), = press(Relay(body)).shown
+                self.assertEqual(title, "Your Mac is awake")
+                self.assertEqual(shown, f"Battery 7%. {words}{make.STATUS.get(f'slept={reason}', '')}")
+
+    def test_an_unknown_reason_is_not_shown(self):
+        self.assertEqual(press(Relay({**AWAKE, "lastSleep": "somethingNew"})).shown,
+                         [("note", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
+
+    def test_not_staying_awake_says_what_to_do(self):
+        self.assertEqual(press(Relay({**AWAKE, "awake": False, "battery": 8, "charging": False})).shown,
+                         [("note", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
+
+    def test_little_happens_before_the_request(self):
+        for phone in (press(), press(opened="Claude")):
+            self.assertLessEqual(phone.steps_before_sending, 28)
+
+    def test_arabic_digits_still_give_a_valid_proof(self):
+        phone = press(digits=ARABIC)  # the pretend relay checks the proof and the time
+        self.assertEqual(phone.shown[0][1], "Your Mac is awake")
+
+    def test_secrets_never_in_the_address_and_key_never_sent(self):
+        sent = press().sent[0]
+        self.assertNotIn(R, sent["WFURL"])
+        self.assertNotIn(K, repr(sent))
+
+    def test_every_error_is_a_plain_sentence(self):
+        for code, words in make.ERRORS.items():
+            self.assertEqual(press(Relay(error=code)).shown, [("alert", "Couldn't wake your Mac", words)])
+
+    def test_every_region_of_the_server_works(self):
+        for region in ["", *make.REGIONS]:
+            seen = []
+            press(lambda p: seen.append(p["WFURL"]) or {"ok": False, "error": "stale"}, pairing={**PAIRING, "region": region})
+            self.assertEqual(seen, ["https://relay.example/send?region=" + region])
+        if PROTOCOL_JS.exists():
+            line = re.search(r"REGIONS = (\[.*?\])", PROTOCOL_JS.read_text())[1]
+            self.assertEqual(json.loads(line), make.REGIONS)
+
+    def test_server_not_answering(self):
+        for server in (Relay(error="unavailable"), Relay(page="<!DOCTYPE html><html>error code: 1101</html>"), Relay(page=""),
+                       Relay(page="error code: 1015"), Relay(page='{"broken')):
+            self.assertEqual(press(server).shown[0][2], make.NO_SERVER)
+
+    def test_forged_replies_are_refused(self):
+        changes = [lambda r: {**r, "body": r["body"].replace("82", "99")}, lambda r: {**r, "proof": "0" * 64},
+                   lambda r: {**r, "proof": proof(R, f"yawn1-reply\n{r['nonce']}\n{r['body']}")},
+                   lambda r: {**r, "proof": proof(K, f"yawn1-reply\n{'0' * 32}\n{r['body']}")},  # an old reply
+                   lambda r: {"nonce": r["nonce"]}]
+        for change in changes:
+            self.assertEqual(press(Relay(change=change)).shown[0][2], make.BAD_REPLY)
+
+    def test_missing_or_bad_pairing_sends_nothing(self):
+        bad = [None, {}, {**PAIRING, "url": "http://relay.example"}, {**PAIRING, "url": "https://relay.example/x?y="},
+               {**PAIRING, "key": K[:-1]}, {**PAIRING, "pass": R.upper()}, {**PAIRING, "region": "moon"}, {**PAIRING, "region": "apac-"}, {**PAIRING, "lane": "A b"}]
+        for pairing in bad:
+            phone = press(pairing=pairing)
+            self.assertEqual((phone.sent, phone.shown[0][2]), ([], make.NOT_PAIRED))
+
+    def test_nonces_differ(self):
+        workflow, seen = make.wake_mac("Wake Mac"), set()
+        for seed in range(50):
+            phone = Phone(workflow, Relay())
+            phone.random.seed(seed)
+            seen.add(phone.run().sent[0]["WFJSONValues"]["nonce"])
+        self.assertEqual(len(seen), 50)
+
+
+class AutomationTests(unittest.TestCase):
+    """The same shortcut, started by opening Claude or ChatGPT, or by a home-made automation that passes some text."""
+
+    def quiet_runs(self, server=None):
+        return [press(server, opened="Claude"), press(server, opened="ChatGPT"), press(server, given="opened")]
+
+    def test_opened_wakes_quietly(self):
+        for server in (Relay(), Relay({**AWAKE, "awake": False})):
+            for phone in self.quiet_runs(server):
+                self.assertEqual((len(phone.sent), phone.shown), (1, []))
+
+    def test_quiet_failure_is_one_notification(self):
+        for code, words in make.ERRORS.items():
+            if code != "rate_limited":
+                for phone in self.quiet_runs(Relay(error=code)):
+                    self.assertEqual(phone.shown, [("note", "Couldn't wake your Mac", words)])
+        self.assertEqual(press(opened="Claude", pairing=None).shown, [("note", "Couldn't wake your Mac", make.NOT_PAIRED)])
+
+    def test_opening_the_app_often_stays_quiet(self):
+        for phone in self.quiet_runs(Relay(error="rate_limited")):
+            self.assertEqual(phone.shown, [])
+
+
+class FileTests(unittest.TestCase):
+    def test_phone_check(self):
+        for digits in ("0123456789", ARABIC):
+            (_, shown), = press(name="Yawn Phone Check", digits=digits).shown
+            self.assertRegex(shown, "^Proof: right\nTime: right\nRandom code: right\nFile from your Mac: found$")
+
+    def test_proof_actions_give_the_test_vector(self):
+        s = make.Shortcut("test")
+        out = s.proof("p", s.write("k", K), "yawn1\nwake\n", s.write("t", "1800000000"), "\n",
+                      s.write("n", "00112233445566778899aabbccddeeff"), "\n", s.write("l", "main"))
+        phone = Phone(s.workflow()).run()
+        self.assertEqual(phone.made[out["OutputUUID"]], VECTOR)
+
+    def test_blocks_ids_and_trigger(self):
+        for name, build in make.SHORTCUTS.items():
+            workflow = plistlib.loads(plistlib.dumps(build(name), fmt=plistlib.FMT_BINARY))
+            self.assertEqual(workflow, build(name))
+            open_blocks, ids = [], []
+            for a in workflow["WFWorkflowActions"]:
+                p = a["WFWorkflowActionParameters"]
+                ids += [p["UUID"]] if "UUID" in p else []
+                if a["WFWorkflowActionIdentifier"].endswith(".conditional"):
+                    mode, group = p["WFControlFlowMode"], p["GroupingIdentifier"]
+                    if mode == 0:
+                        open_blocks.append(group)
+                    self.assertEqual(open_blocks[-1], group)
+                    if mode == 2:
+                        open_blocks.pop()
+            self.assertEqual((open_blocks, len(ids)), ([], len(set(ids))))
+            self.assertEqual("WFWorkflowTriggers" in workflow, name == "Wake Mac")
+            self.assertNotIn("relay.example", repr(workflow))
+
+    def test_there_is_one_button_and_it_starts_when_the_apps_open(self):
+        self.assertEqual(list(make.SHORTCUTS), ["Wake Mac", "Yawn Phone Check"])
+        trigger, = make.wake_mac("Wake Mac")["WFWorkflowTriggers"]
+        settings = trigger["WFTriggerSerializedParameters"]
+        self.assertEqual(settings["WFAppState"], "opened")  # closing an app must never wake the Mac
+        self.assertEqual([a["Name"] for a in settings["WFSelectedApps"]], ["Claude", "ChatGPT"])
+
+    @unittest.skipUnless(shutil.which("node") and PROTOCOL_JS.exists(), "needs node and relay/src/protocol.js")
+    def test_the_real_relay_code_accepts_it(self):
+        message = press().sent[0]["WFJSONValues"]
+        code = f"""const p = await import({json.dumps(PROTOCOL_JS.as_uri())});
+            const m = p.parseRequest({json.dumps(json.dumps(message))}), now = {NOW.timestamp() * 1000};
+            const state = {{ newest: 0, seen: new Map() }}, key = {json.dumps(K)};
+            console.log(await p.macAccepts(m, key, state, now, now), await p.macAccepts(m, key, state, now, now));"""
+        out = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out.split(), ["true", "false"])  # accepted once, refused the second time
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Builds the iPhone side of Yawn, which is only Apple Shortcuts. See ../docs/relay-protocol.md.
+
+    python3 make-shortcuts.py            writes unsigned files to build/
+    python3 make-shortcuts.py --sign     also signs them, which a phone needs before it can add them
+
+    Wake Mac             the button. On iOS 27 it also runs by itself when Claude or ChatGPT is opened
+    Yawn Phone Check     tests the steps on a real iPhone, without a server or a Mac
+
+No address or key is built in: they are read from yawn-pairing.json when the shortcut runs.
+"""
+import plistlib
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SLOT = "\ufffc"  # stands for a variable inside a text
+
+# --- What the phone says. One place, so the words are easy to change. ---
+
+NOT_PAIRED = ("This iPhone isn't connected to your Mac yet. Finish setting up Yawn on your Mac. Then check that both use the "
+              "same Apple Account and that iCloud Drive is on in this iPhone's Settings.")
+BAD_CLOCK = "This iPhone's clock is wrong. Turn on Set Automatically in Settings > General > Date & Time, then try again."
+NO_SERVER = "Yawn's server isn't answering right now. Try again in a minute."
+BAD_REPLY = ("An answer came back, but it may not be from your Mac, so it was ignored. Your Mac may still be asleep. "
+             "Try again in a minute.")
+TOO_MANY = "Too many tries in a short time. Wait a minute, then try again. After very many tries it can take up to an hour."
+
+ERRORS = {
+    "mac_timeout": "Your Mac didn't answer. Press Wake Mac once more, because it may be slow to wake. If that doesn't "
+                   "help, it probably has no internet or an empty battery.",
+    "mac_not_connected": "Your Mac can't be reached. Check that:\n• It's turned on, charged and has internet\n"
+                         "• Yawn is open on it\n• \"Let my iPhone wake this Mac\" is on in Yawn's settings",
+    "rate_limited": TOO_MANY,
+    "stale": BAD_CLOCK,
+    "replayed": "That didn't go through. Press Wake Mac again.",
+    "unauthorized": NOT_PAIRED,
+    "bad_request": "This Wake Mac is out of date. Delete it and add the newest one.",
+}
+
+# Keys are made from the Mac's reply by the steps in `show_status`.
+STATUS = {
+    "awake=true": "Your Mac is awake",
+    "awake=false": "Your Mac is going back to sleep",
+    "charging=true": ", plugged in",
+    "charging=false": "",
+    "agents=": "No agents are working.",
+    'agents="claude"': "Claude Code is working.",
+    'agents="codex"': "Codex is working.",
+    'agents="claude","codex"': "Claude Code and Codex are working.",
+    'agents="codex","claude"': "Claude Code and Codex are working.",
+    # Only the reasons that may have cut an agent off. The others would just be noise.
+    "slept=batteryFloor": " It last slept because the battery was low.",
+    "slept=heat": " It last slept because it got too hot.",
+    "slept=yawnFailed": " Yawn couldn't keep it awake last time.",
+}
+CANT_STAY = "If the battery is low, charge your Mac. If it's hot, let it cool down. Then try again."
+
+# The places in relay/src/protocol.js. A test checks that they are the same.
+REGIONS = ["wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me"]
+
+# Every kind of digit a region can switch an iPhone to: Western, Arabic, Persian, Hindi and Bengali.
+DIGITS = ["٠۰०০", "١۱१১", "٢۲२২", "٣۳३৩", "٤۴४৪", "٥۵५৫", "٦۶६৬", "٧۷७৭", "٨۸८৮", "٩۹९৯"]
+
+APPS = [("Claude", "com.anthropic.claude", "Q6L2SF6YDW"), ("ChatGPT", "com.openai.chat", "2DC432GLL2")]
+
+# --- Variables, and how Shortcuts writes them down ---
+
+SHORTCUT_INPUT = {"Type": "ExtensionInput"}
+OPENED_APP = {"Type": "TriggerOutput", "TriggerIdentifier": "WFAppInFocusTrigger"}
+
+
+def named(name):
+    return {"Type": "Variable", "VariableName": name}
+
+
+def alone(variable):
+    return {"Value": variable, "WFSerializationType": "WFTextTokenAttachment"}
+
+
+def text(*parts):
+    """Joins plain strings and variables into one text."""
+    string, slots = "", {}
+    for part in parts:
+        if isinstance(part, str):
+            string += part
+        else:
+            slots["{%d, 1}" % (len(string.encode("utf-16-le")) // 2)] = part
+            string += SLOT
+    return {"Value": {"string": string, "attachmentsByRange": slots}, "WFSerializationType": "WFTextTokenString"}
+
+
+TEXT, NUMBER = 0, 3
+
+
+def fields(*rows):
+    items = [{"WFItemType": kind, "WFKey": text(key), "WFValue": value if isinstance(value, dict) else text(value)}
+             for key, value, kind in rows]
+    return {"Value": {"WFDictionaryFieldValueItems": items}, "WFSerializationType": "WFDictionaryFieldValue"}
+
+
+class Shortcut:
+    """Adds actions one by one. Each method that makes something returns it as a variable."""
+
+    def __init__(self, name):
+        self.name, self.actions, self.count = name, [], 0
+
+    def new_id(self):
+        self.count += 1
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"yawn/{self.name}/{self.count}")).upper()
+
+    def add(self, identifier, **parameters):
+        self.actions.append({"WFWorkflowActionIdentifier": "is.workflow.actions." + identifier,
+                             "WFWorkflowActionParameters": parameters})
+
+    def make(self, output, identifier, **parameters):
+        uid = self.new_id()
+        self.add(identifier, UUID=uid, CustomOutputName=output, **parameters)
+        return {"Type": "ActionOutput", "OutputUUID": uid, "OutputName": output}
+
+    def note(self, words):
+        self.add("comment", WFCommentActionText=words)
+
+    def set(self, name, value):
+        self.add("setvariable", WFVariableName=name, WFInput=alone(value))
+
+    def set_text(self, name, *parts):
+        self.set(name, self.write(name, *parts))
+
+    def write(self, output, *parts):
+        return self.make(output, "gettext", WFTextActionText=text(*parts))
+
+    def sha256(self, output, *parts):
+        return self.make(output, "hash", WFHashType="SHA256", WFInput=alone(self.write(output + " text", *parts)))
+
+    def proof(self, output, key, *message):
+        return self.sha256(output, key, self.sha256("Inner hash", key, *message))
+
+    def match(self, output, value, pattern):
+        return self.make(output, "text.match", text=text(value), WFMatchTextPattern=pattern, WFMatchTextCaseSensitive=True)
+
+    def replace(self, output, value, pattern, new):
+        return self.make(output, "text.replace", WFInput=text(value), WFReplaceTextFind=pattern, WFReplaceTextReplace=new,
+                         WFReplaceTextRegularExpression=True, WFReplaceTextCaseSensitive=True)
+
+    def lookup(self, output, dictionary, *key):
+        return self.make(output, "getvalueforkey", WFGetDictionaryValueType="Value", WFInput=alone(dictionary),
+                         WFDictionaryKey=text(*key))
+
+    def dictionary(self, output, table):
+        return self.make(output, "dictionary", WFItems=fields(*((k, v, TEXT) for k, v in table.items())))
+
+    def when(self, variable, test, *value):
+        return Condition(self, variable, test, value)
+
+    def workflow(self, opens=()):
+        result = {
+            "WFWorkflowClientVersion": "5037.0.19",
+            "WFWorkflowMinimumClientVersion": 900,
+            "WFWorkflowMinimumClientVersionString": "900",
+            "WFWorkflowIcon": {"WFWorkflowIconStartColor": 4274264319, "WFWorkflowIconGlyphNumber": 59511},
+            "WFWorkflowTypes": [],
+            "WFQuickActionSurfaces": [],
+            "WFWorkflowInputContentItemClasses": ["WFStringContentItem"],
+            "WFWorkflowOutputContentItemClasses": [],
+            "WFWorkflowHasShortcutInputVariables": any("ExtensionInput" in repr(a) for a in self.actions),
+            "WFWorkflowHasOutputFallback": False,
+            "WFWorkflowImportQuestions": [],
+            "WFWorkflowActions": self.actions,
+        }
+        if opens:
+            # Only "opened". Closing must send nothing, so there is no reason to run at all then.
+            result["WFWorkflowTriggers"] = [{
+                "WFTriggerIdentifier": "WFAppInFocusTrigger",
+                "WFTriggerUUID": self.new_id(),
+                "WFTriggerSerializedParameters": {
+                    "WFAppState": "opened",
+                    "WFSelectedApps": [{"Name": n, "BundleIdentifier": b, "TeamIdentifier": t} for n, b, t in opens],
+                },
+            }]
+        return result
+
+
+class Condition:
+    """An If block:  with s.when(x, "is", "yes"): ...   Add `.otherwise()` inside it for the other half."""
+    CODES = {"is": 4, "is not": 5, "has value": 100}
+
+    def __init__(self, shortcut, variable, test, value):
+        self.s, self.group = shortcut, shortcut.new_id()
+        self.start = {"WFCondition": self.CODES[test], "WFInput": {"Type": "Variable", "Variable": alone(variable)}}
+        if value:
+            self.start["WFConditionalActionString"] = text(*value)
+
+    def part(self, mode, **more):
+        self.s.add("conditional", GroupingIdentifier=self.group, WFControlFlowMode=mode, **more)
+
+    def __enter__(self):
+        self.part(0, **self.start)
+        return self
+
+    def otherwise(self):
+        self.part(1)
+
+    def __exit__(self, *_):
+        self.part(2, UUID=self.s.new_id())
+
+
+# --- The steps ---
+
+def pairing_file(s):
+    """The file itself, or nothing when it isn't there. The Shortcuts folder is the one in iCloud Drive."""
+    return s.make("Pairing file", "documentpicker.open", WFGetFilePath="yawn-pairing.json", WFFileErrorIfNotFound=False,
+                  WFFile={"displayName": "Shortcuts", "filename": "Shortcuts",
+                          "fileLocation": {"WFFileLocationType": "Shortcuts", "relativeSubpath": ""}})
+
+
+def read_time(s, now):
+    """Sets Time to Unix time in whole seconds, in Western digits whatever region the phone is set to."""
+    seconds = s.make("Seconds", "gettimebetweendates", WFTimeUntilFromDate=text("1970-01-01T00:00:00Z"),
+                     WFInput=text(now), WFTimeUntilUnit="Seconds")
+    s.set("Time", s.match("Western time", seconds, "^[0-9]{10}"))
+    with s.when(named("Time"), "has value") as block:
+        block.otherwise()
+        fixed = seconds
+        for digit, others in enumerate(DIGITS):
+            fixed = s.replace("Digits", fixed, f"[{others}]", str(digit))
+        s.set("Time", s.match("Fixed time", fixed, "^[0-9]{10}"))
+
+
+def make_nonce(s):
+    """32 hex characters, new every time. It only has to be unused, not secret, so the time and one number are enough."""
+    number = s.make("Random", "number.random", WFRandomNumberMinimum=0, WFRandomNumberMaximum=999999999)
+    return s.match("Nonce", s.sha256("Random hash", named("Time"), "-", number), "^[0-9a-f]{32}")
+
+
+def show_status(s, body):
+    # The defaults after the real reply are only reached when the Mac left something out.
+    plain = s.replace("Reply without spaces", body, r"\s+", "")
+    full = s.write("Reply with defaults", plain, '"awake":true"battery":?"charging":false"agents":[]"lastSleep":"unknown"')
+    words = s.dictionary("Words", STATUS)
+
+    def say(name, pattern):
+        return s.lookup(name.title(), words, s.replace(name, full, f"^.*?{pattern}.*$", f"{name}=$1"))
+
+    awake = say("awake", '"awake":(true|false)')
+    battery = s.replace("Battery", full, r'^.*?"battery":([0-9?]+).*$', "$1")
+    charging = say("charging", '"charging":(true|false)')
+    s.set("Rest", s.write("Working", say("agents", r'"agents":\[([^\]]*)\]'), say("slept", '"lastSleep":"([A-Za-z]+)"')))
+    with s.when(awake, "is", STATUS["awake=false"]):
+        s.set_text("Rest", CANT_STAY)
+    s.add("notification", WFNotificationActionTitle=text(awake), WFNotificationActionSound=False,
+          WFNotificationActionBody=text("Battery ", battery, "%", charging, ". ", named("Rest")))
+
+
+def wake_mac(name):
+    """Whatever can wait comes after the request, because every step before it keeps the Mac asleep a little longer."""
+    s = Shortcut(name)
+    s.note("Press it to wake your Mac. If its automation is on, opening Claude or ChatGPT wakes your Mac too.\n\n"
+           "It reads yawn-pairing.json, which Yawn on your Mac saved in the Shortcuts folder in iCloud Drive.\n\n"
+           "On iOS 26 and older you can make the automation yourself: have it run Wake Mac with any text as input, "
+           "and it stays quiet.")
+    pairing = pairing_file(s)
+    with s.when(pairing, "has value") as has_file:
+        url, key, relay_pass, region, lane = (s.lookup(k, pairing, k) for k in ("url", "key", "pass", "region", "lane"))
+        good = s.match("Good pairing", s.write("All of it", url, "\n", key, "\n", relay_pass, "\n", region, "\n", lane),
+                       r"^https://[A-Za-z0-9.:-]+\n[0-9a-f]{64}\n[0-9a-f]{64}\n(%s)?\n[a-z0-9-]{1,32}$" % "|".join(REGIONS))
+        with s.when(good, "has value") as is_good:
+            read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
+            with s.when(named("Time"), "has value") as has_time:
+                send_wake(s, url, key, relay_pass, region, lane)
+                has_time.otherwise()
+                s.set_text("Problem", BAD_CLOCK)
+            is_good.otherwise()
+            s.set_text("Problem", NOT_PAIRED)
+        has_file.otherwise()
+        s.set_text("Problem", NOT_PAIRED)
+
+    s.set_text("Quiet", "no")
+    for started_by in (OPENED_APP, SHORTCUT_INPUT):  # both are empty when someone presses the button
+        with s.when(started_by, "has value"):
+            s.set_text("Quiet", "yes")
+    with s.when(named("Problem"), "is", "none") as worked:
+        with s.when(named("Quiet"), "is", "no"):
+            show_status(s, named("Reply body"))
+        worked.otherwise()
+        with s.when(named("Quiet"), "is", "no") as pressed:
+            s.add("alert", WFAlertActionTitle="Couldn't wake your Mac", WFAlertActionMessage=text(named("Problem")),
+                  WFAlertActionCancelButtonShown=False)
+            pressed.otherwise()
+            # Opening the app often is normal, and the Mac was just told to wake, so that one stays quiet.
+            with s.when(named("Problem"), "is not", TOO_MANY):
+                s.add("notification", WFNotificationActionTitle="Couldn't wake your Mac", WFNotificationActionSound=False,
+                      WFNotificationActionBody=text(named("Problem")))
+    return s.workflow(opens=APPS)
+
+
+def send_wake(s, url, key, relay_pass, region, lane):
+    """Sets Problem to "none" and Reply body to the Mac's answer, or Problem to what went wrong."""
+    time, nonce = named("Time"), make_nonce(s)
+    proof = s.proof("Proof", key, "yawn1\nwake\n", time, "\n", nonce, "\n", lane)
+    answer = s.make("Answer", "downloadurl", WFURL=text(url, "/send?region=", region), WFHTTPMethod="POST",
+                    WFHTTPHeaders=fields(("Authorization", text("Bearer ", relay_pass), TEXT)), ShowHeaders=True,
+                    WFHTTPBodyType="JSON",
+                    WFJSONValues=fields(("v", "1", NUMBER), ("type", "wake", TEXT), ("ts", text(time), NUMBER),
+                                        ("nonce", text(nonce), TEXT), ("lane", text(lane), TEXT), ("proof", text(proof), TEXT)))
+    s.set_text("Problem", NO_SERVER)
+    # An error page isn't JSON, and reading it as a dictionary would stop the shortcut.
+    with s.when(s.match("Is JSON", s.write("Answer text", answer), r'^\s*\{[\s\S]*"ok"'), "has value"):
+        reply = s.lookup("Reply", answer, "reply")
+        with s.when(reply, "has value") as answered:
+            s.set_text("Problem", BAD_REPLY)
+            body = s.lookup("Body", reply, "body")
+            theirs = s.lookup("Their proof", reply, "proof")
+            ours = s.proof("Expected proof", key, "yawn1-reply\n", nonce, "\n", body)
+            with s.when(ours, "is", theirs):
+                s.set("Reply body", body)
+                s.set_text("Problem", "none")
+            answered.otherwise()
+            reason = s.lookup("Reason", s.dictionary("Reasons", {"error=" + k: v for k, v in ERRORS.items()}),
+                              "error=", s.lookup("Error", answer, "error"))
+            with s.when(reason, "has value"):
+                s.set("Problem", reason)
+
+
+def phone_check(name):
+    """Shows what this iPhone gets for the protocol's test vector. Uses no real key and no network."""
+    s = Shortcut(name)
+    key = s.write("Test key", "".join(f"{n:02x}" for n in range(32)))
+    test = s.proof("Test proof", key, "yawn1\nwake\n1800000000\n00112233445566778899aabbccddeeff\nmain")
+    s.set_text("Proof result", "WRONG")
+    with s.when(test, "is", "f94de39d212a14ab187a54c6024e4ce9b77298f277519ca025c53ba6564b220d"):
+        s.set_text("Proof result", "right")
+    read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
+    results = [("Time", named("Time"), "right", "WRONG"), ("Random code", make_nonce(s), "right", "WRONG"),
+               ("File from your Mac", pairing_file(s), "found", "not found")]
+    lines = ["Proof: ", named("Proof result")]
+    for label, value, good, bad in results:
+        s.set_text(label + " result", bad)
+        with s.when(value, "has value"):
+            s.set_text(label + " result", good)
+        lines += [f"\n{label}: ", named(label + " result")]
+    s.add("showresult", Text=text(*lines))
+    return s.workflow()
+
+
+SHORTCUTS = {
+    "Wake Mac": wake_mac,
+    "Yawn Phone Check": phone_check,
+}
+
+
+def main():
+    (HERE / "build").mkdir(exist_ok=True)
+    for name, make in SHORTCUTS.items():
+        unsigned = HERE / "build" / f"{name}.unsigned.shortcut"
+        unsigned.write_bytes(plistlib.dumps(make(name), fmt=plistlib.FMT_BINARY))
+        print("Wrote", unsigned.relative_to(HERE))
+        if "--sign" in sys.argv[1:]:
+            signed = HERE / f"{name}.shortcut"
+            subprocess.run(["shortcuts", "sign", "--mode", "anyone", "--input", unsigned, "--output", signed], check=True)
+            print("Signed", signed.relative_to(HERE))
+
+
+if __name__ == "__main__":
+    main()
