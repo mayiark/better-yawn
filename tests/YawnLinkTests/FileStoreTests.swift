@@ -31,6 +31,17 @@ import Testing
         #expect(try store().load() == nil && FileManager.default.contentsOfDirectory(atPath: folder.path) == [])
     }
 
+    @Test func theNextOnesAreKeptBesideThem() throws {
+        defer { cleanUp() }
+        let next = FileStore(folder: folder, name: FileStore.nextName) { "MAC-ONE" }, new = try Secrets.random()
+        try store().save(secrets)
+        try next.save(new)
+        #expect(try store().load() == secrets && next.load() == new)
+        #expect(try mode(folder.appending(path: FileStore.nextName)) == 0o600)
+        try next.delete()
+        #expect(try store().load() == secrets && next.load() == nil)
+    }
+
     @Test func neverWritesThroughALink() throws {
         defer { cleanUp() }
         let other = root.appending(path: "other"), elsewhere = root.appending(path: "elsewhere")

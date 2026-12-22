@@ -17,7 +17,12 @@ private final class MemoryStore: SecretStore {
         if slowNext.withLock({ slow in defer { slow = false }; return slow }) { usleep(200_000) }
         return found
     }
-    func save(_ new: Secrets) { secrets.withLock { $0 = new } }
+    /// Holds up the next `save`.
+    let slowSave = OSAllocatedUnfairLock(initialState: false)
+    func save(_ new: Secrets) {
+        if slowSave.withLock({ slow in defer { slow = false }; return slow }) { usleep(500_000) }
+        secrets.withLock { $0 = new }
+    }
     func delete() { secrets.withLock { $0 = nil } }
 }
 
@@ -41,7 +46,7 @@ private actor Events {
 }
 
 private final class Setup {
-    let relay: LocalRelay, folder: URL, store = MemoryStore(), link: PhoneLink, events: Events
+    let relay: LocalRelay, folder: URL, store = MemoryStore(), next = MemoryStore(), link: PhoneLink, events: Events
     let slept = OSAllocatedUnfairLock(initialState: 0.0), awake = OSAllocatedUnfairLock(initialState: 0.0)
 
     init(secure: Bool = false, trusted: Bool = true) throws {
@@ -52,7 +57,7 @@ private final class Setup {
         clock.now = { [slept, real = clock.now] in slept.withLock { $0 } + real() }
         clock.asleep = { [slept] in slept.withLock { $0 } }
         clock.awake = { [awake, real = clock.awake] in awake.withLock { $0 } + real() }
-        link = try PhoneLink(relay: secure ? relay.secure : relay.plain, pairingFolder: folder, supportFolder: folder, store: store,
+        link = try PhoneLink(relay: secure ? relay.secure : relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: next,
                              clock: clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.2)
         events = Events(link.events())
     }
@@ -190,7 +195,7 @@ private final class Setup {
 
         // The app restarts, and a lying relay sends the same message once more.
         await s.link.stop()
-        let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store)
+        let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store, next: s.next)
         let events = Events(link.events())
         await link.start { _ in PhoneReply(battery: 1, charging: false, agents: [], lastSleep: nil) }
         try await events.connected(1)
@@ -284,9 +289,107 @@ private final class Setup {
     @Test func failedFileKeepsTheOldPair() async throws {
         let store = MemoryStore(), old = try Secrets.random(), nowhere = URL(filePath: "/nonexistent/yawn")
         store.save(old)
-        let link = try PhoneLink(relay: URL(string: "https://relay.invalid")!, pairingFolder: nowhere, supportFolder: nowhere, store: store)
+        let link = try PhoneLink(relay: URL(string: "https://relay.invalid")!, pairingFolder: nowhere, supportFolder: nowhere, store: store, next: MemoryStore())
         await #expect(throws: (any Error).self) { try await link.pair(replacing: true) }
         #expect(try store.load() == old)
+    }
+
+    @Test func aFailedChangeGoesBackToTheOldPair() async throws {
+        let s = try Setup()
+        try await s.connect()
+        let old = try s.secrets, files = FileManager.default
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: s.folder.path)
+        await #expect(throws: PhoneLinkError.folderNotAllowed) { try await s.link.pair(replacing: true) }
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: s.folder.path)
+        #expect(try s.link.isPaired && s.secrets == old && s.next.load() == nil && PairingFile.key(in: s.folder) == old.key)
+        try await s.events.connected(2)
+        #expect(try await s.relay.send("wake", old).status == 200)
+    }
+
+    enum Moment: CaseIterable { case newOneSaved, fileWritten, newOneCounts }
+    /// Yawn is stopped in the middle of making a new key. Whatever the iPhone's file has then is what works, and nothing else.
+    @Test(arguments: Moment.allCases, [false, true]) func aStopInBetweenLeavesOneWorkingKey(moment: Moment, pairsFirst: Bool) async throws {
+        let s = try Setup()
+        try await s.link.pair()
+        let old = try s.secrets, new = try Secrets.random()
+        s.next.save(new)
+        if moment != .newOneSaved {
+            try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
+        }
+        if moment == .newOneCounts { s.store.save(new) }
+        let (works, refused) = moment == .newOneSaved ? (old, new) : (new, old)
+
+        let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store, next: s.next)
+        let events = Events(link.events())
+        if pairsFirst { try await link.pair() }
+        await link.start { _ in PhoneReply(battery: 1, charging: false, agents: [], lastSleep: nil) }
+        try await events.connected(1)
+        #expect(try s.secrets == works && s.next.load() == nil && PairingFile.key(in: s.folder) == works.key)
+        #expect(try await s.relay.send("wake", refused).status == 503)
+        #expect(try await s.relay.send("wake", works).status == 200)
+        #expect(await events.wakes == 1)
+        await link.stop()
+    }
+
+    @Test func aStopInTheVeryFirstPairingLeavesNothing() async throws {
+        let s = try Setup()
+        s.next.save(try .random())
+        await s.start()
+        #expect(try !s.link.isPaired && s.store.load() == nil && s.next.load() == nil)
+        try await s.link.pair()
+        try await s.events.connected(1)
+    }
+
+    /// Guessing could leave the Mac with a key the iPhone doesn't have.
+    @Test func waitsForTheFileThatDecides() async throws {
+        let s = try Setup(), file = s.folder.appending(path: PairingFile.name), new = try Secrets.random()
+        try await s.link.pair()
+        s.next.save(new)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)     // can't be read
+        await s.start()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try await !s.events.all.contains(.connected(true)) && s.next.load() == new)
+        try FileManager.default.removeItem(at: file)
+        try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
+        try await s.events.connected(1)
+        #expect(try s.secrets == new && s.next.load() == nil)
+    }
+
+    /// Writing to iCloud Drive can be slow. The old key is refused from the start.
+    @Test func theOldKeyStopsWorkingAtOnce() async throws {
+        let s = try Setup()
+        try await s.connect()
+        let old = try s.secrets, now = Int(Date().timeIntervalSince1970)
+        s.next.slowSave.withLock { $0 = true }
+        let link = s.link
+        async let change: Void = link.pair(replacing: true)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(try s.secrets == old, "still in the middle of it")
+        #expect(await s.events.all.last == .connected(false))
+        #expect(try await s.relay.send("wake", old).status == 503)
+        try await change
+        try await s.events.connected(2)
+        // Not even over the new connection.
+        s.relay.push(relayed(message("wake", key: old.key, ts: now)))
+        #expect(try await s.relay.send("wake", old).status == 503)
+        #expect(await s.events.wakes == 0)
+        #expect(try await s.relay.send("wake", s.secrets).status == 200)
+        #expect(await s.events.wakes == 1)
+    }
+
+    /// Whoever pressed with the old key hears nothing more once there is a new one.
+    @Test func aWakeOnItsWayGetsNoAnswerAfterwards() async throws {
+        let s = try Setup()
+        s.thinking = .milliseconds(600)
+        try await s.connect()
+        s.relay.push(relayed(message("wake", key: try s.secrets.key, ts: Int(Date().timeIntervalSince1970))))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(s.asked.withLock { $0.count } == 1)
+        try await s.link.pair(replacing: true)
+        try await s.events.connected(2)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(s.relay.answers == 0)
     }
 
     @Test func pairingAgainWorksOnceTheFolderIsThere() async throws {
@@ -333,7 +436,7 @@ private final class Setup {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         func mac(_ name: String) throws -> (link: PhoneLink, store: MemoryStore) {
             let store = MemoryStore()
-            return (try PhoneLink(relay: URL(string: "https://relay.invalid")!, pairingFolder: folder, supportFolder: folder.appending(path: name), store: store), store)
+            return (try PhoneLink(relay: URL(string: "https://relay.invalid")!, pairingFolder: folder, supportFolder: folder.appending(path: name), store: store, next: MemoryStore()), store)
         }
         let first = try mac("first"), second = try mac("second")
         try await first.link.pair()
@@ -682,7 +785,7 @@ private final class Setup {
         let folder = URL(filePath: "/nonexistent")
         for url in ["http://example.com", "ftp://127.0.0.1", "relay"] {
             #expect(throws: PhoneLinkError.badRelay) {
-                try PhoneLink(relay: URL(string: url)!, pairingFolder: folder, supportFolder: folder, store: MemoryStore())
+                try PhoneLink(relay: URL(string: url)!, pairingFolder: folder, supportFolder: folder, store: MemoryStore(), next: MemoryStore())
             }
         }
     }

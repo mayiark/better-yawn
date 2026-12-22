@@ -34,6 +34,10 @@ struct PairingFile: Codable, Equatable {
         let file = folder.appending(path: Self.name)
         try encoder.encode(self).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        // On the disk before anything counts on it.
+        let written = try FileHandle(forWritingTo: file)
+        try written.synchronize()
+        try written.close()
     }
 }
 
