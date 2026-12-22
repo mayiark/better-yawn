@@ -72,10 +72,10 @@ The relay never sends anything unprompted, because any packet can wake the Mac.
 
 The Mac ignores a message unless the type is allowed, the proof matches, `ts` is within 60 s and the nonce is new.
 After a wake its clock may be briefly wrong, so it judges `ts` against `forwarded` as well as its own clock and accepts if either is within 60 s.
-`forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app.
+`forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app. One limit remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
 The Mac may send at most 20 messages a minute; the relay closes a connection that sends more (code 4008). An error page that isn't JSON must be treated as "try again later", waiting longer each time.
 
-`body` is a JSON string with only: `awake` (bool), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `timeLimit`, `turnedOff`, or left out when unknown).
+`body` is a JSON string with only: `awake` (bool), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `timeLimit`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown). More reasons may be added, so ignore one you don't know.
 
 ## Test vector
 
