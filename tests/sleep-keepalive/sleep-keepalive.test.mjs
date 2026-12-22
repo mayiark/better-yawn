@@ -2,10 +2,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { NAME, arrivals, blocker, causeOf, clockWakes, compare, judge, leftovers, plainAddress, planned, readChip, readPacket, readRequests, refusal, schedule, verdict } from "./judge.mjs";
+import { NAME, arrivals, blockers, causeOf, clockWakes, compare, judge, leftovers, plainAddress, planned, readChip, readPacket, readRequests, refusal, schedule, serverProblem, verdict } from "./judge.mjs";
 import { startLocal } from "../server-wake/local-server.mjs";
 
 const here = import.meta.dirname;
@@ -148,11 +149,24 @@ test("the plans", () => {
   assert.ok(schedule("long", 0).at(-1).at <= 130 * M);
   for (const r of schedule("clock", 0, 270)) assert.equal((r.at / 1000) % 270, 135);
 });
-test("says why the Mac can't sleep", () => {
-  assert.equal(blocker('  "SleepDisabled" = No\n', false), null);
-  assert.match(blocker('  "SleepDisabled" = Yes\n', false), /keeps this Mac awake/);
-  assert.match(blocker('  "SleepDisabled" = No\n', true), /Quit Yawn/);
-  assert.match(blocker("", false), /can't be trusted/);
+test("says what keeps the Mac from sleeping, all at once", () => {
+  const no = '  "SleepDisabled" = No\n', yes = '  "SleepDisabled" = Yes\n', full = { charger: false, percent: 80 };
+  assert.deepEqual(blockers(no, false, full, true), []);
+  assert.match(blockers(yes, false)[0], /keeps this Mac awake/);
+  assert.match(blockers("", false)[0], /can't be trusted/);
+  const all = blockers(yes, true, { charger: true, percent: 60 }, true);
+  assert.equal(all.length, 2); // Yawn explains the blocked sleep
+  assert.match(all.join(), /Quit Yawn.*Unplug the charger/);
+  assert.match(blockers(no, false, { charger: true, percent: 15.9 }, true).join(), /at 15%.*Charge it to 20%, then unplug/);
+  assert.deepEqual(blockers(no, false, { charger: false, percent: 19.9 }), []); // it was enough when the test began
+});
+test("says what is wrong with the server", () => {
+  assert.match(serverProblem(404, "not_found"), /test mode is off/);
+  for (const [status, error] of [[404], [200], [403, "x"]]) assert.match(serverProblem(status, error), /isn't Yawn's server/);
+  assert.match(serverProblem(undefined, undefined, "TimeoutError"), /15 seconds/);
+  assert.match(serverProblem(undefined, undefined, "TypeError"), /can't be reached/);
+  assert.match(serverProblem(429, "rate_limited"), /too many/);
+  assert.match(serverProblem(503, "unavailable"), /has a problem/);
 });
 test("clock wakes: on time, missed, already awake", () => {
   const got = clockWakes([10 * M, 20 * M, 30 * M], [[5 * M, 10 * M + 1000], [15 * M, 24 * M]], []);
@@ -187,7 +201,7 @@ const start = (program, ...args) => {
   child.stdin.on("error", () => {});
   return it;
 };
-const until = async (check) => { for (let i = 0; !check(); i++) { assert.ok(i < 100, "took too long"); await wait(50); } };
+const until = async (check) => { for (let i = 0; !check(); i++) { assert.ok(i < 300, "took too long"); await wait(50); } };
 
 test("both real root programs build without warnings and refuse to run without root", async () => {
   for (const [name, ...args] of [["keep-root", "240"], ["clock-root", "270", "10"]]) {
@@ -241,11 +255,11 @@ test("clock-root cancels what it planned, however it is stopped", async () => {
 });
 
 const running = (folder) => { try { return execFileSync("/usr/bin/pgrep", ["-f", folder]).toString().trim(); } catch { return ""; } };
-const begin = async (mode, rounds, sign = "Ready.") => {
+const begin = async (mode, rounds, sign = "Ready.", { mac, url } = {}) => {
   const server = await startLocal();
   const file = path.join(dir, `${mode}-${Math.random()}.log`);
   const temp = fs.mkdtempSync(path.join(dir, "tmp-"));
-  const child = spawn(process.execPath, [path.join(here, "run.mjs"), mode, "--url", server.url, "--pretend", rounds, "--log", file], { env: { ...process.env, TMPDIR: temp } });
+  const child = spawn(process.execPath, [path.join(here, "run.mjs"), mode, "--url", url || server.url, "--pretend", rounds, "--log", file, ...(mac ? ["--tools", mac.tools] : [])], { env: { ...process.env, TMPDIR: temp } });
   const it = { child, server, file, temp, text: "", ended: new Promise((done) => child.on("close", done)) };
   for (const s of [child.stdout, child.stderr]) s.on("data", (d) => (it.text += d));
   for (let i = 0; !it.text.includes(sign); i++) { assert.ok(!child.exitCode && i < 300, it.text); await wait(50); }
@@ -277,7 +291,7 @@ test("the check ends by itself without waiting for a sleep", { timeout: 60_000 }
   const it = await begin("check", "root:60", "RESULT");
   try {
     assert.equal(await it.ended, 0, it.text);
-    assert.match(it.text, /RESULT: macOS accepts both[\s\S]*nothing is left behind/);
+    assert.match(it.text, /nothing is left behind[\s\S]*\nRESULT: macOS accepts both.*\n$/);
     assert.deepEqual(fs.readdirSync(it.temp), []);
   } finally { it.server.stop(); }
 });
@@ -298,7 +312,114 @@ test("all parts end when the test is stopped or crashes", { timeout: 60_000 }, a
       it.child.kill(signal);
       await it.ended;
       await until(() => !running(it.temp));
-      if (signal !== "SIGKILL") assert.match(it.text, /Stopped early[\s\S]*nothing is left behind/);
+      if (signal !== "SIGKILL") assert.match(it.text, /\nStopped[\s\S]*nothing is left behind/);
     } finally { it.server.stop(); }
   }
+});
+
+// Stand-ins for the macOS programs the test uses, so a whole evening can be tried in fast motion.
+function pretendMac(state = {}) {
+  const tools = fs.mkdtempSync(path.join(dir, "mac-"));
+  const mac = { tools, chip: [], state: { yawn: false, blocked: false, shut: false, charger: false, percent: 80, password: true, ...state } };
+  mac.set = (more = {}) => {
+    const now = Object.assign(mac.state, more), yes = (on) => (on ? "Yes" : "No");
+    const files = {
+      power: `  "SleepDisabled" = ${yes(now.blocked)}\n  "AppleClamshellState" = ${yes(now.shut)}\n`,
+      battery: `  "ExternalConnected" = ${yes(now.charger)}\n  "AppleRawCurrentCapacity" = ${now.percent * 50}\n  "AppleRawMaxCapacity" = 5000\n  "Voltage" = 12000\n`,
+      yawn: now.yawn ? "" : null, wrong: now.password ? null : "", chip: mac.chip.join("\n") + "\n",
+      bonjour: [...bonjour("keep-root", "R1", "aaaa=="), ...bonjour("keep-user", "R2", "bbbb==")].map((l) => line("12:00:00.1", l)).join("\n") + "\n",
+    };
+    for (const [name, text] of Object.entries(files)) {
+      const at = path.join(tools, name);
+      if (text === null) fs.rmSync(at, { force: true });
+      else { fs.writeFileSync(at + ".new", text); fs.renameSync(at + ".new", at); }
+    }
+  };
+  const programs = {
+    sudo: '[ -e "$here/wrong" ] && { echo "sudo: 3 incorrect password attempts" >&2; exit 1; }; shift 2; exec "$@"',
+    pgrep: '[ -e "$here/yawn" ]',
+    ioreg: 'case "$*" in *AppleSmartBattery*) cat "$here/battery";; *) cat "$here/power";; esac',
+    log: 'case "$*" in *mDNSResponder*) cat "$here/bonjour";; *) cat "$here/chip";; esac',
+    networksetup: 'printf "Hardware Port: Wi-Fi\\nDevice: lo0\\n"',
+    pmset: ":",
+  };
+  for (const [name, text] of Object.entries(programs)) fs.writeFileSync(path.join(tools, name), `#!/bin/sh\nhere="$(dirname "$0")"\n${text}\n`, { mode: 0o755 });
+  mac.set();
+  return mac;
+}
+// "Asleep" with the lid closed, until a moment after the message to this connection comes.
+async function sleepUntil(it, mac, lane, ms) {
+  const kernel = (text) => mac.chip.push(JSON.stringify({ timestamp: new Date().toISOString(), eventMessage: text }));
+  const { sockets } = [...it.server.macs.values()][0];
+  mac.set({ shut: true });
+  it.child.kill("SIGSTOP");
+  for (const { remotePort } of sockets.values()) {
+    kernel("fHandoff data: timeout: 180, kas");
+    kernel(`fHandoff data: l[192.0.2.5/${remotePort}] r[203.0.113.7/443], seq`);
+  }
+  await wait(ms);
+  kernel(`Wake reason<E_RX_IP_PACKET:2> <${packet(sockets.get(lane).remotePort)}>`);
+  mac.set();
+  it.child.kill("SIGCONT");
+}
+const lastLine = (it) => it.text.trimEnd().split("\n").at(-1);
+
+test("an evening where everything is in the way at first", { timeout: 90_000 }, async () => {
+  const mac = pretendMac({ yawn: true, blocked: true, charger: true, percent: 15 });
+  const it = await begin("long", "root:7,user:15", "Before the test can start", { mac });
+  try {
+    assert.match(it.text, /- Quit Yawn.*\n- The battery is at 15%.*\nThe test goes on by itself/);
+    assert.doesNotMatch(it.text, /password/);
+    mac.set({ yawn: false });
+    await until(() => /Still to do:\n- Something keeps this Mac awake/.test(it.text));
+    mac.set({ blocked: false, percent: 21 });
+    await until(() => /Still to do:\n- Unplug the charger/.test(it.text));
+    mac.set({ charger: false });
+    await until(() => /Good, that's all\.[\s\S]*Keep the lid open[\s\S]*password[\s\S]*Ready\. Close the lid now/.test(it.text));
+    await until(() => /The lid is still open, so the test waits/.test(it.text));
+    await wait(1500); // it waits as long as it takes
+    await sleepUntil(it, mac, "root", 7500);
+    await wait(500);
+    mac.set({ shut: false, charger: true });
+    await until(() => /The charger is plugged in[\s\S]*The lid is open, and messages only count/.test(it.text));
+    mac.set({ charger: false });
+    await sleepUntil(it, mac, "user", 7000);
+    assert.equal(await it.ended, 0, it.text);
+    assert.match(it.text, /root +PASS +woke the Mac[\s\S]*user +PASS +woke the Mac/);
+    assert.match(lastLine(it), /^DOES YAWN NEED ROOT FOR THIS\? NOT KNOWN YET/); // no wait was long enough
+    assert.deepEqual(fs.readdirSync(it.temp), []);
+  } finally { it.server.stop(); }
+});
+test("Control-C shows what came so far, and a second one ends it", { timeout: 60_000 }, async () => {
+  const mac = pretendMac(), it = await begin("long", "root:4,user:60", "Ready.", { mac });
+  try {
+    await sleepUntil(it, mac, "root", 4500);
+    await wait(500);
+    it.child.kill("SIGINT");
+    assert.equal(await it.ended, 1);
+    assert.match(it.text, /You stopped the test\. This is what came so far\.[\s\S]*root +PASS[\s\S]*nothing is left behind/);
+    assert.match(lastLine(it), /NOT KNOWN YET/);
+  } finally { it.server.stop(); }
+});
+test("what can go wrong before it starts is said in plain words, and the last line is always the answer", { timeout: 60_000 }, async () => {
+  const web = http.createServer((_, answer) => answer.writeHead(404).end("<html>")), off = http.createServer((_, answer) => answer.writeHead(404).end('{"error":"not_found"}'));
+  for (const s of [web, off]) await new Promise((done) => s.listen(0, "127.0.0.1", done));
+  const at = (s) => `http://127.0.0.1:${s.address().port}`;
+  try {
+    for (const [more, words] of [
+      [{ mac: pretendMac({ password: false }) }, /Stopped: the password was wrong/],
+      [{ mac: pretendMac(), url: at(web) }, /isn't Yawn's server/],
+      [{ mac: pretendMac(), url: at(off) }, /test mode is off/],
+      [{ mac: pretendMac(), url: "http://127.0.0.1:1" }, /can't be reached/],
+    ]) {
+      const it = await begin("long", "root:60", "Saved to", more);
+      assert.equal(await it.ended, 1);
+      it.server.stop();
+      assert.match(it.text, words);
+      assert.match(it.text, /nothing is left behind/);
+      assert.equal(lastLine(it), "DOES YAWN NEED ROOT FOR THIS? NOT KNOWN YET. The test didn't finish. Run the same command again.");
+      if (more.url) assert.doesNotMatch(it.text, /password/); // noticed before anybody types one
+      assert.deepEqual(fs.readdirSync(it.temp), []);
+    }
+  } finally { web.close(); off.close(); }
 });

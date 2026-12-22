@@ -5,6 +5,7 @@ import { readSleepLog } from "../battery/sleep-log.mjs";
 export const LIMIT = 5;        // seconds from "server sends" to "the Mac has answered"
 export const ROUTER = 5;       // minutes; some routers forget a quiet connection soon after that
 export const QUIET = 10;       // minutes; so a message after this long proves that the chip kept it alive
+export const LOW = 20;         // percent; the test uses one or two, and this keeps well away from nearly empty
 export const CLOCK_WAKES = 10; // in the backup test
 export const NAME = "sh.starlit.yawn.test"; // the same as in clock-root.c
 
@@ -27,12 +28,25 @@ export function schedule(mode, start, every = 270) {
   throw new Error("unknown mode");
 }
 
-// Why the Mac couldn't sleep now, or null. `power` is ioreg's text about IOPMrootDomain.
-export function blocker(power, yawnIsOpen) {
-  if (yawnIsOpen) return "Yawn is open, and it keeps this Mac awake while Claude or Codex works. Click Yawn in the menu bar and choose Quit Yawn. Open it again after the test.";
-  if (/"SleepDisabled" = Yes/.test(power)) return "Something keeps this Mac awake even with the lid closed (SleepDisabled is Yes). If you just quit Yawn, wait a few seconds. Otherwise quit the app that does it.";
-  if (!/"SleepDisabled" = No/.test(power)) return "macOS doesn't say whether this Mac may sleep, so the test can't be trusted.";
-  return null;
+// What has to change before this Mac can sleep. `power` is ioreg's text about IOPMrootDomain. `battery` is left out
+// while the test runs, and only `first` needs it to be full enough.
+export function blockers(power, yawnIsOpen, battery, first) {
+  const list = [], low = first && battery?.percent < LOW;
+  if (yawnIsOpen) list.push("- Quit Yawn: click it in the menu bar and choose Quit Yawn. It keeps this Mac awake while an agent works.");
+  else if (/"SleepDisabled" = Yes/.test(power)) list.push("- Something keeps this Mac awake even with the lid closed. If you just quit Yawn, wait a few seconds. Otherwise quit the app that does it.");
+  else if (!/"SleepDisabled" = No/.test(power)) list.push("- macOS doesn't say whether this Mac may sleep, so the test can't be trusted. Restart the Mac.");
+  if (low) list.push(`- The battery is at ${Math.floor(battery.percent)}%, and macOS sleeps differently when it is nearly empty. Charge it to ${LOW}%, then unplug the charger.`);
+  else if (battery?.charger) list.push("- Unplug the charger.");
+  return list;
+}
+
+// What to tell the user when the server didn't answer as it should. `error` is its own word for it.
+export function serverProblem(status, error, why) {
+  if (status === undefined) return why === "TimeoutError" ? "the server didn't answer within 15 seconds. Check the Wi-Fi, or try later" : "the server can't be reached. Check the Wi-Fi and the address after --url";
+  if (status === 404 && error === "not_found") return "this is Yawn's server, but its test mode is off, so it can't send test messages";
+  if (error === "rate_limited") return "the server got too many requests. Wait two minutes";
+  if (status >= 500) return `the server has a problem (${status}). Try later`;
+  return "the address after --url isn't Yawn's server";
 }
 
 // The first bytes of the packet that woke the Mac: who sent it and, for IPv4, to which of our ports.
@@ -182,10 +196,10 @@ export function compare(results, handed, mode) {
   const more = mode === "short" ? " The long test shows whether it lasts." : "";
   if (works(user)) {
     if (!results.some((r) => r.alone && r.result === "PASS")) return "PROBABLY NOT, but it only worked while the root part was asking too. Run it again.";
-    return `NO. It works without root, also after the root part had ended.${works(root) ? "" : " The root connection did worse this time, and that can't be because of root."}${more}`;
+    return `NO. It works without root, also after the root part had ended.${results.some((r) => r.lane === "root" && r.result === "FAIL") ? " The root connection did worse this time, and that can't be because of root." : ""}${more}`;
   }
   if (handed.user === false && handed.root) return "YES. macOS handed over the root connection and never the other one.";
-  if (!failed.length) return "NOT KNOWN YET. Too little was counted for the connection without root. Run it again.";
+  if (!failed.length) return "NOT KNOWN YET. Too little was counted for the connection without root. Run it again, and keep the lid closed until the time it says.";
   if (!works(root)) return "NOT KNOWN YET. Both connections had trouble or too little was counted, so this says nothing about root. Run it again, close to the router.";
   if (failed.every((r) => r.dropped)) return "NOT KNOWN YET. The connection without root only failed after the Wi-Fi itself had dropped. Run it again.";
   return user.startsWith("NO.") ? "YES. In the same test it worked with root and never without." : "MAYBE. It always worked with root and only sometimes without. Keep the root part, or run it again to be sure.";

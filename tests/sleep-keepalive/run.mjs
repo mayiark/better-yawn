@@ -22,8 +22,8 @@
 //
 // The root part needs the password. Both parts are keep-root.c (and clock-root.c for the backup way), built fresh
 // into a private folder that is deleted at the end. No power setting is changed, nothing is installed, and the end of
-// the run checks that nothing was left behind. To stop early: Control-C. The log holds times and results, no
-// addresses or network names.
+// the run checks that nothing was left behind. To stop early: Control-C, which still shows what came so far.
+// The log holds times and results, no addresses or network names.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -34,18 +34,22 @@ import { execFileSync, spawn } from "node:child_process";
 import { parseArgs } from "node:util";
 import { connect } from "../server-wake/ws.mjs";
 import { readBattery } from "../battery/sums.mjs";
-import { CLOCK_WAKES, arrivals, blocker, clockWakes, compare, judge, lanesOf, leftovers, readChip, readRequests, readSleepLog, refusal, schedule, verdict } from "./judge.mjs";
+import { CLOCK_WAKES, arrivals, blockers, clockWakes, compare, judge, lanesOf, leftovers, readChip, readRequests, readSleepLog, refusal, schedule, serverProblem, verdict } from "./judge.mjs";
 
 const { values: o, positionals: [mode] } = parseArgs({ allowPositionals: true, options: {
   url: { type: "string" }, every: { type: "string", default: "180" }, clock: { type: "string", default: "270" },
   region: { type: "string", default: "" }, log: { type: "string" },
-  // Only for the self-test: no root, no checks of this Mac, and a much shorter run.
-  pretend: { type: "string" },
+  // Only for the self-test: no root and a much shorter run. Without `tools`, a folder with stand-ins for macOS's own
+  // programs, this Mac isn't checked at all.
+  pretend: { type: "string" }, tools: { type: "string" },
 } });
-const every = Number(o.every), clockEvery = Number(o.clock), pretend = o.pretend !== undefined;
+const every = Number(o.every), clockEvery = Number(o.clock), pretend = o.pretend !== undefined, bare = pretend && !o.tools;
 const quit = (text) => { console.error(text); process.exit(1); };
 if (!["check", "short", "long", "clock"].includes(mode)) quit("Use one of: check, short, long, clock. The top of run.mjs explains them.");
 if (!o.url) quit("Add --url https://<server>");
+let server;
+try { server = new URL(/^https?:\/\//.test(o.url) ? o.url : `https://${o.url}`); } catch { quit("What comes after --url isn't an address. It looks like https://name.example.com"); }
+if (!pretend) server.protocol = "https:";
 if (!(every >= 60 && every <= 900) || !(clockEvery >= 60 && clockEvery <= 600)) quit("--every is 60 to 900, --clock is 60 to 600.");
 if (process.getuid() === 0) quit("Run it without sudo. It asks for the password itself, for the root part only.");
 
@@ -59,39 +63,46 @@ const save = (text) => fs.appendFileSync(file, text + "\n");
 const out = (text = "") => { console.log(text); save(text); };
 const note = (text) => save(`${clock(Date.now())} ${text}`);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-const read = (command, ...args) => execFileSync(command, args, { maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "ignore"] }).toString();
-const powerState = () => pretend ? { settings: "", sched: "" } : { settings: read("/usr/bin/pmset", "-g", "custom"), sched: read("/usr/bin/pmset", "-g", "sched") };
-const battery = () => pretend ? null : readBattery(read("/usr/sbin/ioreg", "-rn", "AppleSmartBattery", "-d", "1"));
+const tool = (command) => pretend && o.tools ? path.join(o.tools, path.basename(command)) : command;
+const read = (command, ...args) => execFileSync(tool(command), args, { maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "ignore"] }).toString();
+const powerState = () => bare ? { settings: "", sched: "" } : { settings: read("/usr/bin/pmset", "-g", "custom"), sched: read("/usr/bin/pmset", "-g", "sched") };
+const battery = () => bare ? null : readBattery(read("/usr/sbin/ioreg", "-rn", "AppleSmartBattery", "-d", "1"));
 const secret = crypto.randomBytes(32).toString("hex"); // new for every run, never written down
 const auth = { Authorization: `Bearer ${secret}` };
-const api = async (route, init = {}) => {
-  const answer = await fetch(new URL(`${route}?region=${o.region}`, o.url), { ...init, headers: auth, signal: AbortSignal.timeout(15_000) });
-  const body = await answer.json();
-  if (!answer.ok) throw new Error(`${route}: ${answer.status} ${body.error}`);
-  return body;
+const api = async (route, init = {}, tries = 3) => {
+  for (let i = 1; ; i++) {
+    let status, body, why;
+    try {
+      const answer = await fetch(new URL(`${route}?region=${o.region}`, server), { ...init, headers: auth, signal: AbortSignal.timeout(15_000) });
+      body = await answer.json().catch(() => null);
+      status = answer.status;
+      if (answer.ok && body) return body;
+    } catch (e) { why = e.name; }
+    // Asking again doesn't help if this is the wrong server.
+    const final = status !== undefined && status !== 429 && status < 500;
+    if (final || i >= tries) throw Object.assign(new Error(serverProblem(status, body?.error, why)), { final });
+    await pause(2000);
+  }
 };
 
-if (!pretend) {
+if (!bare) {
   const { settings } = powerState();
   if (/tcpkeepalive\s+0/.test(settings)) quit("The setting tcpkeepalive is off on this Mac, so this can't work.");
   if (!battery()) quit("No battery found. The test is about a MacBook on battery.");
 }
 
-// Why the Mac couldn't sleep now, or null.
-let yawnWasOpen = false;
-function awakeBecause() {
-  if (pretend) return null;
+const thisMac = () => {
   let yawn = true;
   try { read("/usr/bin/pgrep", "-x", "Yawn"); } catch { yawn = false; }
-  yawnWasOpen ||= yawn;
-  return blocker(read("/usr/sbin/ioreg", "-r", "-d1", "-n", "IOPMrootDomain"), yawn);
-}
-async function untilItCanSleep() {
-  for (let told; !pretend; await pause(2000)) {
-    const problem = awakeBecause() || (battery()?.charger === false ? null : "Unplug the charger.");
-    if (!problem) return;
-    if (problem !== told) out(`${problem}\nThe test goes on by itself after that.`);
-    told = problem;
+  return { yawn, power: read("/usr/sbin/ioreg", "-r", "-d1", "-n", "IOPMrootDomain") };
+};
+async function untilItCanSleep(first) {
+  for (let told = ""; !bare; await pause(2000)) {
+    const { yawn, power } = thisMac(), problems = blockers(power, yawn, battery(), first).join("\n");
+    if (!problems && told) out("Good, that's all.");
+    if (!problems) return;
+    if (problems !== told) out(`\n${told ? "Still to do" : "Before the test can start"}:\n${problems}\nThe test goes on by itself after that.`);
+    told = problems;
   }
 }
 
@@ -107,8 +118,8 @@ function build(name, source = name, extra = []) {
 // `socket` is only for the part without root: the open connection it asks for.
 function start(program, args, onLine, socket) {
   const name = path.basename(program), root = socket === undefined;
-  const command = pretend || !root ? [program, ...args] : ["/usr/bin/sudo", "-k", "--", program, ...args];
-  if (!pretend && root) console.log(`This runs as root, so macOS asks for your password:\n  ${command.join(" ")}\n  (source: tests/sleep-keepalive/${name}.c)`);
+  const command = bare || !root ? [program, ...args] : [tool("/usr/bin/sudo"), "-k", "--", program, ...args];
+  if (!bare && root) console.log(`This runs as root, so macOS asks for your password:\n  ${command.join(" ")}\n  (source: tests/sleep-keepalive/${name}.c)`);
   const child = spawn(command[0], command.slice(1), { stdio: ["pipe", "pipe", "inherit", ...(root ? [] : [socket])] });
   const it = { name, root, child, alive: true, last: "" };
   parts.push(it);
@@ -116,7 +127,7 @@ function start(program, args, onLine, socket) {
   let text = "";
   it.ready = new Promise((yes, no) => {
     child.on("error", (e) => { it.alive = false; no(e); });
-    child.on("close", (code) => { it.alive = false; note(`${name} ended (${code})`); no(new Error(`${name} did not start: ${it.last || "wrong password?"}`)); });
+    child.on("close", (code) => { it.alive = false; note(`${name} ended (${code})`); no(new Error(it.last ? `${name} did not start: ${it.last}` : "the password was wrong or wasn't typed in time")); });
     child.stdout.on("data", (chunk) => {
       const lines = (text += chunk).split("\n");
       text = lines.pop();
@@ -140,7 +151,10 @@ const requestsSince = (ms, program) => readRequests(read("/usr/bin/log", "show",
 // ---- the connections ----
 const sleeps = [], ports = [], contacts = Object.fromEntries(LANES.map((l) => [l, []]));
 const said = { root: [], user: [] }; // every line from keep-root and keep-user after "ready"
-let last = Date.now(), rounds = [], offset = 0, keeper, userProgram, rootEnded, heldSince, looked = 0, closing = false;
+let last = Date.now(), rounds = [], until, offset = 0, keeper, userProgram, rootEnded, closing = false;
+let looked = 0, heldSince, lidWasClosed = false, openSince, chargerSeen = false; // what look() saw
+let running = false, stopped; // why the test ended early
+let began, answer; // began: when it said "Ready". answer: the last line of the run
 
 // ws.mjs doesn't hand out its socket or take an address type, so both are caught while it connects.
 function open(address, options) {
@@ -156,7 +170,7 @@ function open(address, options) {
 class Lane {
   constructor(name) { this.name = name; this.open(); }
   open() {
-    const url = new URL(`/mac?lane=${this.name}&region=${o.region}`, o.url);
+    const url = new URL(`/mac?lane=${this.name}&region=${o.region}`, server);
     url.protocol = url.protocol.replace("http", "ws");
     this.up = false;
     this.got = new Set();
@@ -183,15 +197,16 @@ class Lane {
         if (this.link !== link || closing || this.retired) return;
         clearTimeout(this.timer);
         note(`${this.name}: lost (${why})`);
+        // Not faster, because the server only takes so many tries a minute.
+        setTimeout(() => closing || this.retired || this.open(), this.up ? 1000 : 5000);
         this.up = false;
-        setTimeout(() => closing || this.retired || this.open(), 1000);
       },
     });
     Object.assign(this, { link, socket });
   }
   handOver() {
     const s = this.socket;
-    if (!this.up || closing || this.retired) return;
+    if (!this.up || closing || stopped || this.retired) return;
     if (this.name === "root") keeper.child.stdin.write(`${s.localAddress} ${s.localPort} ${s.remoteAddress} ${s.remotePort}\n`);
     if (this.name !== "user") return;
     this.keeper?.child.stdin.end();
@@ -237,6 +252,32 @@ function tick() {
   last = now;
 }
 
+// Says once what would spoil the test while it runs.
+async function look() {
+  if (bare || Date.now() - looked < (pretend ? 500 : 5000)) return;
+  looked = Date.now();
+  let mac, charger;
+  try { mac = thisMac(); charger = battery()?.charger; } catch { return; }
+  const shut = /"AppleClamshellState" = Yes/.test(mac.power), [why] = blockers(mac.power, mac.yawn);
+  if (why && !heldSince) { heldSince = looked; out(`\n${clock(looked)} This Mac can't sleep now, so the messages don't count:\n${why}`); }
+  if (charger && !chargerSeen) { chargerSeen = true; out(`\n${clock(looked)} The charger is plugged in. Please unplug it.`); }
+  if (mode === "clock") return;
+  if (shut) { lidWasClosed = true; openSince = null; return; }
+  const soon = pretend ? 2000 : 60_000;
+  // Left open it may still fall asleep by itself, and then the test runs as planned.
+  if (!lidWasClosed && !sleeps.length && rounds[0].at - offset - looked < soon) {
+    if (openSince === undefined) out(`\nThe lid is still open, so the test waits. It starts when you close the lid, and takes ${Math.floor((until - began) / 3_600_000)} h ${Math.round((until - began) / 60_000) % 60} min.`);
+    openSince = null;
+    await plan(looked).catch((e) => note(e.message)); // then the next look tries again
+  }
+  if (!lidWasClosed || until - looked < soon) return;
+  if (openSince === null) openSince = looked;
+  else if (openSince && looked - openSince > (pretend ? 1000 : 15_000)) {
+    openSince = undefined;
+    out(`\n${clock(looked)} The lid is open, and messages only count while this Mac sleeps. Close it again and open it after ${clock(until)}.\nTo stop and see what came so far, press Control-C.`);
+  }
+}
+
 // ---- ending ----
 let finished;
 function cleanUp() {
@@ -248,11 +289,16 @@ function cleanUp() {
     problems.push(...leftovers(before, powerState(), Date.now()));
     out();
     out(problems.length ? "PLEASE FIX THIS:\n" + problems.join("\n") : "Checked: the root part has ended, nothing is left behind, and the power settings are as before.");
-    if (yawnWasOpen && mode !== "check") out("You can open Yawn again.");
+    if (mode !== "check") out("If you quit Yawn for this, you can open it again.");
+    console.log(`Saved to: ${file}`);
+    const again = " Run the same command again.";
+    if (mode === "check") out(`\nRESULT: ${answer || `NOT KNOWN YET. The check didn't finish.${again}`}`);
+    else if (mode !== "clock") out(`\nDOES YAWN NEED ROOT FOR THIS? ${answer || `NOT KNOWN YET. The test didn't finish.${again}`}`);
     return problems.length;
   })());
 }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => {
+  if (signal === "SIGINT" && running && !stopped) { stopped = "You stopped the test."; return; } // main() goes on with what came so far
   try { if (!finished) out("\nStopped early."); await cleanUp(); } finally { process.exit(130); }
 });
 
@@ -262,14 +308,23 @@ process.on("uncaughtException", async (e) => {
 });
 
 let bad = 0;
-try { await main(); } catch (e) { if (!finished) out(`\nStopped: ${e.message}`); bad = 1; }
+try { await main(); } catch (e) { if (!finished) out(`\nStopped: ${e.message}.`); bad = 1; }
 bad += await cleanUp();
-console.log(`Saved to: ${file}`);
-process.exit(bad ? 1 : 0);
+process.exit(bad || stopped ? 1 : 0);
 
 async function main() {
   out(`Sleep connection test: ${mode}, chip checks every ${every} s, IPv4.`);
-  if (mode !== "check") await untilItCanSleep();
+  // Before the password, so a wrong address costs nothing.
+  let best = Infinity;
+  for (let i = 0; i < 5; i++) {
+    const sent = Date.now(), { now } = await api("/time"), trip = Date.now() - sent;
+    if (!(now > 0)) throw new Error(serverProblem(200));
+    if (trip < best) { best = trip; offset = now - (sent + trip / 2); }
+  }
+  if (best > 2000) throw new Error(`the server takes ${(best / 1000).toFixed(0)} s to answer, which is too slow for this test. Go closer to the router, or try later`);
+  await api("/rounds"); // only works while the server's test mode is on
+  if (mode !== "check") await untilItCanSleep(true);
+  if (!bare) out(`\nKeep the lid open${mode === "check" ? "" : " until it says Ready, about half a minute after the password"}.`);
   const asked = Date.now() - 1000;
   if (LANES.includes("user")) userProgram = build("keep-user", "keep-root");
   keeper = start(build("keep-root"), [String(every)], (line) => {
@@ -284,11 +339,6 @@ async function main() {
       (line) => { const m = line.match(/^wake (\d+)/); if (m) clockTimes.push(m[1] * 1000); }).ready;
   }
 
-  let best = Infinity;
-  for (let i = 0; i < 5; i++) {
-    const sent = Date.now(), { now } = await api("/time"), trip = Date.now() - sent;
-    if (trip < best) { best = trip; offset = now - (sent + trip / 2); }
-  }
   for (const name of LANES) lanes[name] = new Lane(name);
   const kept = LANES.filter((l) => l !== "ordinary"), ready = Date.now() + 15_000;
   while (!(LANES.every((l) => lanes[l].up) && kept.every((l) => said[l].length))) {
@@ -301,32 +351,34 @@ async function main() {
     await pause(100);
   }
   for (const l of kept) if (said[l][0] !== "sent") throw new Error(`the ${l} request could not be sent to macOS (${said[l][0]})`);
-  if (!pretend) {
+  if (!bare) {
     const wifi = read("/usr/sbin/networksetup", "-listallhardwareports").match(/Hardware Port: Wi-Fi\s+Device: (\w+)/)?.[1];
     const mine = kept.every((l) => os.networkInterfaces()[wifi]?.some((a) => a.address === lanes[l].socket.localAddress));
     if (!mine) throw new Error("the connections don't go over Wi-Fi. Turn off any VPN and unplug network cables");
   }
-  if (!pretend) for (const l of kept) await accepted(l, asked);
+  if (!bare) for (const l of kept) await accepted(l, asked);
   if (mode === "check") {
-    if (!pretend) { await pause(15_000); for (const l of kept) await accepted(l, asked); } // still there?
+    if (!bare) { await pause(pretend ? 500 : 15_000); for (const l of kept) await accepted(l, asked); } // still there?
     const errors = kept.flatMap((l) => said[l].filter((line) => line !== "sent").map((line) => `${l}: ${line}`));
     if (errors.length) throw new Error(`macOS answered: ${errors.join(", ")}`);
-    out("\nRESULT: macOS accepts both requests, with and without root. Only a closed lid can show whether the Wi-Fi chip takes them: run short or long.");
+    answer = "macOS accepts both requests, with and without root. Only a closed lid can show whether the Wi-Fi chip takes them: run short or long.";
     return;
   }
   if (mode !== "clock") await untilItCanSleep(); // typing the password takes a moment
-  const first = clockTimes.length ? clockTimes[0] - clockEvery * 1000 : Date.now();
-  rounds = pretend ? o.pretend.split(",").map((s, i) => { const [lane, at] = s.split(":"); return { id: `r${i + 1}`, lane, at: Math.round(Date.now() + offset + at * 1000) }; })
-    : schedule(mode, first + offset, clockEvery);
-  await api("/rounds", { method: "POST", body: JSON.stringify(rounds) });
-  const began = Date.now(), power = battery();
-  const until = Math.max(rounds.at(-1).at - offset, ...clockTimes) + (pretend ? 1500 : 60_000);
-  out(`\nReady. Close the lid now and open it after ${clock(until)}, or in the morning. Leave the charger unplugged, stay on this Wi-Fi and don't press anything.`);
+  await plan(clockTimes.length ? clockTimes[0] - clockEvery * 1000 : Date.now(), clockTimes);
+  began = Date.now();
+  const power = battery();
+  running = true;
+  out(`\nReady. Close the lid now. Open it in the morning, or after ${clock(until)}.\nLeave the charger unplugged and this window open.`);
   last = Date.now();
-  while (Date.now() < until) {
+  while (Date.now() < until && !stopped) {
     await pause(250);
     tick();
-    if (!rootEnded && !keeper.alive) throw new Error("the root part ended by itself");
+    if (!rootEnded && !keeper.alive) {
+      await pause(500); // Control-C ends the root part too
+      stopped ||= "The root part ended by itself.";
+      break;
+    }
     for (const lane of Object.values(lanes)) if (!lane.retired) lane.check(Date.now());
     // After its last message the root part goes, so the messages after that show the other connection by itself.
     if (mode !== "clock" && !rootEnded && rounds.every((r) => r.lane !== "root" || r.seen)) {
@@ -336,20 +388,34 @@ async function main() {
       rootEnded = Date.now();
       note("root: finished, only the connection without root is left");
     }
-    if (!heldSince && Date.now() - looked > 20_000) {
-      looked = Date.now();
-      const why = awakeBecause();
-      if (why) { heldSince = looked; out(`${clock(looked)} ${why}`); }
-    }
+    await look();
   }
+  running = false;
   const ended = Date.now(), left = battery();
+  if (stopped) {
+    if (rounds[0].at - offset > ended) throw new Error("no message was sent yet, so there is no result");
+    out(`\n${stopped} This is what came so far.`);
+  }
 
   out("\nFinishing. Reading the system log can take a minute...");
   let result; // with the lid still closed the Mac is only awake for moments, so this may take many tries
   for (let i = 0; !result; i++) {
-    try { result = await api("/rounds"); } catch (e) { if (i > (pretend ? 3 : 1000)) throw e; await pause(3000); }
+    try { result = await api("/rounds", {}, 1); } catch (e) {
+      if (e.final || i > 1000) throw e;
+      if (i === 2) out("The results are on the server, and it can't be reached. Is Wi-Fi on? This tries again until it works. Control-C gives up.");
+      await pause(3000);
+    }
   }
+  if (!result.rounds?.length) throw new Error("the server has lost the results");
   report(result.rounds, { began, ended, power, left, clockTimes, asked });
+}
+
+// Tells the server when to send. A new plan replaces the one before it.
+async function plan(first, clockTimes = []) {
+  rounds = pretend ? o.pretend.split(",").map((s, i) => { const [lane, at] = s.split(":"); return { id: `r${i + 1}`, lane, at: Math.round(first + offset + at * 1000) }; })
+    : schedule(mode, first + offset, clockEvery);
+  until = Math.max(rounds.at(-1).at - offset, ...clockTimes) + (pretend ? 1500 : 60_000);
+  await api("/rounds", { method: "POST", body: JSON.stringify(rounds) });
 }
 
 // Stops the test before anybody closes the lid if macOS didn't accept the request.
@@ -368,7 +434,7 @@ async function accepted(lane, since) {
 function report(sent, { began, ended, power, left, clockTimes, asked }) {
   const kept = LANES.filter((l) => l !== "ordinary"), requests = {};
   let chip = null, macWakes = [];
-  if (!pretend) {
+  if (!bare) {
     const local = (ms) => new Date(ms).toLocaleString("sv-SE");
     macWakes = readSleepLog(read("/usr/bin/pmset", "-g", "log")).filter((e) => e.what === "wake" && e.at >= began && e.at <= ended);
     try {
@@ -377,7 +443,7 @@ function report(sent, { began, ended, power, left, clockTimes, asked }) {
     } catch { out("The system log couldn't be read, so nothing can be counted."); }
     try { for (const l of kept) requests[l] = requestsSince(asked, `keep-${l}`); } catch { /* the lines from both parts are in the log file */ }
   }
-  const results = judge({ rounds: sent, sleeps, offset, chip: chip ? { ...chip, handovers: chip.handovers.length ? chip.handovers : undefined } : { wakes: [] }, macWakes, ports, contacts, rootEnded, strict: !pretend && mode !== "clock" });
+  const results = judge({ rounds: sent, sleeps, offset, chip: chip ? { ...chip, handovers: chip.handovers.length ? chip.handovers : undefined } : { wakes: [] }, macWakes, ports, contacts, rootEnded, strict: !bare && mode !== "clock" });
 
   out("\n==== RESULT ====");
   for (const r of results) out(`${clock(r.at)} ${r.lane.padEnd(8)} ${r.result.padEnd(11)} ${r.why}${r.quiet === null ? "" : ` (quiet for ${r.quiet.toFixed(0)} min before${r.alone ? ", root part already gone" : ""})`}`);
@@ -409,9 +475,9 @@ function report(sent, { began, ended, power, left, clockTimes, asked }) {
   }
   const asleep = sleeps.reduce((sum, [a, b]) => sum + b - a, 0) / 60_000;
   out(`Asleep ${asleep.toFixed(0)} of ${((ended - began) / 60_000).toFixed(0)} minutes.${power && left ? ` Battery: ${power.percent.toFixed(1)}% to ${left.percent.toFixed(1)}%.` : ""}`);
-  if (left?.charger) out("The charger was plugged in at the end, so the battery numbers say little.");
+  if (chargerSeen || left?.charger) out("The charger was plugged in for a while, so the battery numbers say little. The rest still counts.");
   if (heldSince) out(`NOT A CLEAN TEST: from ${clock(heldSince)} on, something kept this Mac awake (see above).`);
-  if (mode !== "clock") return out(`\nDOES YAWN NEED ROOT FOR THIS? ${compare(results, handed, mode)}`);
+  if (mode !== "clock") return void (answer = compare(results, handed, mode));
 
   const times = clockWakes(clockTimes, sleeps, macWakes);
   const count = (what) => times.filter((t) => t.result === what).length;
