@@ -46,11 +46,11 @@ struct SessionTracker {
         for (i, item) in live.enumerated() {
             var session = item.session
             let silent = clock.age(of: item.last.moment)
-            var running = item.process.flatMap { newest[$0.pid] == i ? count($0, silent: silent, unfinishedSince: item.state.over ? nil : item.last.time) : 0 }
+            var running = item.process.flatMap { newest[$0.pid] == i ? count($0, silent: silent, unfinishedSince: item.state.over ? nil : item.last.awake) : 0 }
             if let shells = item.state.shells { running = min(shells, running ?? shells) }   // Claude knows if a child isn't a command
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             // Nothing says when a command is approved, but then it starts.
-            let approved = item.process.map { newest[$0.pid] == i && $0.commands.contains { $0.started > item.last.time } } ?? false
+            let approved = item.process.map { newest[$0.pid] == i && $0.commands.contains { $0.started > item.last.awake } } ?? false
             if let asked = item.state.question, !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
             }

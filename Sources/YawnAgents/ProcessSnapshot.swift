@@ -5,6 +5,7 @@ import YawnCore
 struct AgentProcess: Equatable {
     struct Command: Equatable {
         var pid: pid_t
+        /// Seconds the Mac had been awake, like `Moment.awake`, because the clock may be set between a prompt and its command.
         var started: TimeInterval
         /// CPU seconds, open ports and last visible output of the command and everything it started. The CPU seconds
         /// include what already ended, or a script that runs many short programs would look idle.
@@ -23,28 +24,28 @@ enum ProcessSnapshot {
     static func now() -> [AgentProcess] {
         var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
         let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        var agents: [AgentProcess] = [], children: [pid_t: [(pid: pid_t, started: TimeInterval)]] = [:]
+        var agents: [AgentProcess] = [], children: [pid_t: [pid_t]] = [:]
         for pid in pids.prefix(Int(max(0, count))) {
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid() else { continue }
             let started = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6, parent = pid_t(info.pbi_ppid)
-            children[parent, default: []].append((pid, started))
+            children[parent, default: []].append(pid)
             if let agent = agent(at: path(of: pid)) {
                 agents.append(AgentProcess(agent: agent, pid: pid, parent: parent, started: started, cpu: cpu(of: pid)))
             }
         }
-        let known = Set(agents.map(\.pid)), now = Date().timeIntervalSince1970
+        let known = Set(agents.map(\.pid)), now = Clock.read().now.awake
         for i in agents.indices {
             for child in children[agents[i].pid] ?? [] {
                 // Both agents start each command in its own login session; MCP servers and helpers stay in the agent's.
                 // Under a second old is most likely a hook, not a command.
-                guard getsid(child.pid) == child.pid, !known.contains(child.pid), !(0...1).contains(now - child.started),
+                guard getsid(child) == child, !known.contains(child), let started = started(child), now - started > 1,
                       // Claude keeps a git file watcher running that looks just like a command.
-                      !arguments(of: child.pid).contains("fsmonitor--daemon") else { continue }
-                var family = [child.pid], next = 0
-                while next < family.count { family += (children[family[next]] ?? []).map(\.pid); next += 1 }
-                agents[i].commands.append(.init(pid: child.pid, started: child.started, cpu: family.reduce(0) { $0 + cpu(of: $1, withEnded: true) },
+                      !arguments(of: child).contains("fsmonitor--daemon") else { continue }
+                var family = [child], next = 0
+                while next < family.count { family += children[family[next]] ?? []; next += 1 }
+                agents[i].commands.append(.init(pid: child, started: started, cpu: family.reduce(0) { $0 + cpu(of: $1, withEnded: true) },
                                                 listens: family.contains(where: listens), output: family.compactMap(output).max()))
             }
         }
@@ -67,13 +68,26 @@ enum ProcessSnapshot {
 
     /// `withEnded` adds the children it waited for until they ended.
     static func cpu(of pid: pid_t, withEnded: Bool = false) -> TimeInterval {
-        var info = rusage_info_v1(), base = mach_timebase_info()
+        guard let info = usage(of: pid) else { return 0 }
+        return seconds(info.ri_user_time + info.ri_system_time + (withEnded ? info.ri_child_user_time + info.ri_child_system_time : 0))
+    }
+
+    /// See `Command.started`. Nil if it is gone.
+    static func started(_ pid: pid_t) -> TimeInterval? { usage(of: pid).map { seconds($0.ri_proc_start_abstime) } }
+
+    private static func usage(of pid: pid_t) -> rusage_info_v1? {
+        var info = rusage_info_v1()
         let result = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V1, $0) }
         }
-        guard result == 0, mach_timebase_info(&base) == KERN_SUCCESS else { return 0 }
-        let ended = withEnded ? info.ri_child_user_time + info.ri_child_system_time : 0
-        return Double(info.ri_user_time + info.ri_system_time + ended) * Double(base.numer) / Double(base.denom) / 1e9
+        return result == 0 ? info : nil
+    }
+
+    /// From the unit macOS counts in, which stands still during sleep.
+    private static func seconds(_ ticks: UInt64) -> TimeInterval {
+        var base = mach_timebase_info()
+        guard mach_timebase_info(&base) == KERN_SUCCESS else { return 0 }
+        return Double(ticks) * Double(base.numer) / Double(base.denom) / 1e9
     }
 
     /// Whether it waits for TCP connections, as a dev server does.

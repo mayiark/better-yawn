@@ -11,7 +11,7 @@ private func event(_ name: String, _ seconds: Double) -> AgentEvent {
 /// How many seconds after the start the question was asked, 20 seconds in.
 private func question(_ events: [(String, Double)], commandAt: Double? = nil) -> Double? {
     var tracker = SessionTracker()
-    let commands = commandAt.map { [AgentProcess.Command(pid: 9, started: 1_000_000 + $0, cpu: 0, listens: false)] } ?? []
+    let commands = commandAt.map { [AgentProcess.Command(pid: 9, started: 5000 + $0, cpu: 0, listens: false)] } ?? []
     let clock = Clock(now: Moment(time: 1_000_020, total: 7020, awake: 5020), boot: "b")
     let session = tracker.sessions(events: [event("UserPromptSubmit", 0)] + events.map(event),
                                    processes: [AgentProcess(agent: .claude, pid: 7, started: 1, commands: commands)], hooked: [.claude], clock: clock).first

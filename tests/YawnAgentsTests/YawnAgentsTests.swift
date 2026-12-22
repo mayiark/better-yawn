@@ -214,7 +214,7 @@ extension SessionTracker {
             == [AgentSession(id: "\(agent.rawValue)-s", agent: agent, state: .waitingForUser, since: now)])
         #expect(streaming.watch(events, for: 9000) { [process(agent, cpu: $0 * 0.0025)] }.map(\.state) == [.working])
         // However quiet, and even if it has a port open, the agent is waiting for it.
-        let own = YawnAgentsTests.command(started: start.time + 1, listens: true)
+        let own = YawnAgentsTests.command(started: start.awake + 1, listens: true)
         #expect(command.watch(events, for: 9000) { _ in [process(agent, commands: [own])] }.map(\.runningCommands) == [1])
         #expect(command.watch(events, from: 9002, for: 2) { _ in [process(agent, commands: [own])] }.map(\.state) == [.working])
     }

@@ -6,7 +6,8 @@ import YawnCore
 /// Commands the agent is still waiting for, hours after its last event.
 @Suite struct LongCommandTests {
     private static let start = Moment(time: 1_800_000_000, total: 100_000, awake: 100_000)
-    private var tracker = SessionTracker(), slept = 0.0
+    /// The clock may be set right after the prompt, before the command starts.
+    private var tracker = SessionTracker(), slept = 0.0, clockMoved = 0.0
 
     /// Looks every 10 s, as the monitor does, and returns whether the Mac would stay awake at the end. `command` gives its CPU seconds and last output.
     private mutating func holds(_ agent: AgentKind, from: Double = 0, to: Double, listens: Bool = false,
@@ -20,9 +21,9 @@ import YawnCore
         try JSONEncoder().encode(prompt).write(to: folder.appending(path: "s_UserPromptSubmit.json"))
         var sessions: [AgentSession] = [], now = start
         for t in stride(from: from, through: to, by: 10) {
-            now = Moment(time: start.time + t + slept, total: start.total + t + slept, awake: start.awake + t)
+            now = Moment(time: start.time + t + slept + clockMoved, total: start.total + t + slept, awake: start.awake + t)
             let (cpu, output) = command(t)
-            let own = AgentProcess.Command(pid: 50, started: start.time + 1, cpu: cpu, listens: listens, output: output)
+            let own = AgentProcess.Command(pid: 50, started: start.awake + 1, cpu: cpu, listens: listens, output: output)
             let running = [AgentProcess(agent: agent, pid: 1, started: 1, commands: [own])], clock = Clock(now: now, boot: "boot")
             sessions = tracker.sessions(events: AgentEvent.readAndTidy(folder, clock, running), processes: running, hooked: [agent], clock: clock)
         }
@@ -42,6 +43,12 @@ import YawnCore
         #expect(try !holds(.claude, from: 2.9 * Self.hour + 10, to: 3.1 * Self.hour) { _ in (0, 5) })
     }
 
+    @Test(arguments: [-86_400.0, -5, 5, 86_400]) mutating func aChangedClockMakesNoDifference(seconds: Double) throws {
+        clockMoved = seconds
+        #expect(try holds(.claude, to: 2.95 * Self.hour) { _ in (0, nil) })
+        #expect(try !holds(.claude, from: 2.95 * Self.hour + 10, to: 3.05 * Self.hour) { _ in (0, nil) })
+    }
+
     /// A command may work for days, as long as it shows a sign of life now and then.
     @Test mutating func workNeverRunsOut() throws {
         #expect(try holds(.codex, to: 40 * Self.hour) { ($0 * 0.01, nil) })
@@ -53,6 +60,17 @@ import YawnCore
     @Test mutating func aBurstOfWorkNowAndThenStartsItOver() throws {
         // 30 s of work every 2.5 hours.
         #expect(try holds(.codex, to: 39.9 * Self.hour) { (($0 / (2.5 * Self.hour)).rounded(.down) * 30, nil) })
+    }
+
+    /// The start has to be on the same scale as the events, which YawnHook writes.
+    @Test func aCommandsStartIsTimeAwake() throws {
+        let command = Process(), before = Clock.read().now.awake
+        command.executableURL = URL(filePath: "/bin/cat")
+        command.standardInput = Pipe()
+        try command.run()
+        defer { command.terminate(); command.waitUntilExit() }
+        let started = try #require(ProcessSnapshot.started(command.processIdentifier))
+        #expect(started > before && started < Clock.read().now.awake)
     }
 
     /// A script that runs many short programs does nothing itself, and each program is gone before the next look.
