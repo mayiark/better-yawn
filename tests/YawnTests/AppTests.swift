@@ -1,0 +1,709 @@
+import AppKit
+import Testing
+import YawnCore
+import YawnLink
+@testable import Yawn
+@testable import YawnPower
+
+// MARK: - Fakes. Nothing here touches the real Mac.
+
+private struct Failure: LocalizedError { var errorDescription: String? { "Pretend failure." } }
+
+private struct Still: AgentMonitoring, MacSensing {
+    func sessions() -> AsyncStream<[AgentSession]> {
+        AsyncStream { $0.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())]) }
+    }
+    func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
+    func lidIsClosed() async -> Bool { false }
+}
+
+private actor Blocker: RemovableBlocking {
+    var now = BlockerStatus.notInstalled, afterPrepare = BlockerStatus.ready
+    var prepared = 0, held = false, removed = false, looks = 0
+    var prepareError: (any Error)?, removeError: (any Error)?
+    func status() -> BlockerStatus { looks += 1; return now }
+    func prepare() async throws {
+        prepared += 1
+        try await Task.sleep(for: .milliseconds(5))
+        if let prepareError { throw prepareError }
+        now = afterPrepare
+    }
+    func setBlocked(_ blocked: Bool) throws {
+        if blocked, now != .ready { throw Failure() }
+        held = blocked
+    }
+    func sleepNow() {}
+    /// `uninstall` waits here, like the password window does.
+    private var asking: CheckedContinuation<Void, Never>?, asksFirst = false
+    private(set) var uninstalls = 0
+    func askFirst() { asksFirst = true }
+    func answer() -> Bool { defer { asking = nil }; asking?.resume(); return asking != nil }
+    func uninstall() async throws {
+        uninstalls += 1
+        if asksFirst { await withCheckedContinuation { asking = $0 } }
+        if let removeError { throw removeError }
+        removed = true; held = false; now = .notInstalled
+    }
+    nonisolated var asksBeforeUninstall: Bool { false }
+    func set(_ status: BlockerStatus) { now = status }
+    func afterPreparing(_ status: BlockerStatus) { afterPrepare = status }
+    func fail(prepare: (any Error)? = nil, remove: (any Error)? = nil) { prepareError = prepare; removeError = remove }
+}
+
+private final class Hooks: HookInstalling, @unchecked Sendable {
+    /// Work that may run Codex, and never belongs on the main thread. `slow` holds up `refresh`.
+    var onMain: [String] = [], order: [String] = [], slow: DispatchSemaphore?
+    private func note(_ work: String) { order.append(work); if Thread.isMainThread { onMain.append(work) } }
+    var states: [AgentKind: HookStatus] = [.claude: .notInstalled, .codex: .agentMissing]
+    var afterInstall = HookStatus.installed, fails = false, looks = 0
+    func status(of agent: AgentKind) -> HookStatus { looks += 1; return states[agent]! }
+    func refresh() { slow?.wait(); note("refresh"); for agent in AgentKind.allCases where states[agent] == .outdated { states[agent] = .installed } }
+    func install(for agent: AgentKind) throws { note("install"); if fails { throw Failure() }; states[agent] = afterInstall }
+    func uninstall(for agent: AgentKind) throws {
+        note("uninstall")
+        if fails { throw Failure() }
+        if states[agent] != .agentMissing { states[agent] = .notInstalled }
+    }
+}
+
+private final class Login: LoginItem {
+    var state = LoginItemState.off, fails = false, opened = 0, turnedOn = 0
+    func turnOn() throws {
+        turnedOn += 1
+        if fails { throw Failure() }
+        if state == .off { state = .on }
+    }
+    func turnOff() throws { if fails { throw Failure() }; state = .off }
+    func openSystemSettings() { opened += 1 }
+}
+
+/// Its button wakes another Mac at first.
+private final class Phone: PhonePairing, @unchecked Sendable {
+    var isPaired = false, takenOver = 0, isConnected = false
+    var error: (any Error)?
+    private let stream: AsyncStream<PhoneEvent>, input: AsyncStream<PhoneEvent>.Continuation
+    init() { (stream, input) = AsyncStream.makeStream() }
+    func pairIfNeeded(replacing: Bool) throws {
+        if let error { throw error }
+        if replacing { takenOver += 1; isPaired = true }
+        if !isPaired { throw PhoneIsTaken() }
+    }
+    var unpairFails = false
+    func unpair() throws { if unpairFails { throw Failure() }; isPaired = false }
+    func press() { input.yield(.wake(Date())) }
+    func events() -> AsyncStream<PhoneEvent> { stream }
+    func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async { isConnected = true }
+    func stop() async { isConnected = false }
+    func check() {}
+}
+
+private struct QuickClock: TimeKeeping {
+    var now: Date { Date() }
+    var steady: Double { ProcessInfo.processInfo.systemUptime }
+    var timeAsleep: Double { 0 }
+    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds >= 8 ? 50 : 1)) }
+}
+
+@MainActor private final class World {
+    let blocker = Blocker(), hooks = Hooks(), login = Login()
+    let folder: URL
+    init(folder: URL? = nil) {
+        self.folder = folder ?? FileManager.default.temporaryDirectory.appending(path: "yawn-app-test-\(UUID())")
+    }
+    var off: Bool? = false, forgot = false, trashed = 0, quits = 0, trashFails = false
+    var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?
+    lazy var app = Controller(Pieces(
+        agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: blocker,
+        phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: QuickClock(), folder: folder,
+        sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
+        trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 }))
+
+    func needsYou(_ step: SetupStep) -> Bool { if case .needsYou = app.steps[step] { true } else { false } }
+    func until(_ done: () async -> Bool) async -> Bool {
+        for _ in 0..<1000 { if await done() { return true }; try? await Task.sleep(for: .milliseconds(2)) }
+        return false
+    }
+    func end() async { await app.stop(); try? FileManager.default.removeItem(at: folder) }
+}
+
+// MARK: - Tests
+
+@Test func onlyTheRealAppIsReal() {
+    func launch(_ id: String?, _ path: String, _ environment: [String: String] = [:]) -> Launch {
+        Launch(environment: environment, bundleID: id, bundlePath: path)
+    }
+    #expect(launch("sh.starlit.yawn", "/Applications/Yawn.app") == .real)
+    #expect(launch("sh.starlit.yawn", "/Applications/Yawn.app", ["YAWN_DEMO": "1"]) == .demo)
+    #expect(launch(nil, "/tmp/debug", ["YAWN_DEMO": "1"]) == .demo)
+    #expect(launch(nil, "/tmp/debug") == .refused)
+    #expect(launch("com.apple.dt.xctest.tool", "/usr/bin") == .refused)
+    #expect(Launch.current == .refused, "tests must never count as the real app")
+}
+
+@MainActor struct AppTests {
+    @Test func setupFromStartToFinish() async {
+        let w = World()
+        await w.app.start()
+        #expect(w.app.steps == [.keepAwake: .waiting, .claude: .waiting, .codex: .notNeeded, .phone: .notNeeded])
+        #expect(await w.blocker.prepared == 0, "nothing may ask for a password at launch")
+        await w.app.run(.keepAwake)
+        await w.app.run(.claude)
+        #expect(w.app.steps[.keepAwake] == .done && w.app.steps[.claude] == .done && w.app.isSetUp)
+        // The agent was already working, so finishing setup alone must start the hold.
+        #expect(await w.until { await w.blocker.held })
+        #expect(w.app.status.decision == .hold(.agentsWorking))
+        await w.end()
+        #expect(await w.blocker.held == false)
+    }
+
+    @Test func opensAtLoginOnlyOnceSetupIsFinished() async {
+        let w = World()
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        #expect(w.login.turnedOn == 0)
+        w.app.finishSetup()
+        #expect(w.login.turnedOn == 1 && w.app.opensAtLogin)
+        await w.end()
+    }
+
+    /// The window is closed before its last page. The last step may be done in Yawn, or noticed later.
+    @Test(arguments: [true, false]) func everyStepDoneCountsAsFinished(inYawn: Bool) async {
+        let w = World()
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        #expect(w.login.turnedOn == 0)
+        if inYawn { await w.app.run(.claude) } else { w.hooks.states[.claude] = .installed; w.app.cameToFront() }
+        #expect(await w.until { w.app.opensAtLogin })
+        w.app.opensAtLogin = false
+        await w.app.run(.claude)
+        let again = World(folder: w.folder)
+        again.hooks.states[.claude] = .installed
+        await again.blocker.set(.ready)
+        await again.app.start()
+        #expect(again.app.isSetUp && w.login.turnedOn == 1 && again.login.turnedOn == 0)
+        await w.end(); await again.end()
+    }
+
+    @Test(arguments: [true, false]) func aPasswordGivenLaterStillTurnsItOn(afterARestart: Bool) async {
+        var w = World()
+        await w.blocker.fail(prepare: BlockerError.cancelled)
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        w.app.finishSetup()
+        #expect(w.login.turnedOn == 0)
+        if afterARestart { await w.app.stop(); w = World(folder: w.folder); await w.app.start() }
+        await w.blocker.fail()
+        await w.app.run(.keepAwake)     // from the menu, and the window is closed before its last page
+        #expect(w.login.turnedOn == 1 && w.app.opensAtLogin)
+        w.app.opensAtLogin = false
+        await w.app.run(.keepAwake)
+        #expect(w.login.turnedOn == 1 && !w.app.opensAtLogin)
+        await w.end()
+    }
+
+    @Test func aSkippedStepIsNotCheckedForever() async {
+        let w = World()
+        await w.app.start()
+        await w.app.run(.keepAwake)     // Claude is skipped
+        w.app.finishSetup()
+        #expect(!w.app.isSetUp)
+        var before = -1
+        #expect(await w.until {     // the checks take 50 ms each here, and end
+            try? await Task.sleep(for: .milliseconds(150))
+            defer { before = w.hooks.looks }
+            return before == w.hooks.looks
+        })
+        // Looking at Yawn is enough to notice it later.
+        w.hooks.states[.claude] = .installed
+        w.app.cameToFront()
+        #expect(await w.until { w.app.steps[.claude] == .done })
+        await w.end()
+    }
+
+    @Test func startingWithUnfinishedSetupChecksOnlyOnce() async {
+        let w = World()
+        await w.app.start()
+        try? await Task.sleep(for: .milliseconds(100))      // once more after bringing the agents up to date
+        let looks = w.hooks.looks
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(w.hooks.looks == looks)
+        await w.end()
+    }
+
+    @Test(arguments: [LoginItemState.off, .turnedOffInSystemSettings]) func neverTurnsTheLoginItemBackOn(state: LoginItemState) async {
+        let w = World()
+        await w.app.run(.keepAwake)
+        w.app.finishSetup()
+        if state == .off { w.app.opensAtLogin = false } else { w.login.state = state }
+        w.app.readLoginItem()
+        #expect(!w.app.opensAtLogin)
+        // Setup again, also after a restart.
+        w.app.finishSetup()
+        let again = World(folder: w.folder)
+        again.login.state = state
+        await again.app.start()
+        await again.app.run(.keepAwake)
+        again.app.finishSetup()
+        #expect(w.login.turnedOn == 1 && again.login.turnedOn == 0 && !again.app.opensAtLogin)
+        await w.end(); await again.end()
+    }
+
+    @Test func theSwitchShowsWhatMacOSSays() async {
+        let w = World()
+        w.login.fails = true
+        w.app.opensAtLogin = true
+        #expect(!w.app.opensAtLogin)
+        w.login.fails = false
+        w.app.opensAtLogin = true
+        #expect(w.app.opensAtLogin && w.login.opened == 0)
+        w.login.state = .turnedOffInSystemSettings
+        w.app.opensAtLogin = true
+        #expect(!w.app.opensAtLogin && w.login.opened == 1)
+        await w.end()
+    }
+
+    @Test func aLoginLaunchIsRecognised() {
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+                                           targetDescriptor: nil, returnID: 0, transactionID: 0)
+        #expect(!AppDelegate.isLoginLaunch(nil) && !AppDelegate.isLoginLaunch(event))
+        event.setParam(NSAppleEventDescriptor(enumCode: OSType(keyAELaunchedAsLogInItem)), forKeyword: AEKeyword(keyAEPropData))
+        #expect(AppDelegate.isLoginLaunch(event))
+    }
+
+    @Test func cancelMeansNotNowAndIsNeverAskedAgainByItself() async {
+        let w = World()
+        await w.blocker.fail(prepare: BlockerError.cancelled)
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        #expect(w.needsYou(.keepAwake))
+        try? await Task.sleep(for: .milliseconds(150))  // several background checks
+        #expect(await w.blocker.prepared == 1)
+        // Only the button does.
+        await w.blocker.fail()
+        await w.app.run(.keepAwake)
+        #expect(w.app.steps[.keepAwake] == .done)
+        await w.end()
+    }
+
+    @Test func aHelperThatStartsAfterTheUserLeftIsNoticed() async {
+        let w = World()
+        await w.blocker.afterPreparing(.unavailable("not yet"))
+        await w.app.start()
+        let run = Task { await w.app.run(.keepAwake) }
+        #expect(await w.until { w.app.steps[.keepAwake] == .working })
+        run.cancel()
+        await run.value
+        #expect(await w.blocker.prepared == 1)
+        if case .failed = w.app.steps[.keepAwake] { Issue.record("leaving is no failure") }
+        await w.blocker.set(.ready)
+        #expect(await w.until { w.app.steps[.keepAwake] == .done })
+        await w.end()
+    }
+
+    @Test func aSilentHelperIsExplainedWithoutAskingAgain() async {
+        let w = World()
+        await w.blocker.afterPreparing(.unavailable("silent"))
+        await w.app.run(.keepAwake)
+        #expect(await w.blocker.prepared == 1)
+        if case .failed = w.app.steps[.keepAwake] {} else { Issue.record("should have failed") }
+    }
+
+    @Test func neverTwoPasswordWindowsAtOnce() async {
+        let w = World()
+        let one = Task { await w.app.run(.keepAwake) }, two = Task { await w.app.run(.keepAwake) }
+        await one.value; await two.value
+        #expect(await w.blocker.prepared == 1)
+    }
+
+    @Test(arguments: [(AgentForm.app, "In ChatGPT"), (.command, "more than 9, some aren’t from Yawn")]) func codexWaitsForTrust(form: AgentForm, words: String) async {
+        let w = World()
+        w.hooks.states[.codex] = .notInstalled
+        w.installed = [.codex: form]
+        w.hooks.afterInstall = .needsTrust
+        let run = Task { await w.app.run(.codex) }
+        #expect(await w.until { w.needsYou(.codex) })
+        if case .needsYou(let text) = w.app.steps[.codex] { #expect(text.contains(words)) }
+        #expect(w.app.codexIsInTerminal == (form == .command))
+        w.hooks.states[.codex] = .installed
+        await run.value
+        #expect(w.app.steps[.codex] == .done)
+    }
+
+    @Test func hooksFromAnOlderYawnAreUpdatedAtLaunch() async {
+        let w = World()
+        w.hooks.states[.claude] = .outdated
+        await w.app.start()
+        #expect(await w.until { w.app.steps[.claude] == .done } && w.hooks.states[.codex] == .agentMissing)
+        #expect(w.hooks.onMain.isEmpty)
+        await w.end()
+    }
+
+    @Test func onlyInstalledAgentsAreShown() async {
+        let w = World()
+        w.hooks.states = [.claude: .notInstalled, .codex: .agentMissing]
+        w.installed = [.codex: .command]      // never opened, so its settings don't exist yet. Claude Code left some behind.
+        await w.app.start()
+        #expect(w.app.steps[.claude] == .notNeeded && w.app.steps[.codex] == .waiting)
+        w.hooks.fails = true
+        await w.app.run(.codex)
+        #expect(w.app.steps[.codex] == .failed("Pretend failure."), "the hooks' own reason, such as to open it once")
+        w.installed[.claude] = .command
+        w.app.cameToFront()
+        #expect(await w.until { w.app.steps[.claude] == .waiting })
+        await w.end()
+    }
+
+    @Test func anotherMacsButtonIsOnlyReplacedWhenTheUserAgrees() async {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        await w.app.start()
+        phone.press()       // an earlier message must not count for the new keys
+        let saved = w.folder.appending(path: "state.json")
+        #expect(await w.until { (try? String(contentsOf: saved, encoding: .utf8))?.contains("\"heardFromPhone\":true") == true })
+        for _ in 0..<2 {
+            await w.app.run(.phone)
+            #expect(w.app.phoneIsTaken && w.needsYou(.phone) && w.app.phoneLink == nil && phone.takenOver == 0)
+        }
+        w.app.replaceOtherMac()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneLink != nil })
+        #expect(phone.takenOver == 1 && !w.app.phoneIsTaken && w.needsYou(.phone))
+        phone.press()
+        await run.value
+        #expect(w.app.steps[.phone] == .done)
+        await w.end()
+    }
+
+    @Test func theIPhoneSwitchComesWithPairingAndClosesTheConnection() async {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        await w.app.start()
+        #expect(!w.app.phoneIsPaired)
+        phone.isPaired = true
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneIsPaired })
+        #expect(w.app.settings.wakesFromPhone && phone.isConnected)
+        w.app.settings.wakesFromPhone = false
+        #expect(await w.until { !phone.isConnected })
+        run.cancel(); await run.value
+        // Setting the button up again is a clear wish.
+        let again = Task { await w.app.run(.phone) }
+        #expect(await w.until { phone.isConnected && w.app.settings.wakesFromPhone })
+        again.cancel(); await again.value
+        await w.end()
+    }
+
+    @Test(arguments: [PhoneLinkError.badRelay, .cannotSave(5), .noShortcutsFolder, .folderNotAllowed])
+    func aPairingProblemSaysWhatToDo(error: PhoneLinkError) async throws {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        phone.error = error
+        await w.app.run(.phone)
+        let text = try #require(error.errorDescription)
+        #expect(w.app.steps[.phone] == .failed(text) && !text.contains("That didn't work"))
+        await w.end()
+    }
+
+    @Test func aFailedHookSaysWhy() async {
+        let w = World()
+        w.hooks.fails = true
+        await w.app.run(.claude)
+        #expect(w.app.steps[.claude] == .failed("Pretend failure."))
+    }
+
+    @Test func removingLeavesNothingAndQuits() async {
+        let w = World()
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        await w.app.run(.claude)
+        w.app.finishSetup()
+        #expect(w.login.state == .on)
+        w.app.settings.batteryFloor = 30
+        #expect(FileManager.default.fileExists(atPath: w.folder.path))
+        await w.app.remove()
+        #expect(w.app.removal == .running && w.hooks.onMain.isEmpty, "already quitting, so nothing new appears")
+        #expect(w.trashed == 1 && w.quits == 1)
+        #expect(await w.blocker.removed)
+        #expect(w.login.state == .off)
+        #expect(await w.blocker.held == false)
+        #expect(w.hooks.states[.claude] == .notInstalled && w.forgot)
+        w.app.settings.enabled = false      // the menu still works for a moment
+        w.app.opensAtLogin = true
+        await w.app.run(.claude)
+        #expect(w.login.state == .off && w.hooks.states[.claude] == .notInstalled)
+        await w.app.stop()      // quitting afterwards must not bring files back
+        #expect(!FileManager.default.fileExists(atPath: w.folder.path))
+    }
+
+    @Test func cancellingRemovalChangesNothing() async {
+        let w = World()
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        await w.app.run(.claude)
+        await w.blocker.fail(remove: BlockerError.cancelled)
+        await w.app.remove()
+        #expect(w.app.removal == .no)
+        w.app.settings.batteryFloor = 30
+        #expect(w.app.settings.batteryFloor == 30)
+        #expect(w.hooks.states[.claude] == .installed && !w.forgot && w.trashed == 0 && w.quits == 0)
+        #expect(await w.until { await w.blocker.held })
+        await w.end()
+    }
+
+    @Test(arguments: [true, false]) func removingSaysWhatIsLeft(byMenu: Bool) async {
+        let w = World()
+        await w.app.run(.claude)
+        await w.blocker.fail(remove: Failure())
+        w.hooks.fails = true
+        w.off = true
+        await w.app.remove()
+        guard case .left(let left) = w.app.removal else { Issue.record("nothing left?"); return }
+        #expect(left.first?.contains("disablesleep 0") == true)
+        // Nothing here tells the user to try again: by now Yawn is all but gone.
+        #expect(left.contains("Yawn's helper is still on this Mac. It does nothing without Yawn.") && !left.contains("Pretend failure."))
+        #expect(!left.contains { $0.localizedCaseInsensitiveContains("again") } && left.contains { $0.contains("Claude Code") })
+        #expect(w.trashed == 0 && w.quits == 0, "the user reads it first")
+        if byMenu { w.app.quit() } else { w.app.finishRemoving() }
+        #expect(w.trashed == 1 && w.quits == 1)
+        w.app.quit()        // pressed twice
+        #expect(w.trashed == 1 && w.quits == 2)
+        await w.end()
+    }
+
+    @Test func quittingKeepsYawn() {
+        let w = World()
+        w.app.quit()
+        #expect(w.trashed == 0 && w.quits == 1)
+    }
+
+    /// Even if taking Yawn out of the agents' settings and out of iCloud Drive both fail.
+    @Test func theIPhonesKeysNeverStayBehind() async throws {
+        let w = World(), phone = Phone()
+        phone.isPaired = true; phone.unpairFails = true
+        w.phone = phone
+        w.hooks.fails = true
+        try FileManager.default.createDirectory(at: w.folder, withIntermediateDirectories: true)
+        for name in ["iphone.json", "messages.json", "events", "claude-settings.backup"] { try Data().write(to: w.folder.appending(path: name)) }
+        await w.app.remove()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: w.folder.path) == ["claude-settings.backup"])
+        guard case .left(let left) = w.app.removal else { Issue.record("nothing left?"); return }
+        #expect(left.contains { $0.contains("yawn-pairing.json") })
+        await w.end()
+    }
+
+    @Test func ifMacOSKeepsYawnTheUserHearsItOnce() async {
+        let w = World()
+        w.trashFails = true
+        await w.app.remove()
+        #expect(w.app.removal == .left(["Click Done, then drag Yawn to the Trash."]) && w.quits == 0)
+        w.app.finishRemoving()
+        #expect(w.quits == 1 && w.trashed == 0)
+        await w.end()
+    }
+
+    /// The settings window can be closed and opened again meanwhile, and so can the menu.
+    @Test func removingRunsOnceAndNothingCutsItShort() async {
+        let w = World()
+        await w.app.start()
+        await w.app.run(.claude)
+        await w.blocker.askFirst()
+        w.hooks.fails = true
+        let first = Task { await w.app.remove() }
+        #expect(await w.until { await w.blocker.uninstalls == 1 } && w.app.removal == .running)
+        let second = Task { await w.app.remove() }
+        w.app.quit()
+        w.app.finishRemoving()
+        #expect(w.quits == 0 && w.trashed == 0)
+        var stopped = false
+        let stop = Task { await w.app.stop(); stopped = true }      // macOS or the installer wants Yawn to quit
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(!stopped)
+        #expect(await w.blocker.answer())
+        await first.value; await second.value; await stop.value
+        #expect(await w.blocker.uninstalls == 1)
+        guard case .left = w.app.removal else { Issue.record("what is left must stay readable"); return }
+        await w.app.remove()
+        #expect(await w.blocker.uninstalls == 1)
+        await w.end()
+    }
+
+    /// Bringing the agents' settings up to date may take long. Until then nothing waits, complains or changes them.
+    @Test func aSlowUpdateOfTheAgentsHoldsNothingUp() async {
+        let w = World(), slow = DispatchSemaphore(value: 0)
+        w.hooks.slow = slow
+        w.hooks.states[.claude] = .installed
+        await w.blocker.set(.ready)
+        await w.app.start()
+        #expect(await w.until { await w.blocker.held })
+        let setup = Task { await w.app.run(.claude) }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(w.hooks.order.isEmpty)
+        slow.signal()
+        await setup.value
+        #expect(w.hooks.order == ["refresh", "install"] && w.hooks.onMain.isEmpty)
+        await w.end()
+    }
+
+    @Test func onlyYawnInAnApplicationsFolderMayGoToTheTrash() {
+        let home = URL(filePath: "/Users/someone"), id = Launch.bundleID
+        func allowed(_ path: String, _ id: String?) -> Bool { Trash.isAllowed(URL(filePath: path), id: id, home: home) }
+        #expect(allowed("/Applications/Yawn.app", id) && allowed("/Users/someone/Applications/Yawn.app", id))
+        #expect(!allowed("/Applications/Yawn.app", nil) && !allowed("/Applications/Yawn.app", "com.example.other"))
+        for path in ["/Applications", "/Applications/Yawn", "/Applications/Other/Yawn.app", "/Users/someone/Downloads/Yawn.app",
+                     "/private/var/folders/x/AppTranslocation/y/d/Yawn.app", "/Users/other/Applications/Yawn.app"] {
+            #expect(!allowed(path, id), "\(path)")
+        }
+        #expect(throws: Trash.NotAllowed.self) { try Trash.move(Bundle.main.bundleURL) }
+    }
+
+    /// Another app may have taken the place since Yawn was opened, and `Bundle` would still give the old answer.
+    @Test func whatIsThereNowDecidesAboutTheTrash() throws {
+        let app = FileManager.default.temporaryDirectory.appending(path: "yawn-trash-test-\(UUID()).app"), info = app.appending(path: "Contents/Info.plist")
+        defer { try? FileManager.default.removeItem(at: app) }
+        #expect(Trash.id(of: app) == nil)
+        try FileManager.default.createDirectory(at: info.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for id in [Launch.bundleID, "com.example.other"] {
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id], format: .xml, options: 0).write(to: info)
+            _ = Bundle(url: app)?.bundleIdentifier
+            #expect(Trash.id(of: app) == id)
+        }
+    }
+
+    @Test func demoRunsOnFakesOnly() async {
+        var pieces = Pieces.demo()
+        pieces.quit = {}        // that would end the tests
+        #expect(pieces.folder.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        #expect(pieces.blocker is DemoBlocker && pieces.hooks is DemoHooks && pieces.phone?.link is DemoPhone && pieces.login is DemoLoginItem)
+        #expect(pieces.agents is DemoStory && pieces.sensors is DemoStory)
+        let app = Controller(pieces)
+        await app.start()
+        #expect(app.steps[.phone] == .waiting)
+        await app.run(.claude)
+        #expect(app.steps[.claude] == .done)
+        _ = await app.remove()
+        #expect(!FileManager.default.fileExists(atPath: pieces.folder.path))
+    }
+}
+
+@Test func onlyOneCopyRuns() throws {
+    let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "yawn-lock-\(UUID())")
+    defer { try? files.removeItem(at: folder) }
+    var first: InstanceLock? = try InstanceLock(folder: folder)
+    #expect(throws: InstanceLock.Problem.alreadyRunning) { try InstanceLock(folder: folder) }
+    withExtendedLifetime(first) {}
+    first = nil
+    _ = try InstanceLock(folder: folder)
+}
+
+@Test func aFolderThatCannotBeUsedIsNotAnotherYawn() throws {
+    let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "yawn-lock-\(UUID())")
+    defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path); try? files.removeItem(at: folder) }
+    try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])
+    #expect(throws: InstanceLock.Problem.noLock) { try InstanceLock(folder: folder) }
+}
+
+/// Reads the code, so a new text can't bring the word back. Only the page in ChatGPT's settings that has this name may be named.
+@Test func nobodyHasToKnowWhatAHookIs() throws {
+    let sources = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Sources").standardizedFileURL
+    var texts = 0
+    for folder in ["Yawn", "YawnUI"] {
+        for file in try FileManager.default.contentsOfDirectory(at: sources.appending(path: folder), includingPropertiesForKeys: nil) {
+            for line in try String(contentsOf: file, encoding: .utf8).replacing("choose Hooks, then Yawn", with: "").split(separator: "\n") where !line.contains(/^\s*\/\//) {
+                for text in line.matches(of: /"[^"]*"/) {
+                    texts += 1
+                    #expect(!text.output.contains(/\b[Hh]ooks?\b/), "\(file.lastPathComponent): \(text.output)")
+                }
+            }
+        }
+    }
+    #expect(texts > 100)
+}
+
+/// Both keep the main thread busy in their own way, so never at the same time.
+@Suite(.serialized) struct QuittingTests {
+    /// Like `NSApp.terminate`, the work waits inside the call for a task on the main actor.
+    @Test func theStopSignalLeavesTheMainActorFree() async throws {
+        nonisolated(unsafe) var finished: Bool?
+        let source = await onTerminateSignal {
+            var done = false
+            Task { @MainActor in done = true }
+            let limit = Date(timeIntervalSinceNow: 2)
+            while !done, Date() < limit { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02)) }
+            finished = done
+        }
+        kill(getpid(), SIGTERM)
+        for _ in 0..<600 where finished == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(finished == true)
+        source.cancel()
+        signal(SIGTERM, SIG_DFL)
+    }
+
+    /// Quitting then would freeze Yawn for good. AppleScript lets other things run on the main thread while it waits,
+    /// and that is how the wish to quit gets in. This script asks for no password.
+    @MainActor @Test func nothingQuitsYawnWhileThePasswordWindowIsOpen() throws {
+        let delegate = AppDelegate()
+        var answers: [NSApplication.TerminateReply] = []
+        outsideMainQueue { answers.append(delegate.applicationShouldTerminate(.shared)) }
+        try PasswordWindow.execute(PasswordWindow.source("sleep 0.5", explaining: nil))
+        #expect(answers == [.terminateCancel])
+        #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
+        #expect(throws: HelperError.failed(1)) { try PasswordWindow.execute(PasswordWindow.source("exit 1", explaining: nil)) }
+        #expect(!PasswordWindow.isOpen)
+    }
+}
+
+@Test func aDifferentOrNewerAppIsNoticed() throws {
+    let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "yawn-move-\(UUID())")
+    defer { try? files.removeItem(at: folder) }
+    func app(_ name: String, _ id: String?, _ version: String, build: String = "1") throws -> URL {
+        let app = folder.appending(path: name)
+        try files.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": id, "CFBundleShortVersionString": version, "CFBundleVersion": build].compactMapValues { $0 }
+        if id != nil { try PropertyListEncoder().encode(info).write(to: app.appending(path: "Contents/Info.plist")) }
+        return app
+    }
+    let download = try app("Download.app", Launch.bundleID, "1.9")
+    func check(_ target: URL) -> MoveToApplications.Existing { MoveToApplications.existing(at: target, comparedTo: download) }
+    #expect(check(folder.appending(path: "none.app")) == .nothing)
+    #expect(try check(app("old.app", Launch.bundleID, "1.8.3")) == .sameOrOlder)
+    #expect(try check(app("same.app", Launch.bundleID, "1.9")) == .sameOrOlder)
+    #expect(try check(app("newer.app", Launch.bundleID, "1.10")) == .newer("1.10"))
+    #expect(try check(app("build.app", Launch.bundleID, "1.9", build: "2")) == .newer("1.9"))
+
+    let link = folder.appending(path: "link.app")
+    try files.createSymbolicLink(at: link, withDestinationURL: download)
+    for other in [try app("other.app", "com.example.yawn", "1.0"), try app("unknown.app", nil, "1.0"), link] {
+        #expect(check(other) == .differentApp)
+        #expect(throws: MoveToApplications.DifferentApp.self) { try MoveToApplications.copy(from: download, to: other) }
+    }
+    #expect(!files.fileExists(atPath: folder.appending(path: "other.app/Contents/file").path))
+    #expect(try files.contentsOfDirectory(atPath: folder.path).allSatisfy { !$0.hasPrefix(".") }, "nothing half done stays behind")
+    #expect(MoveToApplications.explanation.contains("won't ask you again"))
+}
+
+@Test func movingItselfCopiesReplacesAndLeavesTheDownload() throws {
+    #expect(MoveToApplications.isNeeded(bundlePath: "/Users/me/Applications/Yawn.app"))
+    #expect(MoveToApplications.isNeeded(bundlePath: "/private/var/folders/x/AppTranslocation/y/d/Yawn.app"))
+    #expect(!MoveToApplications.isNeeded(bundlePath: "/Applications/Yawn.app"))
+
+    let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "yawn-move-\(UUID())")
+    defer { try? files.removeItem(at: folder) }
+    let download = folder.appending(path: "Downloads/Yawn.app"), target = folder.appending(path: "Applications/Yawn.app")
+    for (app, text) in [(download, "new"), (target, "old")] {
+        try files.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: app.appending(path: "Contents/file"))
+        try PropertyListEncoder().encode(["CFBundleIdentifier": Launch.bundleID]).write(to: app.appending(path: "Contents/Info.plist"))
+    }
+    let mark = "com.apple.quarantine", inside = download.appending(path: "Contents/file").path
+    for path in [download.path, inside] { #expect(setxattr(path, mark, "0081;0;x;", 9, 0, 0) == 0) }
+
+    for _ in 0..<2 {    // once over an old copy, once into an empty place
+        try MoveToApplications.copy(from: download, to: target)
+        #expect(try String(contentsOf: target.appending(path: "Contents/file"), encoding: .utf8) == "new")
+        #expect(getxattr(target.path, mark, nil, 0, 0, 0) < 0)
+        #expect(getxattr(target.appending(path: "Contents/file").path, mark, nil, 0, 0, 0) < 0)
+        #expect(getxattr(inside, mark, nil, 0, 0, 0) == 9, "the download is left alone")
+        #expect(try files.contentsOfDirectory(atPath: target.deletingLastPathComponent().path) == ["Yawn.app"])
+        try files.removeItem(at: target)
+    }
+}

@@ -1,0 +1,496 @@
+import Foundation
+import Observation
+import YawnAgents
+import YawnCore
+
+/// Everything the app is made of. The real pieces are in Real.swift, the pretend ones in Demo.swift.
+struct Pieces {
+    var agents: any AgentMonitoring
+    var hooks: any HookInstalling
+    var installedAgents: @MainActor () -> [AgentKind: AgentForm]
+    var sensors: any MacSensing
+    var blocker: any RemovableBlocking
+    /// Nil until there is a server and a shortcut to use.
+    var phone: (link: any PhonePairing, shortcut: URL)?
+    var login: any LoginItem
+    var clock: any TimeKeeping = SystemClock()
+    /// Holds everything Yawn saves.
+    var folder: URL
+    var sleepIsOff: @MainActor () -> Bool?
+    var open: @MainActor (Place) -> Void
+    var forgetPreferences: @MainActor () -> Void
+    /// Moves Yawn itself to the Trash. Throws if it can't.
+    var trashYawn: @MainActor () throws -> Void
+    var quit: @MainActor () -> Void
+    var surroundings: (any Surroundings)?
+    /// Has the helper keep the iPhone link's connection alive during sleep, until the task is cancelled.
+    var keepPhoneReachable: (@Sendable () async -> Void)?
+}
+
+/// An agent someone only has in the Terminal is approved with other words.
+enum AgentForm { case app, command }
+
+enum Place { case claude, codex, phoneGuide }
+
+/// `prepare` and `uninstall` may show macOS's password window, so they only run after the user pressed a button.
+/// Both throw `BlockerError.cancelled` if the user says no there.
+protocol RemovableBlocking: SleepBlocking {
+    /// Whether `uninstall` would show the password window now.
+    var asksBeforeUninstall: Bool { get }
+    func uninstall() async throws
+}
+
+protocol PhonePairing: PhoneLinking {
+    var isPaired: Bool { get }
+    /// Throws `PhoneIsTaken` if the iPhone button uses other keys than this Mac's, unless `replacing`.
+    func pairIfNeeded(replacing: Bool) async throws
+    func unpair() async throws
+}
+
+struct PhoneIsTaken: Error {}
+
+enum LoginItemState { case on, off, turnedOffInSystemSettings }
+
+@MainActor protocol LoginItem {
+    var state: LoginItemState { get }
+    func turnOn() throws
+    func turnOff() throws
+    /// Once it was turned off in System Settings, only the user can turn it on, there.
+    func openSystemSettings()
+}
+
+struct NoPhone: PhoneLinking {
+    func events() -> AsyncStream<PhoneEvent> { AsyncStream { $0.finish() } }
+    func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {}
+    func stop() async {}
+    func check() {}
+}
+
+/// Answers the screens. It knows nothing about how they look.
+@MainActor @Observable final class Controller: YawnControlling {
+    private(set) var steps: [SetupStep: StepState] { didSet { stepsChanged() } }
+    @ObservationIgnored let popUps: PopUpKeeper?
+    private(set) var phoneLink: URL?
+    private(set) var phoneIsPaired = false
+    private(set) var phoneIsTaken = false
+    var status: YawnStatus { coordinator.status }
+    var settings: YawnSettings {
+        get { coordinator.settings }
+        set {
+            if removed { return }       // or the deleted folder would come back
+            coordinator.settings = newValue
+            updatePopUp()
+        }
+    }
+    var opensAtLogin: Bool {
+        get { loginIsOn }
+        set {
+            if removed { return }
+            coordinator.loginItemWasSet = true
+            do { if newValue { try pieces.login.turnOn() } else { try pieces.login.turnOff() } } catch {}
+            readLoginItem()     // if macOS said no, the switch goes back
+            if newValue, pieces.login.state == .turnedOffInSystemSettings { pieces.login.openSystemSettings() }
+        }
+    }
+    private var loginIsOn = false
+    private(set) var removal = Removal.no
+    var removingNeedsPassword: Bool { pieces.blocker.asksBeforeUninstall }
+    /// Someone who did a step once doesn't need the welcome again, even if something stopped working.
+    var hasBegunSetup: Bool { !coordinator.stepsThatWorked.isEmpty }
+    var isSetUp: Bool { steps.values.allSatisfy { $0 == .done || $0 == .notNeeded } }
+
+    @ObservationIgnored private let pieces: Pieces
+    @ObservationIgnored private let coordinator: Coordinator
+    /// How many times each step is running now. A step the user left may still be finishing.
+    @ObservationIgnored private var running: [SetupStep: Int] = [:]
+    @ObservationIgnored private var preparing: Task<Void, any Error>?
+    @ObservationIgnored private var checker: Task<Void, Never>?
+    @ObservationIgnored private var helperCheck: Task<Void, Never>?
+    /// The helper worked before, and still didn't answer after a while.
+    @ObservationIgnored private var helperIsLost = false
+    @ObservationIgnored private var reachable: Task<Void, Never>?
+    /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+    @ObservationIgnored private var refreshed = false
+    @ObservationIgnored private var removing: Task<Void, Never>?
+    /// The user can't change their mind any more.
+    @ObservationIgnored private var removed = false
+    @ObservationIgnored private var triedTrash = false
+    /// The user agreed, for the next try only.
+    @ObservationIgnored private var mayReplacePhone = false
+
+    init(_ pieces: Pieces) {
+        self.pieces = pieces
+        popUps = pieces.surroundings.map { PopUpKeeper(mac: $0, clock: pieces.clock) }
+        steps = Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .waiting) })
+        coordinator = Coordinator(agents: pieces.agents, phone: pieces.phone?.link ?? NoPhone(), sensors: pieces.sensors,
+                                  blocker: pieces.blocker, clock: pieces.clock, file: pieces.folder.appending(path: "state.json"))
+    }
+
+    func start() async {
+        // Codex may take a while, and holding the Mac awake shouldn't wait for it.
+        refreshing = Task {
+            await Task.detached { [hooks = pieces.hooks] in hooks.refresh() }.value
+            refreshed = true
+            if !removed { await checkSteps() }
+            updatePopUp()
+        }
+        readLoginItem()
+        await checkSteps()
+        coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
+        popUps?.start()
+        reachable = pieces.keepPhoneReachable.map { keep in Task { await keep() } }
+        await coordinator.start()
+    }
+
+    private func updatePopUp() {
+        popUps?.update(questions: status.questions, need: need, lidClosed: status.mac.lidClosedSince != nil,
+                       turnedOn: settings.enabled && settings.popsUp)
+    }
+
+    private func stepsChanged() {
+        if !removed {
+            let worked = coordinator.stepsThatWorked.union(steps.filter { $0.value == .done }.keys.map(\.rawValue))
+            if worked != coordinator.stepsThatWorked { coordinator.stepsThatWorked = worked }
+        }
+        if steps[.keepAwake] == .done { helperIsLost = false }
+        updatePopUp()
+    }
+
+    /// Only what worked before. Steps the user skipped are their choice.
+    private var need: YawnNeed? {
+        if helperIsLost, steps[.keepAwake] == .waiting { return .password }
+        return refreshed && (stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex)) ? .setup : nil
+    }
+
+    /// An agent that was uninstalled is `.notNeeded`. If Yawn's entries are gone, someone removed them on purpose.
+    private func stoppedWorking(_ step: SetupStep, _ agent: AgentKind) -> Bool {
+        steps[step] == .waiting && coordinator.stepsThatWorked.contains(step.rawValue)
+            && [.outdated, .needsTrust].contains(pieces.hooks.status(of: agent))
+    }
+
+    /// The helper may only be slow, for example just after the Mac started. So look for 30 s before asking for the
+    /// password again, and then for a while longer, to take that back if the helper does answer.
+    private func checkHelper() {
+        guard helperCheck == nil, !helperIsLost, !removed, steps[.keepAwake] == .waiting,
+              coordinator.stepsThatWorked.contains(SetupStep.keepAwake.rawValue) else { return }
+        helperCheck = Task {
+            defer { helperCheck = nil }
+            for _ in 0..<6 where steps[.keepAwake] == .waiting {
+                do { try await pieces.clock.sleep(5) } catch { return }
+                await checkSteps()
+            }
+            guard !Task.isCancelled, steps[.keepAwake] == .waiting else { return }
+            helperIsLost = true
+            updatePopUp()
+            checkForAWhile()
+        }
+    }
+
+    /// Call when one of Yawn's windows comes to the front, the menu included. Nothing tells Yawn when the user changes
+    /// something in System Settings or in an agent, so this looks.
+    func cameToFront() {
+        readLoginItem()
+        if removal == .no { Task { await checkSteps() } }     // also finds an agent that was installed later
+    }
+
+    /// Notices what the user finishes just after leaving a step. It gives up after ten minutes, so a skipped step
+    /// doesn't keep Yawn busy for good.
+    private func checkForAWhile() {
+        checker?.cancel()
+        checker = Task {
+            for _ in 0..<20 where !isSetUp {
+                do { try await pieces.clock.sleep(30) } catch { return }
+                await checkSteps()
+            }
+        }
+    }
+
+    func stop(macIsShuttingDown: Bool = false) async {
+        await removing?.value       // half removed is worse than a moment later
+        checker?.cancel()
+        helperCheck?.cancel()
+        reachable?.cancel()
+        popUps?.stop()
+        await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
+    }
+
+    func quit() {
+        switch removal {
+        case .no: pieces.quit()
+        case .running: break
+        case .left:
+            // The window that says so may have been closed instead.
+            if !triedTrash { triedTrash = true; try? pieces.trashYawn() }
+            pieces.quit()
+        }
+    }
+
+    // MARK: - Opening at login
+
+    func readLoginItem() {
+        let on = pieces.login.state == .on
+        if loginIsOn != on { loginIsOn = on }
+    }
+
+    func finishSetup() {
+        coordinator.setupWasFinished = true
+        openAtLoginOnce()
+    }
+
+    /// Turns opening at login on, once ever, and only if Yawn can really do something. Setup counts as finished on its
+    /// last page, or when every step is done, because people close the window before that. The password may also come
+    /// later, so this runs whenever a step may have changed.
+    private func openAtLoginOnce() {
+        guard !removed, coordinator.setupWasFinished || isSetUp, !coordinator.loginItemWasSet, steps[.keepAwake] == .done else { return }
+        if pieces.login.state == .off { try? pieces.login.turnOn() }
+        if pieces.login.state != .off { coordinator.loginItemWasSet = true }
+        readLoginItem()
+    }
+
+    // MARK: - Setup
+
+    /// Looks at what is really in place, without changing anything or asking for anything.
+    private func checkSteps() async {
+        for step in SetupStep.allCases {
+            let found = await state(of: step)
+            guard running[step, default: 0] == 0, steps[step] != found else { continue }
+            if found == .waiting {
+                // Keep telling the user what is missing.
+                switch steps[step] {
+                case .needsYou, .failed: continue
+                default: break
+                }
+            }
+            steps[step] = found
+            if step == .keepAwake, found == .done { coordinator.recheck() }
+        }
+        readPairing()
+        openAtLoginOnce()
+        checkHelper()
+    }
+
+    private func readPairing() {
+        let paired = pieces.phone?.link.isPaired == true
+        if phoneIsPaired != paired { phoneIsPaired = paired }
+    }
+
+    private func state(of step: SetupStep) async -> StepState {
+        switch step {
+        case .keepAwake: return await pieces.blocker.status() == .ready ? .done : .waiting
+        case .claude: return hookState(.claude)
+        case .codex: return hookState(.codex)
+        case .phone:
+            guard let phone = pieces.phone else { return .notNeeded }
+            return phone.link.isPaired && coordinator.heardFromPhone ? .done : .waiting
+        }
+    }
+
+    private func hookState(_ agent: AgentKind) -> StepState {
+        switch pieces.hooks.status(of: agent) {
+        case .installed: .done
+        case .agentMissing, .notInstalled, .outdated, .needsTrust: pieces.installedAgents()[agent] == nil ? .notNeeded : .waiting
+        }
+    }
+
+    func run(_ step: SetupStep) async {
+        guard removal == .no else { return }
+        running[step, default: 0] += 1
+        defer {
+            running[step, default: 1] -= 1
+            openAtLoginOnce()
+            if !isSetUp { checkForAWhile() }
+        }
+        show(.working, for: step)
+        do {
+            switch step {
+            case .keepAwake: try await setUpBlocker()
+            case .claude: try await setUpHooks(.claude, step)
+            case .codex: try await setUpHooks(.codex, step)
+            case .phone: try await setUpPhone()
+            }
+        } catch BlockerError.cancelled {
+            show(.needsYou("No problem, you can do this later. Yawn needs your Mac's password once."), for: step)
+        } catch {
+            if Task.isCancelled { return }      // the user left the step
+            show(.failed(message(error) ?? "That didn't work. Try again."), for: step)
+        }
+    }
+
+    private func message(_ error: any Error) -> String? { (error as? any LocalizedError)?.errorDescription }
+
+    private func show(_ state: StepState, for step: SetupStep) {
+        if steps[step] != state { steps[step] = state }
+    }
+
+    private func setUpBlocker() async throws {
+        try await prepareBlocker()
+        var silent = 0
+        while true {
+            switch await pieces.blocker.status() {
+            case .ready:
+                show(.done, for: .keepAwake)
+                return coordinator.recheck()
+            case .notInstalled, .unavailable:
+                // A new helper may need a moment to start. Trying again could ask for the password, so the user decides.
+                silent += 1
+                if silent > 8 { throw SetupProblem.helperSilent }
+            }
+            try await pieces.clock.sleep(1)
+        }
+    }
+
+    /// Two password windows must never be open at once.
+    private func prepareBlocker() async throws {
+        let task = preparing ?? Task { [blocker = pieces.blocker] in try await blocker.prepare() }
+        preparing = task
+        defer { preparing = nil }
+        try await task.value
+    }
+
+    private func setUpHooks(_ agent: AgentKind, _ step: SetupStep) async throws {
+        if hookState(agent) == .notNeeded { return show(.notNeeded, for: step) }
+        await refreshing?.value
+        try await Task.detached { [hooks = pieces.hooks] in try hooks.install(for: agent) }.value     // runs Codex for a moment
+        while true {
+            switch pieces.hooks.status(of: agent) {
+            case .installed: return show(.done, for: step)
+            case .needsTrust: show(.needsYou(approval), for: step)
+            case .agentMissing, .notInstalled, .outdated: throw SetupProblem.hookGone
+            }
+            try await pieces.clock.sleep(2)
+        }
+    }
+
+    /// Codex runs nothing new until the user approves it. The words are the ones on its buttons. ChatGPT also has
+    /// a button next to the message box, but not for everyone.
+    private var approval: String {
+        codexIsInTerminal
+            ? "Run codex in Terminal and choose “Trust all and continue”. If it counts more than \(HookInstaller.codexCount), some aren’t from Yawn."
+            : "In ChatGPT’s settings, choose Hooks, then Yawn, and click “Trust all”."
+    }
+
+    var codexIsInTerminal: Bool { pieces.installedAgents()[.codex] == .command }
+
+    private func setUpPhone() async throws {
+        guard let phone = pieces.phone else { return show(.notNeeded, for: .phone) }
+        do {
+            let replacing = mayReplacePhone
+            mayReplacePhone = false
+            try await phone.link.pairIfNeeded(replacing: replacing)
+            if replacing { coordinator.forgetPhone() }
+            phoneIsTaken = false
+            readPairing()
+            if !settings.wakesFromPhone { settings.wakesFromPhone = true }
+        } catch is PhoneIsTaken {
+            phoneIsTaken = true
+            return show(.needsYou("Your iPhone button is already set up, for another Mac or an earlier copy of Yawn. "
+                + "It can only wake one Mac."), for: .phone)
+        }
+        phoneLink = phone.shortcut
+        while !coordinator.heardFromPhone {
+            show(.needsYou("One press wakes this Mac."), for: .phone)
+            try await pieces.clock.sleep(1)
+        }
+        show(.done, for: .phone)
+    }
+
+    func replaceOtherMac() { mayReplacePhone = true }
+
+    func openHelp(for step: SetupStep) {
+        switch step {
+        case .keepAwake: break      // macOS's own password window is all there is
+        case .claude: pieces.open(.claude)
+        case .codex: pieces.open(.codex)
+        case .phone: pieces.open(.phoneGuide)
+        }
+    }
+
+    // MARK: - Removing
+
+    func remove() async {
+        if removing == nil, removal == .no {
+            removal = .running
+            removing = Task {
+                let left = await takeAway()
+                removing = nil
+                guard let left else { return removal = .no }
+                if left.isEmpty { finishRemoving() } else { removal = .left(left) }
+            }
+        }
+        await removing?.value
+    }
+
+    /// Returns what is left to do, or nil if the user said no to macOS and nothing changed.
+    private func takeAway() async -> [String]? {
+        var left: [String] = []
+        // First, because the user can still change their mind at the password window. It gives sleep back too.
+        var helperGone = true
+        do { try await pieces.blocker.uninstall() } catch BlockerError.cancelled { return nil } catch {
+            helperGone = false
+            left.append("Yawn's helper is still on this Mac. It does nothing without Yawn.")
+        }
+        removed = true
+        popUps?.stop()
+        checker?.cancel()
+        helperCheck?.cancel()
+        reachable?.cancel()
+        do { if pieces.login.state != .off { try pieces.login.turnOff() } } catch {
+            left.append("Remove Yawn in System Settings, under General > Login Items.")
+        }
+        let released = await coordinator.stop()
+        // Ask macOS itself rather than trusting the helper's word. It may need a few seconds.
+        for _ in 0..<10 where pieces.sleepIsOff() == true { try? await pieces.clock.sleep(1) }
+        let off = pieces.sleepIsOff()
+        if off == true || off == nil && !(released && helperGone) {
+            left.insert("Sleep may still be turned off. If no other app does that, run this in Terminal: sudo pmset -a disablesleep 0", at: 0)
+        }
+
+        await refreshing?.value
+        var hooksGone = true
+        for agent in AgentKind.allCases {
+            do { try await Task.detached { [hooks = pieces.hooks] in try hooks.uninstall(for: agent) }.value } catch {
+                hooksGone = false
+                left.append("Yawn is still in \(agent == .claude ? "Claude Code" : "Codex")'s settings. That does nothing once the app is gone.")
+            }
+        }
+
+        let usedPhone = pieces.phone?.link.isPaired == true || coordinator.heardFromPhone
+        do { try await pieces.phone?.link.unpair() } catch {
+            left.append("Delete “yawn-pairing.json” from Shortcuts in iCloud Drive.")
+        }
+
+        // The copies of the agents' settings are only worth keeping if something went wrong with them.
+        // Yawn's own go either way, above all the iPhone's keys.
+        let own = ["state.json", "events", "iphone.json", "messages.json"]
+        let saved = hooksGone ? [pieces.folder] : own.map { pieces.folder.appending(path: $0) }
+        saved.forEach { try? FileManager.default.removeItem(at: $0) }
+        if FileManager.default.fileExists(atPath: pieces.folder.path) {
+            left.append("Some of Yawn's files are left in \(pieces.folder.path).")
+        }
+        pieces.forgetPreferences()
+        readPairing()
+
+        if usedPhone { left.append("Delete the Wake Mac shortcut on your iPhone.") }
+        return left
+    }
+
+    func finishRemoving() {
+        guard removed else { return }
+        if !triedTrash {
+            triedTrash = true
+            do { try pieces.trashYawn() } catch { return removal = .left(["Click Done, then drag Yawn to the Trash."]) }
+        }
+        pieces.quit()
+    }
+}
+
+enum SetupProblem: LocalizedError {
+    case helperSilent, hookGone
+    var errorDescription: String? {
+        switch self {
+        case .helperSilent: "macOS didn't start Yawn's helper. Try again, or restart your Mac first."
+        case .hookGone: "Something removed Yawn from the agent's settings again. Try again."
+        }
+    }
+}

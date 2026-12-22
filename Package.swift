@@ -13,11 +13,13 @@ let package = Package(
         .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, battery and heat
         .executableTarget(name: "YawnHelper"),                       // root helper, installed with the user's password
         .target(name: "YawnUI", dependencies: ["YawnCore"]),         // menu bar, setup and settings
+        .executableTarget(name: "Yawn", dependencies: ["YawnCore", "YawnAgents", "YawnPower", "YawnUI", "YawnLink", "YawnMac"]),
         .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
         .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),
         .testTarget(name: "YawnPowerTests", dependencies: ["YawnPower"]),
         .testTarget(name: "YawnLinkTests", dependencies: ["YawnLink"]),
         .testTarget(name: "YawnMacTests", dependencies: ["YawnMac"]),
         .testTarget(name: "YawnUITests", dependencies: ["YawnUI"]),
+        .testTarget(name: "YawnTests", dependencies: ["Yawn", "YawnLink", "YawnPower"]),
     ]
 )

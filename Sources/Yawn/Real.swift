@@ -1,0 +1,158 @@
+import AppKit
+import ServiceManagement
+import YawnAgents
+import YawnCore
+import YawnLink
+import YawnMac
+import YawnPower
+
+enum Config {
+    /// Both are needed before "Wake from iPhone" can be offered. Until then its setup step doesn't show.
+    static let relay: URL? = nil
+    static let shortcut: URL? = nil
+    static let website = URL(string: "https://github.com/starlit-sh/yawn")!
+}
+
+enum SavedFiles {
+    static let folder = URL.applicationSupportDirectory.appending(path: "Yawn")
+}
+
+extension Pieces {
+    @MainActor static func real() -> Pieces {
+        precondition(Launch.current == .real, "Only the real app may touch the Mac.")
+        let helper = HelperSleepBlocker(), phone = phone()
+        var reachable: (@Sendable () async -> Void)?
+        if let link = phone?.link { reachable = { await keepReachable(link.liveConnections().map { $0.flatMap(KeptConnection.init) }) { try await helper.keep($0) } } }
+        let hooks = HookInstaller(program: Bundle.main.bundleURL.appending(path: "Contents/MacOS/YawnHook"))
+        return Pieces(
+            agents: AgentMonitor(hooksWork: { hooks.status(of: $0) == .installed }),
+            hooks: hooks,
+            installedAgents: {
+                Dictionary(AgentFinder().installed().map { ($0.agent, $0.app == nil ? .command : .app) }, uniquingKeysWith: { $1 })
+            },
+            sensors: MacSensor(),
+            blocker: RealBlocker(helper: helper),
+            phone: phone.map { ($0.link, $0.shortcut) },
+            login: RealLoginItem(),
+            folder: SavedFiles.folder,
+            sleepIsOff: { MacSensor.sleepIsOff() },
+            open: { open($0) },
+            forgetPreferences: { UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID) },
+            trashYawn: { try Trash.move(Bundle.main.bundleURL) },
+            quit: quitYawn, surroundings: MacSurroundings(),
+            keepPhoneReachable: reachable)
+    }
+
+    private static func phone() -> (link: PhoneLink, shortcut: URL)? {
+        guard let relay = Config.relay, let shortcut = Config.shortcut else { return nil }
+        let shortcuts = FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents")
+        return (try? PhoneLink(relay: relay, pairingFolder: shortcuts)).map { ($0, shortcut) }
+    }
+
+    @MainActor private static func open(_ place: Place) {
+        let agent: AgentKind
+        switch place {
+        case .claude: agent = .claude
+        case .codex: agent = .codex
+        case .phoneGuide: return _ = NSWorkspace.shared.open(Config.website)
+        }
+        let app = AgentFinder().app(of: agent)
+        if agent == .codex, let app {
+            // Yawn gets approved in ChatGPT's settings. There is no link to the page inside them.
+            NSWorkspace.shared.open([URL(string: "codex://settings")!], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        } else if let app = app ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
+            NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        }
+    }
+}
+
+/// Tells the helper about every new connection of the iPhone link. There only is one while an iPhone is paired and may
+/// wake this Mac. Asks again every minute, because the helper may have been restarted, updated or installed since.
+func keepReachable<Connections: AsyncSequence>(_ connections: Connections, clock: any TimeKeeping = SystemClock(),
+                   _ keep: @escaping @Sendable (KeptConnection?) async throws -> Void) async
+where Connections.Element == KeptConnection? {
+    var asking: Task<Void, Never>?
+    var news = connections.makeAsyncIterator()
+    while let connection = try? await news.next() {
+        asking?.cancel()
+        // One at a time, so an old request never arrives after a new one.
+        asking = Task { [asking] in
+            await asking?.value
+            while !Task.isCancelled {
+                try? await keep(connection)
+                guard connection != nil else { return }
+                try? await clock.sleep(60)
+            }
+        }
+    }
+    asking?.cancel()
+}
+
+extension KeptConnection {
+    init?(_ live: LiveConnection) {
+        self.init(mac: live.mac.address, port: live.mac.port, server: live.server.address, serverPort: live.server.port)
+    }
+}
+
+/// Only ever for Yawn itself, and only out of an Applications folder. The user can take it back out of the Trash.
+enum Trash {
+    struct NotAllowed: Error {}
+
+    static func isAllowed(_ app: URL, id: String?, home: URL = .homeDirectory) -> Bool {
+        id == Launch.bundleID && app.pathExtension == "app"
+            && ["/Applications", home.appending(path: "Applications").path].contains(app.deletingLastPathComponent().path)
+    }
+
+    /// As it is on the disk now.
+    static func id(of app: URL) -> String? { MoveToApplications.info(app)?["CFBundleIdentifier"] as? String }
+
+    static func move(_ app: URL) throws {
+        guard isAllowed(app, id: id(of: app)) else { throw NotAllowed() }
+        try FileManager.default.trashItem(at: app, resultingItemURL: nil)
+    }
+}
+
+struct RealLoginItem: LoginItem {
+    var state: LoginItemState {
+        switch SMAppService.mainApp.status {
+        case .enabled: .on
+        case .requiresApproval: .turnedOffInSystemSettings
+        case .notRegistered, .notFound: .off
+        @unknown default: .off
+        }
+    }
+    func turnOn() throws { try SMAppService.mainApp.register() }
+    func turnOff() throws { try SMAppService.mainApp.unregister() }
+    func openSystemSettings() { SMAppService.openSystemSettingsLoginItems() }
+}
+
+extension PhoneLink: PhonePairing {
+    func pairIfNeeded(replacing: Bool) async throws {
+        do { try await pair(takingOver: replacing) } catch PhoneLinkError.pairedWithAnotherMac { throw PhoneIsTaken() }
+    }
+}
+
+/// The helper, with "Cancel" in the password window turned into the shared error.
+struct RealBlocker<Helper: SleepBlocking>: RemovableBlocking {
+    let helper: Helper
+    let remove: @Sendable () async throws -> Void
+    var needsPassword: @Sendable () -> Bool = { false }
+
+    func status() async -> BlockerStatus { await helper.status() }
+    func setBlocked(_ blocked: Bool) async throws { try await helper.setBlocked(blocked) }
+    func sleepNow() async throws { try await helper.sleepNow() }
+    func prepare() async throws { try await minding { try await helper.prepare() } }
+    func uninstall() async throws { try await minding(remove) }
+    var asksBeforeUninstall: Bool { needsPassword() }
+
+    private func minding(_ work: () async throws -> Void) async throws {
+        do { try await work() } catch HelperError.cancelled { throw BlockerError.cancelled }
+    }
+}
+
+extension RealBlocker {
+    init(helper: HelperSleepBlocker) where Helper == HelperSleepBlocker {
+        self.init(helper: helper, remove: { try await helper.uninstall() }, needsPassword: { helper.removingNeedsPassword })
+    }
+}

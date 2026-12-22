@@ -1,0 +1,141 @@
+import AppKit
+
+/// Makes sure only one Yawn runs. macOS drops the lock when the app ends, however it ends.
+final class InstanceLock {
+    private let file: Int32
+
+    enum Problem: Error { case alreadyRunning, noLock }
+
+    init(folder: URL) throws(Problem) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        file = Darwin.open(folder.appending(path: "running.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw .noLock }
+        guard flock(file, LOCK_EX | LOCK_NB) == 0 else {
+            throw errno == EWOULDBLOCK ? .alreadyRunning : .noLock
+        }
+    }
+
+    @MainActor static func showProblem(folder: URL) {
+        let sorry = NSAlert()
+        sorry.messageText = "Yawn can't open"
+        sorry.informativeText = "It can't save files in \((folder.path as NSString).abbreviatingWithTildeInPath). "
+            + "Make sure your disk isn't full and you can change that folder, then open Yawn again."
+        NSApp.activate()
+        sorry.runModal()
+    }
+
+    /// Also runs when `init` throws, so nothing else may close the file.
+    deinit { if file >= 0 { close(file) } }
+}
+
+/// The helper only works for /Applications/Yawn.app, so Yawn offers to put itself there.
+enum MoveToApplications {
+    static let home = URL(filePath: "/Applications/Yawn.app")
+
+    static func isNeeded(bundlePath: String) -> Bool { bundlePath != home.path }
+
+    /// What is in the way of the copy.
+    enum Existing: Equatable { case nothing, sameOrOlder, newer(String), differentApp }
+    struct DifferentApp: Error {}
+
+    static func existing(at target: URL, comparedTo app: URL) -> Existing {
+        var file = stat()
+        guard lstat(target.path, &file) == 0 else { return .nothing }
+        guard file.st_mode & S_IFMT == S_IFDIR, let old = info(target), old["CFBundleIdentifier"] as? String == Launch.bundleID
+        else { return .differentApp }
+        let new = info(app) ?? [:]
+        for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+            let there = old[key] as? String ?? "", here = new[key] as? String ?? ""
+            switch there.compare(here, options: .numeric) {
+            case .orderedDescending: return .newer(old["CFBundleShortVersionString"] as? String ?? there)
+            case .orderedAscending: return .sameOrOlder
+            case .orderedSame: continue
+            }
+        }
+        return .sameOrOlder
+    }
+
+    /// Read from the file each time, because `Bundle` remembers old answers.
+    static func info(_ app: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: app.appending(path: "Contents/Info.plist")) else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    }
+
+    /// The copy loses its download mark, so macOS doesn't ask about it again. The user should know that before saying yes.
+    static let explanation = "It can only keep your Mac awake from there. Because you have already opened Yawn, macOS "
+        + "won't ask you again before it opens the moved copy."
+
+    /// True if a copy in /Applications was opened and this one should quit. The download itself is left alone.
+    @MainActor static func offer() async -> Bool {
+        guard isNeeded(bundlePath: Bundle.main.bundlePath) else { return false }
+        let question = NSAlert()
+        question.messageText = "Move Yawn to Applications?"
+        question.informativeText = explanation
+        question.addButton(withTitle: "Move and Reopen")
+        question.addButton(withTitle: "Not Now")
+        switch existing(at: home, comparedTo: Bundle.main.bundleURL) {
+        case .nothing, .sameOrOlder: break
+        case .newer(let version):
+            question.messageText = "Replace the newer Yawn in Applications?"
+            question.informativeText = "Applications already has Yawn \(version). This copy is older.\n\n" + explanation
+            question.buttons[0].title = "Replace and Reopen"
+            question.buttons[0].keyEquivalent = ""      // not by pressing Return without reading
+        case .differentApp:
+            showDifferentApp()
+            return false
+        }
+        NSApp.activate()
+        guard question.runModal() == .alertFirstButtonReturn else { return false }
+        do {
+            await quitOthers()
+            try copy(from: Bundle.main.bundleURL, to: home)
+            let open = NSWorkspace.OpenConfiguration()
+            open.createsNewApplicationInstance = true
+            _ = try await NSWorkspace.shared.openApplication(at: home, configuration: open)
+            return true
+        } catch is DifferentApp {
+            showDifferentApp()
+            return false
+        } catch {
+            let sorry = NSAlert()
+            sorry.messageText = "Yawn couldn't move itself"
+            sorry.informativeText = "Drag it to your Applications folder in Finder, then open it there."
+            sorry.runModal()
+            return false
+        }
+    }
+
+    @MainActor private static func showDifferentApp() {
+        let sorry = NSAlert()
+        sorry.messageText = "Another app in Applications is called Yawn"
+        sorry.informativeText = "Rename or move that app, then open this one again."
+        NSApp.activate()
+        sorry.runModal()
+    }
+
+    /// Asks other copies to quit, which gives sleep back first, and waits for them.
+    @MainActor private static func quitOthers() async {
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Launch.bundleID).filter { $0 != .current }
+        others.forEach { $0.terminate() }
+        for _ in 0..<110 where others.contains(where: { !$0.isTerminated }) { try? await Task.sleep(for: .milliseconds(200)) }
+    }
+
+    /// Copies beside the target first, so a failure never leaves half an app. Never replaces a different app.
+    static func copy(from app: URL, to target: URL) throws {
+        let files = FileManager.default
+        let fresh = target.deletingLastPathComponent().appending(path: ".Yawn-\(UUID().uuidString).app")
+        defer { try? files.removeItem(at: fresh) }
+        try files.copyItem(at: app, to: fresh)
+        // The user has already allowed this exact app. With the download mark still on it, macOS would run the copy
+        // from a hidden temporary place instead of /Applications.
+        let inside = files.enumerator(atPath: fresh.path)?.compactMap { $0 as? String } ?? []
+        for path in [fresh.path] + inside.map({ fresh.appending(path: $0).path }) {
+            removexattr(path, "com.apple.quarantine", XATTR_NOFOLLOW)
+        }
+        switch existing(at: target, comparedTo: app) {
+        case .nothing: try files.moveItem(at: fresh, to: target)
+        case .sameOrOlder, .newer: _ = try files.replaceItemAt(target, withItemAt: fresh)
+        case .differentApp: throw DifferentApp()
+        }
+    }
+}
