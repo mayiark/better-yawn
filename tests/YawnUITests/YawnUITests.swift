@@ -157,6 +157,17 @@ import YawnCore
         #expect(!Accessible.elements(Shots.setup(.password)).contains { $0.label.contains("QR") })
     }
 
+    /// Trying again can't work before Yawn is in the right place. Without a reason there is only the title.
+    @Test func aFailureOnlyOffersWhatHelps() throws {
+        func labels(_ picture: String) throws -> [String] {
+            Accessible.elements(try #require(Shots.moments().first { $0.picture == picture }).view).map(\.label).filter { !$0.isEmpty }
+        }
+        #expect(try labels("wrong").contains("Try again") && labels("wrongsomehow").contains("Try again"))
+        let place = try labels("wrongplace")
+        #expect(place.contains(Shots.wrongPlace) && place.contains("Not now") && !place.contains("Try again"))
+        #expect(try labels("noadmin").contains(Account.setup(isAdmin: false)) && labels("password").contains(Account.setup(isAdmin: true)))
+    }
+
     /// Reads the pictures like a person would. The buttons for Codex were missing once, and nothing else noticed.
     @Test(arguments: [
         ("welcome", ["Set up Yawn"]), ("password", ["Enter password", "Not now"]), ("wrong", ["Try again", "Not now"]),

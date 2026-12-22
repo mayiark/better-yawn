@@ -70,7 +70,7 @@ private struct Login: LoginItem {
     }
     await app.start()
     send(asking: true)
-    #expect(await until { popUps.popUp?.title == "Claude Code needs an answer" })
+    #expect(await until { if case .agents = popUps.popUp { true } else { false } })
     popUps.open()
     #expect(mac.opened == [terminal] && popUps.popUp == nil)
     try await Task.sleep(for: .milliseconds(50))

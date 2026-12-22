@@ -107,7 +107,7 @@ struct SetupView: View {
         } else {
             Screen {
                 title("Let Yawn keep your Mac awake")
-                text("macOS asks for your Mac password, and Yawn never sees it.")
+                text(Account.setup(isAdmin: flow.isAdmin))
                 buttons {
                     main("Enter password") { flow.enterPassword() }
                     notNow
@@ -235,10 +235,11 @@ struct SetupView: View {
 
     private func failure(_ problem: String) -> some View {
         Screen {
-            title("That didn’t work")
-            text(problem)
+            title(SetupFlow.failed)
+            if !problem.isEmpty { text(problem) }
             buttons {
-                main("Try again") { flow.retry() }
+                // Yawn has to be opened again from there.
+                if !problem.contains("Applications folder") { main("Try again") { flow.retry() } }
                 notNow
             }
         }

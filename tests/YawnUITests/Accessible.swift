@@ -29,12 +29,18 @@ import SwiftUI
                 // From the top left, like in SwiftUI.
                 var frame = frame(part)
                 frame.origin = .init(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY)
-                found.append(.init(label: object(part, "accessibilityLabel") as? String ?? "", isSelected: flag(part, "isAccessibilitySelected"), frame: frame))
+                found.append(.init(label: name(part), isSelected: flag(part, "isAccessibilitySelected"), frame: frame))
             }
             (object(part, "accessibilityChildren") as? [Any])?.forEach(look)
         }
         look(host)
         return found
+    }
+
+    /// Plain text is its own value.
+    private static func name(_ part: NSObject) -> String {
+        let label = object(part, "accessibilityLabel") as? String ?? ""
+        return label.isEmpty ? object(part, "accessibilityValue") as? String ?? "" : label
     }
 
     private static func object(_ part: NSObject, _ question: String) -> Any? {

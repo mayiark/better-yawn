@@ -12,7 +12,7 @@ import YawnCore
     struct Moment { var picture: String, view: AnyView }
 
     static func setup(_ page: SetupFlow.Page, _ steps: [SetupStep: StepState] = [:], looksAway: Bool = false, movesOn: Bool = false,
-                      taken: Bool = false, inTerminal: Bool = false, scale: Double = 1) -> AnyView {
+                      taken: Bool = false, inTerminal: Bool = false, isAdmin: Bool = true, scale: Double = 1) -> AnyView {
         let order: [SetupFlow.Page] = [.password, .agents, .phone]
         var all: [SetupStep: StepState] = [:]
         let before = Set(order.prefix { $0 != page })
@@ -24,6 +24,7 @@ import YawnCore
         fake.phoneIsTaken = taken
         fake.codexIsInTerminal = inTerminal
         let flow = SetupFlow(controller: fake, page: page)
+        flow.isAdmin = isAdmin
         flow.showForPicture(looksAway: looksAway, movesOn: movesOn, stars: movesOn ? before.union([page]) : before)
         return AnyView(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale))
     }
@@ -38,6 +39,9 @@ import YawnCore
             Moment(picture: "typing", view: setup(.password, looksAway: true, scale: scale)),
             Moment(picture: "allowed", view: setup(.password, [.keepAwake: .done], movesOn: true, scale: scale)),
             Moment(picture: "wrong", view: setup(.password, [.keepAwake: .failed("macOS didn’t start or stop Yawn’s helper.")], scale: scale)),
+            Moment(picture: "wrongplace", view: setup(.password, [.keepAwake: .failed(wrongPlace)], scale: scale)),
+            Moment(picture: "wrongsomehow", view: setup(.password, [.keepAwake: .failed("")], scale: scale)),
+            Moment(picture: "noadmin", view: setup(.password, isAdmin: false, scale: scale)),
             Moment(picture: "both", view: setup(.agents, [.claude: .done, .codex: codex], scale: scale)),
             Moment(picture: "bothdone", view: setup(.agents, [.claude: .done, .codex: .done], movesOn: true, scale: scale)),
             Moment(picture: "claude", view: setup(.agents, [.claude: .done, .codex: .notNeeded], scale: scale)),
@@ -50,6 +54,8 @@ import YawnCore
             Moment(picture: "noperm", view: setup(.finish, scale: scale)),
         ]
     }
+
+    static let wrongPlace = "Quit Yawn, move it to the Applications folder and open it there."
 
     static func menu(_ status: YawnStatus, setUp: Bool = true) -> AnyView {
         let fake = FakeController(status: status, steps: setUp ? Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .done) }) : [:])
@@ -75,6 +81,8 @@ import YawnCore
             Shot(name: "Menu: can sleep", view: menu(.init(lastSleep: .batteryFloor))),
             Shot(name: "Menu: problem", view: menu(.init(decision: .hold(.agentsWorking), workingAgents: [.claude],
                                                        problem: "Yawn lost its permission to hold off sleep."), setUp: false)),
+            Shot(name: "Menu: stopped", view: menu(.init(decision: .allowSleep(.yawnFailed), workingAgents: [.claude],
+                                                       problem: "Yawn stopped keeping your Mac awake because it can't check the battery or heat."))),
             Shot(name: "Menu: too hot", view: menu(.init(decision: .allowSleep(.heat)))),
             Shot(name: "Menu: low battery", view: menu(.init(decision: .allowSleep(.batteryFloor)))),
             Shot(name: "Icons", view: AnyView(HStack(spacing: 12) {

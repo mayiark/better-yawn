@@ -411,7 +411,11 @@ public struct SystemClock: TimeKeeping {
             failingSince = since
             if error as? BlockerError == .refused {
                 gaveUp = true
-                problems[.hold] = "Yawn's helper stopped keeping your Mac awake, to protect it."
+                problems[.hold] = switch whyHoldingFailed() {
+                case .heat: "Yawn stopped keeping your Mac awake because it got too hot."
+                case .batteryFloor: "Yawn stopped keeping your Mac awake because the battery got too low."
+                default: "Yawn stopped keeping your Mac awake because it can't check the battery or heat."
+                }
             } else if error as? BlockerError == .notOnScreen {
                 gaveUp = true
                 problems[.hold] = "Yawn only keeps your Mac awake while your account is the one on screen."

@@ -30,7 +30,7 @@ import YawnCore
         status.questions = [question(.codex), question(.claude)]
         #expect(status.menuWords(.init()).title == "Claude Code and Codex are waiting for you")
         status.questions = []
-        #expect(status.menuWords(.init()) == .init(title: "An agent is waiting for you", text: "Your Mac stays awake for 5 minutes so you can reply."))
+        #expect(status.menuWords(.init()) == .init(title: "An agent is waiting for you", text: "Your Mac stays awake for up to 5 minutes so you can reply."))
         status.decision = .allowSleep(.agentsDone)
         #expect(status.face == .sleep)
     }
@@ -46,12 +46,22 @@ import YawnCore
             ("Yawn couldn't let your Mac sleep. It should be able to again in about 15 seconds.", "Your Mac can’t sleep yet"),
             ("Yawn couldn't save your settings.", "Yawn can’t save your settings"),
             ("Yawn can't keep your Mac awake, so it sleeps as usual.", "Yawn can’t keep your Mac awake"),
+            ("Yawn stopped keeping your Mac awake because it got too hot.", "Yawn can’t keep your Mac awake"),
+            ("Yawn stopped keeping your Mac awake because the battery got too low.", "Yawn can’t keep your Mac awake"),
+            ("Yawn stopped keeping your Mac awake because it can't check the battery or heat.", "Yawn can’t keep your Mac awake"),
         ] {
             #expect(code.contains(problem))
             let status = YawnStatus(decision: .hold(.agentsWorking), problem: problem)
             #expect(status.face == .problem)
             #expect(status.menuWords(.init()).title == title)
         }
+    }
+
+    /// Old news stays true: no number that may have been changed since.
+    @Test func saysWhyItSleptEarly() {
+        func text(_ reason: SleepReason) -> String { YawnStatus(lastSleep: reason).menuWords(.init()).text }
+        #expect(text(.batteryFloor) == "The battery got too low." && text(.heat) == "It got too hot.")
+        #expect(YawnStatus(lastSleep: .agentsDone).menuWords(.init()).title == "No agents are working")
     }
 
     private func controller(_ status: YawnStatus = .init(), _ steps: [SetupStep: StepState] = [:]) -> FakeController {
@@ -315,12 +325,19 @@ import YawnCore
             host.cacheDisplay(in: host.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "popup \(name).png"))
         }
-        for (name, ask, mouse) in [("one", Self.claude, nil), ("two", Self.both, nil), ("long names", Self.long, nil), ("pointer", Self.claude, CGPoint(x: 400, y: 50))] {
+        let password = PopUpStage.Ask(text: Account.popUp(isAdmin: false), buttons: [.init(title: "Enter password") {}], width: 424)
+        for (name, ask, mouse) in [("one", Self.claude, nil), ("no admin", password, nil), ("two", Self.both, nil), ("long names", Self.long, nil), ("pointer", Self.claude, CGPoint(x: 400, y: 50))] {
             let stage = PopUpStage()
             stage.show(.ask(ask))
             Self.run(stage, 3, mouse: mouse)
             try save(stage, name)
         }
+        let stays = PopUpStage()
+        stays.staysOpen = true
+        stays.hang(at: 30, on: .init(x: 0, y: 0, width: 1440, height: 900), besideMiddle: false)
+        stays.show(.ask(Self.both))
+        Self.run(stays, 3)
+        try save(stays, "far left with VoiceOver")
         for time in [0.36, 0.40, 0.44, 0.50, 0.56, 0.64, 0.76, 0.95] {
             let stage = PopUpStage()
             stage.show(.ask(Self.claude))

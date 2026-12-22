@@ -67,6 +67,10 @@ import YawnCore
 
     // MARK: - What the screens show
 
+    static let failed = "That didn’t work"
+    /// For the pictures.
+    @ObservationIgnored var isAdmin = Account.isAdmin
+
     func isDone(_ step: SetupStep) -> Bool { controller.steps[step] == .done }
 
     /// The agents on this Mac.
@@ -127,7 +131,7 @@ import YawnCore
             case .failed(let text):
                 page = .password
                 cameBack()
-                announce(text)
+                announce(text.isEmpty ? Self.failed : text)
             default:            // the user pressed Cancel
                 cameBack()
                 skip()
@@ -279,7 +283,7 @@ import YawnCore
             newKey = .made
             show(.press, after: PhoneWords.newKeyMade)      // the iPhone has nothing to add, only to try
         default:
-            let news = problem ?? (page == .agents ? request.map { "\(SetupView.approve) \($0)" } : nil)
+            let news = problem.map { $0.isEmpty ? Self.failed : $0 } ?? (page == .agents ? request.map { "\(SetupView.approve) \($0)" } : nil)
             if let news, news != said { announce(news) }
             said = news
         }

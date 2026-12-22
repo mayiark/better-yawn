@@ -325,10 +325,10 @@ struct NoPhone: PhoneLinking {
             case .phone: try await setUpPhone()
             }
         } catch BlockerError.cancelled {
-            show(.needsYou("No problem, you can do this later. Yawn needs your Mac's password once."), for: step)
+            show(.needsYou(""), for: step)
         } catch {
             if Task.isCancelled { return }      // the user left the step
-            show(.failed(message(error) ?? "That didn't work. Try again."), for: step)
+            show(.failed(message(error) ?? ""), for: step)
         }
     }
 
@@ -371,7 +371,7 @@ struct NoPhone: PhoneLinking {
             switch pieces.hooks.status(of: agent) {
             case .installed: return show(.done, for: step)
             case .needsTrust: show(.needsYou(approval), for: step)
-            case .agentMissing, .notInstalled, .outdated: throw SetupProblem.hookGone
+            case .agentMissing, .notInstalled, .outdated: throw SetupProblem.hookGone(agent)
             }
             try await pieces.clock.sleep(2)
         }
@@ -402,12 +402,11 @@ struct NoPhone: PhoneLinking {
             if !settings.wakesFromPhone { settings.wakesFromPhone = true }
         } catch is PhoneIsTaken {
             phoneIsTaken = true
-            return show(.needsYou("Your iPhone button is already set up, for another Mac or an earlier copy of Yawn. "
-                + "It can only wake one Mac."), for: .phone)
+            return show(.needsYou(""), for: .phone)
         }
         phoneLink = phone.shortcut
         while since.map({ (coordinator.lastPress ?? .distantPast) < $0 }) ?? !coordinator.heardFromPhone {
-            show(.needsYou("One press wakes this Mac."), for: .phone)
+            show(.needsYou(""), for: .phone)
             try await pieces.clock.sleep(1)
         }
         show(.done, for: .phone)
@@ -519,11 +518,11 @@ struct NoPhone: PhoneLinking {
 }
 
 enum SetupProblem: LocalizedError {
-    case helperSilent, hookGone
+    case helperSilent, hookGone(AgentKind)
     var errorDescription: String? {
         switch self {
         case .helperSilent: "macOS didn't start Yawn's helper. Try again, or restart your Mac first."
-        case .hookGone: "Something removed Yawn from the agent's settings again. Try again."
+        case .hookGone(let agent): "Something removed Yawn from \(agent == .claude ? "Claude Code" : "Codex")'s settings again. Try again."
         }
     }
 }

@@ -41,30 +41,6 @@ public enum PopUp: Equatable, Sendable {
         public var app: HostApp?
         public init(session: String, agent: AgentKind, app: HostApp?) { self.session = session; self.agent = agent; self.app = app }
     }
-
-    public var title: String {
-        switch self {
-        case .agents(let askers):
-            let names = AgentKind.allCases.filter { kind in askers.contains { $0.agent == kind } }.map(\.name)
-            if names.count > 1 { return "\(names.joined(separator: " and ")) need answers" }
-            return "\(names.first ?? "An agent") needs \(askers.count > 1 ? "\(askers.count) answers" : "an answer")"
-        case .yawn(.password): return "Yawn needs your password again"
-        case .yawn(.setup): return "Yawn isn't fully set up"
-        }
-    }
-
-    /// Nil if there is nothing Yawn could open.
-    public var button: String? {
-        switch self {
-        case .agents(let askers): askers.first?.app.map { "Open \($0.name)" }
-        case .yawn(.password): "Continue"
-        case .yawn(.setup): "Finish Setup"
-        }
-    }
-}
-
-private extension AgentKind {
-    var name: String { self == .claude ? "Claude Code" : "Codex" }
 }
 
 /// Decides when the pop-up shows, changes and hides. Tell it what happened and when, then read `popUp`, and come back

@@ -12,7 +12,7 @@ public enum HelperError: LocalizedError, Equatable {
         case .noAnswer: "Yawn's helper isn't answering."
         case .cancelled: "Nothing was changed."
         case .noHelperInApp: "This copy of Yawn was built without its helper."
-        case .wrongPlace: "Move Yawn to the Applications folder first."
+        case .wrongPlace: "Quit Yawn, move it to the Applications folder and open it there."
         case .unsafeFolder: "A system folder on this Mac can be changed by other programs, so Yawn didn't touch it."
         case .wrongHelper: "The helper inside Yawn was changed or damaged. Download Yawn again."
         case .macOSRefused: "macOS didn't start or stop Yawn's helper."

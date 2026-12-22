@@ -818,7 +818,7 @@ private struct FakeSensors: MacSensing {
         w.blocker.refuses = true
         await w.wait(600)
         #expect(w.blocker.calls == [.block, .release, .sleep] && w.clock.waiting == 0)
-        #expect(w.yawn.status.lastSleep == .batteryFloor && w.yawn.status.problem?.contains("protect") == true)
+        #expect(w.yawn.status.lastSleep == .batteryFloor && w.yawn.status.problem?.contains("the battery got too low") == true)
         // Readings that change nothing don't start it again. The charger does.
         w.change { $0.batteryPercent = 9 }
         await w.settle()

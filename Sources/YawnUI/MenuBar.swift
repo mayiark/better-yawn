@@ -298,10 +298,10 @@ private extension NSScreen {
         case .agents(let askers):
             return .init(askers) { [weak self] in self?.keeper?.open($0) }
         case .yawn(.password):
-            return .init(text: "Yawn needs your Mac password to keep your Mac awake", buttons: [.init(title: "Enter password") { [weak self] in
+            return .init(text: Account.popUp(), buttons: [.init(title: "Enter password") { [weak self] in
                 guard let self, let controller else { return }
                 Task { await YawnPopUp.askForPassword(controller) }
-            }], width: 396)
+            }], width: Account.isAdmin ? 396 : 424)
         case .yawn(.setup):
             return .init(text: "Yawn isn’t fully set up", buttons: [.init(title: "Finish setup") { [weak self] in self?.keeper?.open() }], width: 318)
         }

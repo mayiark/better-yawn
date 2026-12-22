@@ -54,7 +54,7 @@ import YawnCore
 
 #Preview("Setup") {
     let fake = FakeController()
-    fake.results = [.phone: [.needsYou("One press wakes this Mac.")]]
+    fake.results = [.phone: [.needsYou("")]]
     return SetupView(flow: SetupFlow(controller: fake)) {}.environment(\.moving, true)
 }
 

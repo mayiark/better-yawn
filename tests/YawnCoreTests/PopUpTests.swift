@@ -6,6 +6,33 @@ private let terminal = HostApp(pid: 10, name: "Terminal", url: URL(fileURLWithPa
 private let chat = HostApp(pid: 20, name: "ChatGPT", url: URL(fileURLWithPath: "/C.app"))
 private let yawn: pid_t = 99
 
+/// Pop-ups in words, so the tests are easy to read. The app has its own.
+private extension PopUp {
+    var title: String {
+        switch self {
+        case .agents(let askers):
+            let names = AgentKind.allCases.filter { kind in askers.contains { $0.agent == kind } }.map(\.name)
+            if names.count > 1 { return "\(names.joined(separator: " and ")) need answers" }
+            return "\(names.first ?? "An agent") needs \(askers.count > 1 ? "\(askers.count) answers" : "an answer")"
+        case .yawn(.password): return "Yawn needs your password again"
+        case .yawn(.setup): return "Yawn isn't fully set up"
+        }
+    }
+
+    /// Nil if there is nothing Yawn could open.
+    var button: String? {
+        switch self {
+        case .agents(let askers): askers.first?.app.map { "Open \($0.name)" }
+        case .yawn(.password): "Continue"
+        case .yawn(.setup): "Finish Setup"
+        }
+    }
+}
+
+private extension AgentKind {
+    var name: String { self == .claude ? "Claude Code" : "Codex" }
+}
+
 /// Someone at an open, unlocked Mac with another app in front. Time moves only when told to.
 private struct Desk {
     var rules = PopUpRules(opened: 1000, yawn: yawn)
@@ -218,14 +245,6 @@ private struct Desk {
     var desk = Desk()
     desk.tell(.front(yawn)); desk.tell(.need(.password)); desk.tell(.front(50)); desk.wait(60)
     #expect(desk.title == nil)
-}
-
-@Test func neverSaysHook() {
-    let askers = [PopUp.Asker(session: "a", agent: .codex, app: terminal)]
-    for popUp in [PopUp.agents(askers), .agents(askers + askers), .yawn(.password), .yawn(.setup)] {
-        #expect(!"\(popUp.title) \(popUp.button ?? "")".lowercased().contains("hook"))
-        #expect(popUp.title.count < 40)
-    }
 }
 
 // MARK: - With a timer

@@ -153,7 +153,7 @@ struct MenuWords: Equatable {
     var title: String, text: String
     var extra: Extra?
 
-    static let password = MenuWords(title: "Yawn can’t keep your Mac awake", text: "It needs your Mac password first.")
+    static let password = MenuWords(title: "Yawn can’t keep your Mac awake", text: Account.menu())
 }
 
 extension YawnStatus {
@@ -167,7 +167,7 @@ extension YawnStatus {
             let others = workingAgents.filter { agent in !questions.contains { $0.agent == agent } }
             return .init(title: waiting, text: others.isEmpty ? "\(awake)." : others.working)
         case .hold(.waitingForYou):
-            return .init(title: waiting, text: "Your Mac stays awake for \(minutes(settings.graceMinutes)) so you can reply.")
+            return .init(title: waiting, text: "Your Mac stays awake for up to \(minutes(settings.graceMinutes)) so you can reply.")
         case .hold(.phoneInUse):
             return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
         case .allowSleep(.turnedOff): return .init(title: "Yawn is off", text: "Your Mac goes to sleep as usual.")
@@ -183,7 +183,7 @@ extension YawnStatus {
         }
         switch lastSleep {
         case .batteryFloor:
-            return .init(title: early, text: "The battery was down to \(settings.batteryFloor)%, your limit.", extra: .battery)
+            return .init(title: early, text: "The battery got too low.", extra: .battery)
         case .heat: return .init(title: early, text: "It got too hot.", extra: .heat)
         case .yawnFailed: return .init(title: early, text: Self.failed)
         case .agentsDone, .turnedOff, .choseSleep, nil:
@@ -206,7 +206,9 @@ extension YawnStatus {
             ("couldn't let your Mac sleep", "Your Mac can’t sleep yet", "It should be able to again in about 15 seconds."),
             ("couldn't save your settings", "Yawn can’t save your settings", "They may be gone when you open Yawn again."),
             ("so it sleeps as usual", cant, "Your Mac goes to sleep as usual."),
-            ("to protect it", cant, "It stopped to protect your Mac."),
+            ("because it got too hot", cant, "Your Mac got too hot."),
+            ("because the battery got too low", cant, "The battery got too low."),
+            ("can't check the battery or heat", cant, "It can’t check the battery or heat."),
         ]
         guard let match = known.first(where: { problem.contains($0.part) }) else { return .init(title: cant, text: problem.curly) }
         return .init(title: match.title, text: match.text)
