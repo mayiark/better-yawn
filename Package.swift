@@ -12,6 +12,7 @@ let package = Package(
         .target(name: "YawnLink", dependencies: ["YawnCore"]),       // connection to the relay, pairing with the iPhone
         .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, battery and heat
         .executableTarget(name: "YawnHelper"),                       // root helper, installed with the user's password
+        .target(name: "YawnUI", dependencies: ["YawnCore"]),         // menu bar, setup and settings
         .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
         .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),
         .testTarget(name: "YawnPowerTests", dependencies: ["YawnPower"]),

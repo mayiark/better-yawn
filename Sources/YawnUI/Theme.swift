@@ -1,0 +1,192 @@
+import AppKit
+import SwiftUI
+
+enum Brand {
+    static let yellow = Color(red: 1, green: 0xdf / 255.0, blue: 0x6b / 255.0)
+    static let pink = Color(red: 1, green: 0x5d / 255.0, blue: 0x8f / 255.0)
+}
+
+/// Setup is a yellow day in light mode and a black night in dark mode.
+struct Sky {
+    let dark: Bool
+    init(_ scheme: ColorScheme) { dark = scheme == .dark }
+
+    var back: Color { dark ? .black : Brand.yellow }
+    var text: Color { dark ? .white : .black }
+    var button: Color { dark ? Brand.yellow : .black }
+    var buttonText: Color { dark ? .black : .white }
+    /// Stands out against the sky, which is already yellow in light mode.
+    var spark: Color { dark ? Brand.yellow : Brand.pink }
+}
+
+extension NSFont {
+    /// SF Rounded in any weight from 1 to 1000. SwiftUI's own weights skip the ones this design uses.
+    static func fat(_ size: CGFloat, _ weight: Int = 900) -> NSFont {
+        let system = NSFont.systemFont(ofSize: size, weight: .bold).fontDescriptor
+        let weightAxis = 0x7767_6874     // "wght"
+        let rounded = (system.withDesign(.rounded) ?? system).addingAttributes([.variation: [weightAxis: weight]])
+        return NSFont(descriptor: rounded, size: size) ?? .systemFont(ofSize: size, weight: .bold)
+    }
+
+    /// macOS spaces letters a little wider than the design does.
+    static func fatTracking(_ size: CGFloat) -> CGFloat { -0.36 - max(0, 17 - size) * 0.037 }
+}
+
+extension Font {
+    static func fat(_ size: CGFloat, _ weight: Int = 900) -> Font { Font(NSFont.fat(size, weight)) }
+}
+
+/// How thick the black lines are. They lie outside their shape, except the pillow's and the pop-up's.
+enum Line {
+    static let box = 14.0                           // laptop, password box, agent cards
+    static let phone = 13.0, plug = 12.0
+    static let cord = 40.0, cordInside = 16.0
+    static let pillow = 36.0                        // in its 512 drawing, half of it outside
+    static let popUp = 7.0
+    static let missing = 8.0                        // the dashed card of an agent that isn't installed
+}
+
+// MARK: - Text size
+
+private struct TextScaleKey: EnvironmentKey {
+    /// Follows the text size people choose in System Settings. The pictures have a fixed size, so it stops somewhere.
+    static let defaultValue = min(max(NSFont.preferredFont(forTextStyle: .body).pointSize / 13, 1), 1.3)
+}
+
+extension EnvironmentValues {
+    var textScale: CGFloat {
+        get { self[TextScaleKey.self] }
+        set { self[TextScaleKey.self] = newValue }
+    }
+}
+
+// MARK: - Buttons
+
+/// The one thing to press.
+struct FatButton: ButtonStyle {
+    var height = 50.0, side = 25.0, size = 18.0, weight = 850
+    var fill: Color?, text: Color?
+    var wide = false
+
+    func makeBody(configuration: Configuration) -> some View { Face(style: self, configuration: configuration) }
+
+    private struct Face: View {
+        let style: FatButton
+        let configuration: Configuration
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.isFocused) private var focused
+        @Environment(\.accessibilityReduceMotion) private var still
+        @Environment(\.textScale) private var scale
+        @State private var hovering = false
+
+        var body: some View {
+            let sky = Sky(scheme), pressed = configuration.isPressed
+            configuration.label
+                .font(.fat(style.size * scale, style.weight))
+                .tracking(NSFont.fatTracking(style.size))
+                .lineLimit(1)
+                .foregroundStyle(style.text ?? sky.buttonText)
+                .padding(.horizontal, style.side)
+                .frame(maxWidth: style.wide ? .infinity : nil)
+                .frame(height: style.height * scale)
+                .background(style.fill ?? sky.button, in: Capsule(style: .circular))
+                .overlay { if focused { Capsule(style: .circular).stroke(sky.text, lineWidth: 3).padding(-5) } }
+                .contentShape(Capsule(style: .circular))
+                .scaleEffect(still ? 1 : pressed ? 0.95 : hovering ? 1.04 : 1)
+                .opacity(still && pressed ? 0.7 : 1)
+                .animation(still ? nil : .spring(duration: 0.25, bounce: 0.45), value: pressed)
+                .animation(still ? nil : .spring(duration: 0.25, bounce: 0.45), value: hovering)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+struct QuietButton: ButtonStyle {
+    var size = 16.0
+
+    func makeBody(configuration: Configuration) -> some View { Face(size: size, configuration: configuration) }
+
+    private struct Face: View {
+        let size: CGFloat
+        let configuration: Configuration
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.isFocused) private var focused
+        @Environment(\.textScale) private var scale
+
+        var body: some View {
+            let ink = Sky(scheme).text
+            configuration.label
+                .font(.fat(size * scale, 750))
+                .tracking(NSFont.fatTracking(size))
+                .lineLimit(1)
+                .overlay(alignment: .bottom) { Rectangle().fill(ink).frame(height: 2).offset(y: 2) }
+                .foregroundStyle(ink)
+                .padding(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4))
+                .overlay { if focused { RoundedRectangle(cornerRadius: 8).stroke(ink, lineWidth: 2) } }
+                .opacity(configuration.isPressed ? 0.6 : 1)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+// MARK: - Text
+
+/// Text with the design's own line height, broken into lines of about the same length. VoiceOver reads it as one text.
+/// SwiftUI can do neither on macOS 14: it ignores negative line spacing.
+struct Lines: View {
+    private let text: String, size: Double, weight: Int, line: Double, tracking: Double, width: Double, alignment: HorizontalAlignment
+    @Environment(\.textScale) private var textScale
+    private let most: Double
+
+    /// `width` is all the room there is. `tracking` comes on top of the usual one, and `most` stops it from growing further.
+    init(_ text: String, _ size: Double, _ weight: Int, line: Double, tracking: Double = 0, width: Double,
+         alignment: HorizontalAlignment = .leading, most: Double = 1.3) {
+        self.text = text; self.size = size; self.weight = weight; self.line = line; self.tracking = tracking; self.width = width
+        self.alignment = alignment; self.most = most
+    }
+
+    var body: some View {
+        let scale = min(textScale, most), font = NSFont.fat(size * scale, weight), space = NSFont.fatTracking(size) + tracking
+        VStack(alignment: alignment, spacing: 0) {
+            ForEach(Array(Self.lines(text, font, space, width).enumerated()), id: \.offset) { _, words in
+                Text(words).font(Font(font)).tracking(space).lineLimit(1).fixedSize().frame(height: line * scale)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        .accessibilityAddTraits(.isStaticText)
+    }
+
+    static func lines(_ text: String, _ font: NSFont, _ tracking: Double, _ width: Double) -> [String] {
+        let words = text.split(separator: " ").map(String.init)
+        func measure(_ text: String) -> Double { (text as NSString).size(withAttributes: [.font: font, .tracking: tracking]).width }
+        func fill(_ width: Double) -> [String] {
+            var lines: [String] = []
+            for word in words {
+                if let last = lines.last, measure(last + " " + word) <= width { lines[lines.count - 1] = last + " " + word } else { lines.append(word) }
+            }
+            return lines
+        }
+        // The narrowest width that needs no extra line.
+        let count = fill(width).count
+        var low = words.map(measure).max() ?? 0, high = max(width, low)
+        if fill(low).count == count { return fill(low) }
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if fill(middle).count > count { low = middle } else { high = middle }
+        }
+        return fill(high)
+    }
+}
+
+// MARK: - Motion
+
+private struct MovingKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// True only while the window can be seen. Everything that moves checks it.
+    var moving: Bool {
+        get { self[MovingKey.self] }
+        set { self[MovingKey.self] = newValue }
+    }
+}
