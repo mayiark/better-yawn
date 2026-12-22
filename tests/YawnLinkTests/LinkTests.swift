@@ -338,9 +338,37 @@ private final class Setup {
         let s = try Setup()
         s.next.save(try .random())
         await s.start()
-        #expect(try !s.link.isPaired && s.store.load() == nil && s.next.load() == nil)
+        #expect(try !s.link.isPaired && s.store.load() == nil)
         try await s.link.pair()
         try await s.events.connected(1)
+        #expect(try s.next.load() == nil && PairingFile.key(in: s.folder) == s.secrets.key)
+        // Removing Yawn takes a leftover with it.
+        try FileManager.default.removeItem(at: s.folder.appending(path: PairingFile.name))
+        s.next.save(try .random())
+        try await s.link.unpair()
+        #expect(try s.store.load() == nil && s.next.load() == nil)
+    }
+
+    /// The new key was written, then Yawn stopped, and at the next start iCloud Drive is off. The iPhone has the new key.
+    @Test func aMissingFileDecidesNothing() async throws {
+        let s = try Setup(), file = s.folder.appending(path: PairingFile.name), new = try Secrets.random()
+        try await s.link.pair()
+        let old = try s.secrets
+        s.next.save(new)
+        try FileManager.default.removeItem(at: file)
+        await s.start()
+        try await s.events.connected(1)
+        #expect(try s.secrets == old && s.next.load() == new)
+        await s.link.stop()
+
+        try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
+        let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store, next: s.next)
+        let events = Events(link.events())
+        await link.start { _ in PhoneReply(battery: 1, charging: false, agents: [], lastSleep: nil) }
+        try await events.connected(1)
+        #expect(try s.secrets == new && s.next.load() == nil)
+        #expect(try await s.relay.send("wake", new).status == 200)
+        await link.stop()
     }
 
     /// Guessing could leave the Mac with a key the iPhone doesn't have.

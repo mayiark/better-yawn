@@ -389,6 +389,7 @@ struct NoPhone: PhoneLinking {
 
     private func setUpPhone() async throws {
         guard let phone = pieces.phone else { return show(.notNeeded, for: .phone) }
+        try Task.checkCancellation()        // what the user asked for is meant for the next one
         var since: Date?        // only a press after this counts
         do {
             let replacing = mayReplacePhone, newKey = makesNewKey
@@ -404,6 +405,7 @@ struct NoPhone: PhoneLinking {
             phoneIsTaken = true
             return show(.needsYou(""), for: .phone)
         }
+        try Task.checkCancellation()        // a slow pairing the user has moved on from says nothing about the one after it
         phoneLink = phone.shortcut
         while since.map({ (coordinator.lastPress ?? .distantPast) < $0 }) ?? !coordinator.heardFromPhone {
             show(.needsYou(""), for: .phone)

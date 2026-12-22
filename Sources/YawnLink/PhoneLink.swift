@@ -128,10 +128,13 @@ public final class PhoneLink: PhoneLinking {
     }
 
     /// The secrets that count. If Yawn was stopped while it made new ones, the pairing file decides: the iPhone has what
-    /// is in there. Only used inside `inOrder`.
+    /// is in there. Without a file, for example while iCloud Drive is off, the new ones are kept until there is one again.
+    /// Only used inside `inOrder`.
     private func current() throws -> Secrets? {
         if let new = try next.load() {
-            if try PairingFile.key(in: folder) == new.key {
+            PairingFile.removeUnfinished(in: folder)
+            guard let key = try PairingFile.key(in: folder) else { return try store.load() }
+            if key == new.key {
                 try store.save(new)
                 state.withLock { state in
                     state.check = MessageCheck(now: clock.now())
@@ -139,7 +142,6 @@ public final class PhoneLink: PhoneLinking {
                     save(state.check)
                 }
             }
-            PairingFile.removeUnfinished(in: folder)
             try next.delete()
         }
         return try store.load()
@@ -153,6 +155,7 @@ public final class PhoneLink: PhoneLinking {
                 try FileManager.default.removeItem(at: folder.appending(path: PairingFile.name))
                 PairingFile.removeUnfinished(in: folder)
             }
+            try next.delete()
             try store.delete()
             state.withLock { $0.isPaired = false; $0.check = nil; $0.answered = [] }
             connect()

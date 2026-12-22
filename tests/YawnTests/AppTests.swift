@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Testing
 import YawnCore
 import YawnLink
@@ -84,7 +85,11 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     private let stream: AsyncStream<PhoneEvent>, input: AsyncStream<PhoneEvent>.Continuation
     init() { (stream, input) = AsyncStream.makeStream() }
     var newKeys = 0
-    func pairIfNeeded(replacing: Bool, newKey: Bool) throws {
+    /// Pairings that wait until the test lets them go. Cancelling doesn't stop one, like the real ones.
+    let held = OSAllocatedUnfairLock<[CheckedContinuation<Void, Never>]>(initialState: [])
+    var isSlow = false
+    func pairIfNeeded(replacing: Bool, newKey: Bool) async throws {
+        if isSlow { await withCheckedContinuation { go in held.withLock { $0.append(go) } } }
         if let error { throw error }
         if newKey { newKeys += 1 }
         if replacing { takenOver += 1; isPaired = true }
@@ -456,6 +461,33 @@ private struct QuickClock: TimeKeeping {
         let again = Task { await w.app.run(.phone) }
         #expect(await w.until { phone.isConnected && w.app.settings.wakesFromPhone })
         again.cancel(); await again.value
+        await w.end()
+    }
+
+    /// The page would say that the old key stopped working, before there is a new one.
+    @Test(arguments: [false, true]) func aSlowPairingDoesNotAnswerForTheNextOne(hasStarted: Bool) async {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        phone.isPaired = true
+        phone.isSlow = true
+        func waiting(_ count: Int) async -> Bool { await w.until { phone.held.withLock { $0.count } == count } }
+        var firstEnded = false
+        w.app.setUpPhoneAgain(newKey: false)
+        let first = Task { await w.app.run(.phone); firstEnded = true }
+        if hasStarted { #expect(await waiting(1)) }
+        first.cancel()
+        w.app.setUpPhoneAgain(newKey: true)
+        let second = Task { await w.app.run(.phone) }
+        #expect(await waiting(hasStarted ? 2 : 1))
+        func letGo(_ count: Int) {
+            let some = phone.held.withLock { held in defer { held = Array(held.dropFirst(count)) }; return Array(held.prefix(count)) }
+            some.forEach { $0.resume() }
+        }
+        if hasStarted { letGo(1) }
+        #expect(await w.until { firstEnded } && phone.newKeys == 0 && !w.needsYou(.phone))
+        letGo(2)
+        #expect(await w.until { w.needsYou(.phone) } && phone.newKeys == 1)
+        second.cancel(); await second.value
         await w.end()
     }
 
