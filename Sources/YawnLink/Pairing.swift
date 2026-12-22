@@ -31,14 +31,18 @@ struct PairingFile: Codable, Equatable {
     func write(to folder: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let file = folder.appending(path: Self.name)
-        try encoder.encode(self).write(to: file, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        // On the disk before anything counts on it.
-        let written = try FileHandle(forWritingTo: file)
-        try written.synchronize()
-        try written.close()
+        let data = try encoder.encode(self)
+        do {
+            let folder = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            guard folder >= 0 else { throw PhoneLinkError.cannotSave(errno) }
+            defer { close(folder) }
+            try PrivateFile.write(data, to: Self.name, in: folder)
+        } catch PhoneLinkError.cannotSave(ENOENT) { throw PhoneLinkError.noShortcutsFolder
+        } catch PhoneLinkError.cannotSave(EACCES), PhoneLinkError.cannotSave(EPERM) { throw PhoneLinkError.folderNotAllowed }
     }
+
+    /// What is left if Yawn was stopped while it wrote the file.
+    static func removeUnfinished(in folder: URL) { unlink(folder.appending(path: PrivateFile.unfinished(name)).path) }
 }
 
 /// Where the secrets are kept. Tests use one in memory.

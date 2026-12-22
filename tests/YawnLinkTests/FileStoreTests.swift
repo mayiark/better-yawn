@@ -75,6 +75,56 @@ import Testing
         #expect(try store().load() == secrets)
     }
 
+    private var iPhoneFile: URL { root.appending(path: PairingFile.name) }
+    private func pairing(url: String = "https://relay.invalid") -> PairingFile {
+        PairingFile(url: url, key: secrets.key, pass: secrets.pass, region: "", lane: "main")
+    }
+
+    /// The disk seems full halfway, and nothing in the folder can be deleted. So the unfinished copy stays as it was while
+    /// it was being written, and must not have been readable for other users of this Mac even then.
+    @Test func theIPhonesFileIsPrivateWhileItIsWritten() throws {
+        defer { cleanUp() }
+        let megabyte = 1 << 20
+        try pairing().write(to: root)
+        var limit = rlimit()
+        getrlimit(RLIMIT_FSIZE, &limit)
+        let usual = limit, action = signal(SIGXFSZ, SIG_IGN)
+        limit.rlim_cur = rlim_t(2 * megabyte)
+        #expect(chflags(root.path, UInt32(UF_APPEND)) == 0 && setrlimit(RLIMIT_FSIZE, &limit) == 0)
+        #expect(throws: (any Error).self) { try pairing(url: String(repeating: "x", count: 3 * megabyte)).write(to: root) }
+        limit = usual
+        setrlimit(RLIMIT_FSIZE, &limit)
+        signal(SIGXFSZ, action)
+        chflags(root.path, 0)
+
+        #expect(try PairingFile.key(in: root) == secrets.key)
+        let copy = root.appending(path: PrivateFile.unfinished(PairingFile.name))
+        #expect(try mode(copy) == 0o600 && FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int == 2 * megabyte)
+        // The next try cleans it up.
+        try pairing().write(to: root)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [PairingFile.name])
+    }
+
+    /// Swapped in as a new file, never changed in place, or iCloud could send half of one.
+    @Test func theIPhonesFileIsReplacedAsAWhole() throws {
+        defer { cleanUp() }
+        func number() throws -> Int? { try FileManager.default.attributesOfItem(atPath: iPhoneFile.path)[.systemFileNumber] as? Int }
+        try Data("from before".utf8).write(to: iPhoneFile)      // readable for everyone
+        let before = try number()
+        try pairing().write(to: root)
+        #expect(try number() != before && mode(iPhoneFile) == 0o600)
+        #expect(try JSONDecoder().decode(PairingFile.self, from: Data(contentsOf: iPhoneFile)) == pairing())
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [PairingFile.name])
+    }
+
+    @Test func aFolderThatCantBeUsedSaysWhy() throws {
+        defer { cleanUp() }
+        #expect(throws: PhoneLinkError.noShortcutsFolder) { try pairing().write(to: folder) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
+        #expect(throws: PhoneLinkError.folderNotAllowed) { try pairing().write(to: root) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+    }
+
     /// Migration Assistant copies the whole folder.
     @Test func anotherMacStartsWithoutThem() throws {
         defer { cleanUp() }

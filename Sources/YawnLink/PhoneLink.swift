@@ -120,11 +120,7 @@ public final class PhoneLink: PhoneLinking {
                 if isNew { _ = try current() }
             } catch {
                 if isNew { connect() }      // with whichever secrets the file has now
-                switch error {
-                case CocoaError.fileNoSuchFile: throw PhoneLinkError.noShortcutsFolder
-                case CocoaError.fileWriteNoPermission: throw PhoneLinkError.folderNotAllowed
-                default: throw error
-                }
+                throw error
             }
             let isConnecting = state.withLock { $0.isPaired = true; return $0.connection != nil }
             if !isConnecting { connect() }
@@ -143,6 +139,7 @@ public final class PhoneLink: PhoneLinking {
                     save(state.check)
                 }
             }
+            PairingFile.removeUnfinished(in: folder)
             try next.delete()
         }
         return try store.load()
@@ -154,6 +151,7 @@ public final class PhoneLink: PhoneLinking {
             // The file goes first: without the key there is no telling whose it is.
             if let ours = try current(), try PairingFile.key(in: folder) == ours.key {
                 try FileManager.default.removeItem(at: folder.appending(path: PairingFile.name))
+                PairingFile.removeUnfinished(in: folder)
             }
             try store.delete()
             state.withLock { $0.isPaired = false; $0.check = nil; $0.answered = [] }

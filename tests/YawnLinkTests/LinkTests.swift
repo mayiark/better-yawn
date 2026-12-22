@@ -317,6 +317,8 @@ private final class Setup {
             try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
         }
         if moment == .newOneCounts { s.store.save(new) }
+        let unfinished = s.folder.appending(path: PrivateFile.unfinished(PairingFile.name))
+        if moment == .newOneSaved { try Data("half".utf8).write(to: unfinished) }
         let (works, refused) = moment == .newOneSaved ? (old, new) : (new, old)
 
         let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store, next: s.next)
@@ -325,6 +327,7 @@ private final class Setup {
         await link.start { _ in PhoneReply(battery: 1, charging: false, agents: [], lastSleep: nil) }
         try await events.connected(1)
         #expect(try s.secrets == works && s.next.load() == nil && PairingFile.key(in: s.folder) == works.key)
+        #expect(!FileManager.default.fileExists(atPath: unfinished.path))
         #expect(try await s.relay.send("wake", refused).status == 503)
         #expect(try await s.relay.send("wake", works).status == 200)
         #expect(await events.wakes == 1)

@@ -27,33 +27,19 @@ struct FileStore: SecretStore {
         return Secrets(key: saved.key, pass: saved.pass)
     }
 
-    private var unfinished: String { name + ".new" }
-
-    /// Writes a second file and swaps it in, so there is always a whole one.
     func save(_ secrets: Secrets) throws {
         let data = try JSONEncoder().encode(Saved(key: secrets.key, pass: secrets.pass, mac: mark(secrets.key)))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard let folder = try openFolder() else { throw PhoneLinkError.cannotSave(ENOENT) }
         defer { close(folder) }
         try worked(fchmod(folder, 0o700))
-        unlinkat(folder, unfinished, 0)
-        let file = openat(folder, unfinished, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        try worked(file)
-        do {
-            let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
-            try handle.write(contentsOf: data)
-            try handle.synchronize()
-            try worked(renameat(folder, unfinished, folder, name))
-        } catch {
-            unlinkat(folder, unfinished, 0)
-            throw error
-        }
+        try PrivateFile.write(data, to: name, in: folder)
     }
 
     func delete() throws {
         guard let folder = try openFolder() else { return }
         defer { close(folder) }
-        for name in [unfinished, name] where unlinkat(folder, name, 0) != 0 && errno != ENOENT { throw PhoneLinkError.cannotSave(errno) }
+        for name in [PrivateFile.unfinished(name), name] where unlinkat(folder, name, 0) != 0 && errno != ENOENT { throw PhoneLinkError.cannotSave(errno) }
     }
 
     /// Nil if there is none. Refuses a link.
@@ -63,8 +49,6 @@ struct FileStore: SecretStore {
         try worked(folder)
         return folder
     }
-
-    private func worked(_ result: Int32) throws { if result < 0 { throw PhoneLinkError.cannotSave(errno) } }
 
     /// Ties the file to this Mac, because Migration Assistant and backups can bring it to another one. Hashed, so the file
     /// doesn't give away which Mac it was.
@@ -78,3 +62,27 @@ struct FileStore: SecretStore {
         return id
     }
 }
+
+/// Files with secrets. Other users of this Mac can't read them, not even while they are being written.
+enum PrivateFile {
+    static func unfinished(_ name: String) -> String { name + ".new" }
+
+    /// Writes a second file and swaps it in, so there is always a whole one. `folder` is an open one.
+    static func write(_ data: Data, to name: String, in folder: Int32) throws {
+        let unfinished = unfinished(name)
+        unlinkat(folder, unfinished, 0)
+        let file = openat(folder, unfinished, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        try worked(file)
+        do {
+            let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try worked(renameat(folder, unfinished, folder, name))
+        } catch {
+            unlinkat(folder, unfinished, 0)
+            throw error
+        }
+    }
+}
+
+private func worked(_ result: Int32) throws { if result < 0 { throw PhoneLinkError.cannotSave(errno) } }
