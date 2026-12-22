@@ -60,7 +60,7 @@ test("a Mac that says goodbye gets an answer and is no longer connected", { time
     const [answer] = await once(socket, "data", { signal });
     assert.deepEqual(answer, frame(8, Buffer.from([0x03, 0xe8]), false));
     await once(socket, "close", { signal });
-    const message = { v: 1, type: "status", ts: Math.floor(Date.now() / 1000), nonce: "0".repeat(32), lane: "main", proof: "0".repeat(64) };
+    const message = { v: 1, type: "wake", ts: Math.floor(Date.now() / 1000), nonce: "0".repeat(32), lane: "main", proof: "0".repeat(64) };
     const reply = await fetch(server.url + "/send", { method: "POST", headers, body: JSON.stringify(message) });
     assert.equal((await reply.json()).error, "mac_not_connected");
   } finally { socket.destroy(); server.stop(); }

@@ -45,8 +45,8 @@ Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never g
 - `POST /rounds`, `GET /rounds`: timed test wakes and their results. Only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on.
 - `POST /send?region=`: body `{"v":1,"type","ts","nonce","lane","proof"}`, at most 1 KB.
 
-`type` is `wake`, `presence` or `status`. Anything else is refused.
-The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour, whatever their type. Nothing is saved when the Mac is not connected, and everything about a Mac is deleted after an hour without use (a day in test mode).
+`type` is always `wake`. Anything else is refused, by the relay and by the Mac.
+The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour. Nothing is saved when the Mac is not connected, and everything about a Mac is deleted after an hour without use (a day in test mode).
 It then forwards the message and holds the request for up to 20 s while it waits for the Mac's reply.
 
 A connection can die without the relay noticing. So if the Mac connects while a request is waiting, the relay sends that request again on the new connection at once, exactly as before, `forwarded` included. This doesn't make the wait longer and doesn't count towards the limits. The first reply with the right nonce is the answer, whether it comes on the new connection or late on the old one. The waiting request is only kept in memory, and is gone once it is answered or the 20 s are over. If the Mac isn't connected when the request arrives, the answer is still `mac_not_connected` at once.
@@ -55,7 +55,7 @@ Success:
 
     {"ok":true,"reply":{"nonce","body","proof"},"t":{"received":<ms>,"forwarded":<ms>,"replied":<ms>}}
 
-Failure: `{"ok":false,"error":"<code>","t":{...}}` with a code of `unauthorized`, `bad_request`, `stale`, `replayed`, `rate_limited`, `mac_not_connected` or `mac_timeout`. The front door also limits each internet address to 30 requests a minute and never stores it.
+Failure: `{"ok":false,"error":"<code>","t":{...}}` with a code of `unauthorized`, `bad_request`, `stale`, `replayed`, `rate_limited`, `mac_not_connected` or `mac_timeout`. Before a message gets that far it can also be `not_found` (404, no such address, or test mode is off), `too_big` (413, over 32 KB; a message over 1 KB is a `bad_request`) or `unavailable` (503, the object didn't answer: try again later). An error can come without `t`. The front door also limits each internet address to 30 requests a minute and never stores it.
 
 ## WebSocket messages, JSON text
 
@@ -74,10 +74,20 @@ The relay never sends anything unprompted, because any packet can wake the Mac. 
 
 The Mac ignores a message unless the type is allowed, the proof matches, `ts` is within 60 s and the nonce is new.
 After a wake its clock may be briefly wrong, so it judges `ts` against `forwarded` as well as its own clock and accepts if either is within 60 s.
-`forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app. The relay may send the same message twice, so a repeat is normal: the Mac ignores it and sends no error. One limit remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
+`forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app. The relay may send the same message twice, so a repeat is normal: for a minute the Mac gives an exact repeat the same answer again, without counting it as another wake. After that it ignores it. One limit remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
 The Mac may send at most 20 messages a minute; the relay closes a connection that sends more (code 4008). An error page that isn't JSON must be treated as "try again later", waiting longer each time.
 
-`body` is a JSON string with only: `awake` (bool), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `timeLimit`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown). More reasons may be added, so ignore one you don't know.
+Anything that arrives can wake a closed Mac. So after more than 100 useless arrivals in an hour, hang-ups included, the Mac stays away from the relay for 5 to 6 minutes.
+
+## The Mac's answer
+
+A `wake` keeps the Mac awake for the usual time, or starts that time again if it was awake already.
+`body` is a JSON string with only: `awake` (bool, false if a limit like a low battery sends the Mac back to sleep), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown). More reasons may be added, so ignore one you don't know.
+
+## What a stranger could do
+
+- With both secrets, which are in the pairing file in iCloud Drive: wake the Mac and read its answers. Nothing else: no message runs, opens, reads or unlocks anything. Only new secrets shut them out.
+- With only the pass, or as a dishonest relay: read the answers, and delay or drop a `wake`. They can never make one up, change one or use one twice, because each needs its own proof made with `K`.
 
 ## Test vector
 

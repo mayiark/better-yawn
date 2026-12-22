@@ -1,5 +1,6 @@
-// Message rules shared by the relay, the Mac probe and the tests. See docs/relay-protocol.md.
-export const TYPES = ["wake", "presence", "status"];
+// Message rules shared by the relay and the tests. See docs/relay-protocol.md.
+// Anything else is refused.
+export const TYPES = ["wake"];
 // Every place Cloudflare lets us ask for.
 export const REGIONS = ["wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me"];
 export const WINDOW = 60;

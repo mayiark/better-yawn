@@ -33,7 +33,6 @@ export class RelayCore {
     guard.nonces = guard.nonces.filter(([, at]) => received - at < 3 * WINDOW * 1000);
     guard.times = guard.times.filter((at) => received - at < 3600_000);
     if (guard.nonces.some(([nonce]) => nonce === m.nonce)) return fail(403, "replayed");
-    // Every type counts the same, because any packet can wake the Mac.
     const lastMinute = guard.times.filter((at) => received - at < 60_000).length;
     if (lastMinute >= PER_MINUTE || guard.times.length >= PER_HOUR) return fail(429, "rate_limited");
     guard.times.push(received);

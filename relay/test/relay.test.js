@@ -43,11 +43,10 @@ test("a wake reaches the Mac and its reply comes back", async () => {
   assert.equal(out.body.reply.body, "{}");
   assert.equal(r.sent.length, 1);
 });
-test("only wake, presence and status exist", async () => {
+test("only wake exists", async () => {
   const r = relay();
-  for (const type of ["shell", "sleep", "", null, "WAKE"]) assert.equal((await r.post({ type })).body.error, "bad_request");
-  for (const type of ["presence", "status"]) assert.equal((await r.post({ type })).status, 200);
-  assert.equal(r.sent.length, 2);
+  for (const type of ["shell", "sleep", "presence", "status", "", null, "WAKE", "SLEEP"]) assert.equal((await r.post({ type })).body.error, "bad_request");
+  assert.equal(r.sent.length, 0);
 });
 test("junk is refused and extra fields are dropped", async () => {
   for (const bad of ["", "{", "[]", "null", "x".repeat(2000), '{"v":1}']) assert.equal(parseRequest(bad), null);
@@ -64,12 +63,12 @@ test("old, future and repeated messages never reach the Mac", async () => {
   assert.equal((await r.post({ nonce })).body.error, "replayed");
   assert.equal(r.sent.length, 1);
 });
-test("messages of any type are limited to 6 a minute and 60 an hour", async () => {
+test("messages are limited to 6 a minute and 60 an hour", async () => {
   const r = relay();
   for (let i = 0; i < 6; i++) assert.equal((await r.post()).status, 200);
   assert.equal((await r.post()).body.error, "rate_limited");
   let ok = 6;
-  for (let i = 0; i < 100; i++) { r.clock += 15_000; if ((await r.post({ type: ["wake", "status", "presence"][i % 3] })).status === 200) ok++; }
+  for (let i = 0; i < 100; i++) { r.clock += 15_000; if ((await r.post()).status === 200) ok++; }
   assert.equal(ok, 60);
 });
 test("a missing or silent Mac gives a clear error", async () => {
@@ -81,7 +80,10 @@ test("the Mac refuses bad keys, repeats and old messages", async () => {
   const seen = { newest: 0, seen: new Map() };
   const m = await message();
   assert.equal(await macAccepts({ ...m, proof: "0".repeat(64) }, K, seen, now, now), false);
-  assert.equal(await macAccepts({ ...m, type: "status" }, K, seen, now, now), false);
+  assert.equal(await macAccepts({ ...m, nonce: "0".repeat(32) }, K, seen, now, now), false);
+  const other = { ...m, type: "sleep" };
+  other.proof = await proof(K, requestText(other));
+  assert.equal(await macAccepts(other, K, seen, now, now), false, "a good proof doesn't help an unknown type");
   assert.equal(await macAccepts(m, K, seen, now, now), true);
   assert.equal(await macAccepts(m, K, seen, now, now), false);
   const old = await message({}, now - 120_000);
@@ -193,7 +195,7 @@ test("two reconnects send it twice more, and only the first answer counts", asyn
 });
 test("only requests on the same lane are sent again, and they use up no wakes", async () => {
   const r = deadRelay(20);
-  const all = [r.post(), r.post({ type: "status" }), r.post({ lane: "other" })];
+  const all = [r.post(), r.post(), r.post({ lane: "other" })];
   await soon();
   r.core.macConnected("main");
   assert.deepEqual(r.sent.slice(3).map((m) => m.lane), ["main", "main"]);
