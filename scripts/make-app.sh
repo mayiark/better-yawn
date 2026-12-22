@@ -3,6 +3,7 @@
 #   scripts/make-app.sh
 # The app lands in .build/package/Yawn.app. Set SIGN_AS to a certificate name to use that instead of ad-hoc signing.
 set -euo pipefail
+umask 022
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 scripts=$root/scripts
@@ -16,7 +17,8 @@ fail() { echo "make-app: $*" >&2; exit 1; }
 [ "$(uname -m)" = arm64 ] || fail "needs an Apple Silicon Mac"
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION in app.conf must look like 1.2.3"
 
-build=(swift build --package-path "$root" --scratch-path "$out/swift" -c release --arch arm64)
+# Without debug info, because it would make the result depend on the name of this folder.
+build=(swift build --package-path "$root" --scratch-path "$out/swift" -c release --arch arm64 -debug-info-format none)
 built=$("${build[@]}" --show-bin-path)
 sign() { codesign --force --sign "$sign_as" --options runtime --timestamp=none --identifier "$1" "$2"; }
 
@@ -29,7 +31,7 @@ add() {
     local name=$1 binary=$app/Contents/MacOS/$1; shift
     "${build[@]}" --product "$name" "$@"
     cp "$built/$name" "$binary"
-    strip -S -x "$binary"   # debug info holds this Mac's folder names
+    strip -S -x "$binary"
     # Swift is part of macOS 14, so nothing should ever be looked for inside Xcode.
     otool -l "$binary" | awk '/LC_RPATH/ {r = 1} r && $1 == "path" {print $2; r = 0}' | while read -r path; do
         case $path in /usr/lib/swift) ;; *) install_name_tool -delete_rpath "$path" "$binary" 2>/dev/null ;; esac

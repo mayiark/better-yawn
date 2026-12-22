@@ -3,7 +3,7 @@
 #   scripts/make-release.sh
 # Makes .build/package/Yawn-<version>.zip, a .sha256 file beside it, and install.sh for that exact zip.
 # All three belong in a GitHub release tagged v<version>.
-# The same source, Xcode and project folder give the same zip.
+# The same source and Xcode give the same zip, in any folder.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
