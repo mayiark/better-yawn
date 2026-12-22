@@ -1,0 +1,113 @@
+#!/bin/bash
+# Installs Yawn, or updates it. make-release.sh fills in the version and checksum below and puts the result in the release.
+#
+# The checksum shows that the zip is complete and is the one this script was made for. It can't protect you if the website
+# or the GitHub account is taken over. GitHub can confirm that a file is unchanged since its release was published:
+#   gh release verify-asset <tag> <file> --repo starlit-sh/yawn
+#
+# It never uses sudo and never removes macOS's own download marks. Files fetched by curl don't get one.
+
+# Everything is inside functions that only run from the last line, so half a script does nothing.
+set -uo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+version=@VERSION@
+checksum=@SHA256@
+downloads=https://github.com/starlit-sh/yawn/releases/download
+applications=/Applications
+app=$applications/Yawn.app
+
+work= stage= old_moved=
+
+say() { printf '%s\n' "$*"; }
+stop() { printf '\nYawn was not installed. %s\n' "$*" >&2; exit 1; }
+
+# Runs however the script ends. If the new copy didn't make it, the old one goes back.
+clean_up() {
+    trap '' INT TERM HUP
+    if [ -n "$old_moved" ] && [ ! -e "$app" ]; then mv "$stage/old.app" "$app" && say "Your old copy is back in place."; fi
+    if [ -n "$old_moved" ] && [ ! -e "$app" ]; then say "Your old copy is in $stage"; stage=; fi
+    if [ -n "$stage" ]; then rm -rf "$stage"; fi
+    if [ -n "$work" ]; then rm -rf "$work"; fi
+}
+
+check_mac() {
+    # Asks the chip itself, because a Terminal running under Rosetta claims to be Intel.
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || stop "It needs a Mac with Apple silicon (M1 or newer)."
+    local macos; macos=$(sw_vers -productVersion)
+    [ "${macos%%.*}" -ge 14 ] 2>/dev/null || stop "It needs macOS 14 or newer. This Mac has $macos."
+    [ "$(id -u)" -ne 0 ] || stop "Please run this without sudo."
+}
+
+check_place() {
+    [ -w "$applications" ] || stop "This account can't add apps to $applications."
+    [ ! -L "$app" ] || stop "$app is a link to somewhere else. Remove it first."
+    if [ -e "$app" ] && [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null)" != sh.starlit.yawn ]; then
+        stop "$app is a different app with the same name. Move it first."
+    fi
+}
+
+download() {
+    work=$(mktemp -d) || stop "Couldn't make a temporary folder."
+    local zip=$work/Yawn-$version.zip
+    say "Downloading Yawn $version..."
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+        --retry 2 --connect-timeout 15 --max-time 600 --output "$zip" "$downloads/v$version/Yawn-$version.zip" \
+        || stop "The download failed, see above."
+    [ "$(shasum -a 256 < "$zip" | cut -d ' ' -f 1)" = "$checksum" ] \
+        || stop "The download is damaged or isn't the right file. Try again."
+    ditto -x -k "$zip" "$work/new" || stop "The download couldn't be unpacked."
+}
+
+# Only this user's Yawn, wherever it was opened from, and nothing else that happens to be called Yawn.
+running() {
+    local pid
+    for pid in $(pgrep -x -U "$(id -u)" Yawn); do
+        [[ $(ps -o comm= -p "$pid") == */Yawn.app/Contents/MacOS/Yawn ]] && echo "$pid"
+    done
+}
+
+# A plain "please stop" signal. AppleScript would make macOS ask for permission to control Yawn.
+quit_old() {
+    local pids tries
+    pids=$(running)
+    [ -n "$pids" ] || return 0
+    say "Asking Yawn to quit..."
+    kill -TERM $pids 2>/dev/null
+    for tries in {1..50}; do
+        [ -n "$(running)" ] || return 0
+        sleep 0.2
+    done
+    stop "Yawn is still open. Quit it from its menu and try again."
+}
+
+# The new copy is finished and checked beside the old one first, so swapping them is only two quick renames.
+put_in_place() {
+    stage=$(mktemp -d "$applications/.yawn-install.XXXXXX") || stop "Couldn't write to $applications."
+    ditto "$work/new/Yawn.app" "$stage/new.app" || stop "Couldn't copy Yawn to $applications. Is the disk full?"
+    codesign --verify --strict --deep "$stage/new.app" || stop "The new copy is damaged. Try again."
+    quit_old
+    if [ -e "$app" ]; then
+        old_moved=yes
+        mv "$app" "$stage/old.app" || { old_moved=; stop "Couldn't replace the old copy. Drag it to the Trash, then run this again right away."; }
+    fi
+    mv "$stage/new.app" "$app" || stop "Couldn't put Yawn in $applications."
+}
+
+main() {
+    [[ $version != @* ]] || stop "This is the unfinished script from the source code. Use the one in the release."
+    trap clean_up EXIT
+    trap 'exit 130' INT TERM HUP
+    check_mac
+    check_place
+    download
+    put_in_place
+
+    if [ -n "$old_moved" ]; then say "Replaced the old copy in $applications."; else say "Put Yawn in $applications."; fi
+    if open "$app"; then say "Opened it. Look for Yawn in the menu bar."; else say "It's ready. Open it from $applications."; fi
+    say "Nothing else was changed."
+    if [ -e "$HOME/Applications/Yawn.app" ]; then
+        say "There is another Yawn in $HOME/Applications. It can't keep a closed Mac awake from there, so drag it to the Trash."
+    fi
+}
+
+main "$@"
