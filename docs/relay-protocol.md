@@ -41,13 +41,15 @@ Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never g
 
 - `GET /`: plain text, so people can see the relay is up.
 - `GET /time?region=`: `{"now":<ms>,"colo":"FRA"}`, answered by the object, for clock and latency checks.
-- `GET /mac?lane=&region=`: WebSocket upgrade for the Mac. A new socket on a lane replaces the old one.
+- `GET /mac?lane=&region=`: WebSocket upgrade for the Mac. A new socket on a lane replaces the old one, which is closed with code 4000. Requests still waiting on that lane are sent again on the new one.
 - `POST /rounds`, `GET /rounds`: timed test wakes and their results. Only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on.
 - `POST /send?region=`: body `{"v":1,"type","ts","nonce","lane","proof"}`, at most 1 KB.
 
 `type` is `wake`, `presence` or `status`. Anything else is refused.
 The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour, whatever their type. Nothing is saved when the Mac is not connected, and everything about a Mac is deleted after an hour without use (a day in test mode).
 It then forwards the message and holds the request for up to 20 s while it waits for the Mac's reply.
+
+A connection can die without the relay noticing. So if the Mac connects while a request is waiting, the relay sends that request again on the new connection at once, exactly as before, `forwarded` included. This doesn't make the wait longer and doesn't count towards the limits. The first reply with the right nonce is the answer, whether it comes on the new connection or late on the old one. The waiting request is only kept in memory, and is gone once it is answered or the 20 s are over. If the Mac isn't connected when the request arrives, the answer is still `mac_not_connected` at once.
 
 Success:
 
@@ -66,13 +68,13 @@ Mac to relay:
 - `{"t":"ack","id":"<text>"}`: the answer to a poke. Test mode only.
 - the exact text `yawn-ping`: answered with `yawn-pong` without waking the object
 
-The relay never sends anything unprompted, because any packet can wake the Mac.
+The relay never sends anything unprompted, because any packet can wake the Mac. Sending a waiting request again only happens when the Mac itself has just connected.
 
 ## The Mac's checks
 
 The Mac ignores a message unless the type is allowed, the proof matches, `ts` is within 60 s and the nonce is new.
 After a wake its clock may be briefly wrong, so it judges `ts` against `forwarded` as well as its own clock and accepts if either is within 60 s.
-`forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app. One limit remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
+`forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app. The relay may send the same message twice, so a repeat is normal: the Mac ignores it and sends no error. One limit remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
 The Mac may send at most 20 messages a minute; the relay closes a connection that sends more (code 4008). An error page that isn't JSON must be treated as "try again later", waiting longer each time.
 
 `body` is a JSON string with only: `awake` (bool), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `timeLimit`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown). More reasons may be added, so ignore one you don't know.

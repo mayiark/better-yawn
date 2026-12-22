@@ -82,6 +82,7 @@ export class MacObject extends DurableObject {
       for (const old of this.ctx.getWebSockets(lane)) old.close(4000, "replaced");
       const [client, server] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(server, [lane]);
+      this.core.macConnected(lane);
       await this.core.note("open", lane);
       return new Response(null, { status: 101, webSocket: client });
     }

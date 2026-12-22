@@ -41,14 +41,15 @@ export class RelayCore {
     await this.p.put("guard", guard);
     await this.schedule();
 
+    const forwarded = this.p.now();
+    const message = JSON.stringify({ t: "msg", ...m, forwarded });
     let timer;
     const answer = new Promise((resolve) => {
-      this.waiting.set(m.nonce, resolve);
+      this.waiting.set(m.nonce, { lane: m.lane, message, resolve });
       timer = setTimeout(() => resolve(null), this.replyWait);
     });
-    const forwarded = this.p.now();
     try {
-      if (!this.p.send(m.lane, JSON.stringify({ t: "msg", ...m, forwarded }))) return fail(503, "mac_not_connected");
+      if (!this.p.send(m.lane, message)) return fail(503, "mac_not_connected");
       const reply = await answer;
       const t = { received, forwarded, replied: this.p.now() };
       return reply ? { status: 200, body: { ok: true, reply, t } } : fail(504, "mac_timeout", t);
@@ -56,6 +57,12 @@ export class RelayCore {
       clearTimeout(timer);
       this.waiting.delete(m.nonce);
     }
+  }
+
+  // The Mac has a new connection. The old one may have died without anyone noticing, so whatever is still waiting
+  // is sent again, unchanged. The Mac ignores what it already had, and the answer may come on either connection.
+  macConnected(lane) {
+    for (const w of this.waiting.values()) if (w.lane === lane) this.p.send(lane, w.message);
   }
 
   // Returns false when the sender is flooding and should be cut off.
@@ -67,7 +74,7 @@ export class RelayCore {
     let m;
     try { m = JSON.parse(text); } catch { return true; }
     if (m?.t === "reply" && [m.nonce, m.body, m.proof].every((x) => typeof x === "string")) {
-      this.waiting.get(m.nonce)?.({ nonce: m.nonce, body: m.body, proof: m.proof });
+      this.waiting.get(m.nonce)?.resolve({ nonce: m.nonce, body: m.body, proof: m.proof });
     }
     if (m?.t === "ack" && this.p.testMode) {
       const replied = this.p.now();

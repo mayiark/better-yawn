@@ -159,3 +159,72 @@ test("one IPv6 home counts as one address", () => {
   assert.equal(limitKey("2001:db8::1"), "2001:db8:0:0");
   assert.equal(limitKey(null), "local");
 });
+
+// A connection that is dead without the relay knowing: messages are sent and nothing comes back.
+const deadRelay = (wait = 200) => relay({ answer: false, wait });
+const reply = (m, body = "{}") => JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" });
+const soon = (ms = 5) => new Promise((done) => setTimeout(done, ms));
+
+test("a Mac that reconnects gets the waiting request again, unchanged", async () => {
+  const r = deadRelay();
+  const waiting = r.post();
+  await soon();
+  r.clock += 2000;
+  r.core.macConnected("main");
+  assert.equal(r.sent.length, 2);
+  assert.deepEqual(r.sent[1], r.sent[0]);
+  await r.core.fromMac("main", reply(r.sent[1]));
+  const { status, body } = await waiting;
+  assert.equal(status, 200);
+  assert.equal(body.t.replied - body.t.forwarded, 2000);
+});
+test("two reconnects send it twice more, and only the first answer counts", async () => {
+  const r = deadRelay();
+  const waiting = r.post();
+  await soon();
+  r.core.macConnected("main");
+  r.core.macConnected("main");
+  assert.equal(r.sent.length, 3);
+  await r.core.fromMac("main", reply(r.sent[0], "first"));
+  await r.core.fromMac("main", reply(r.sent[0], "second"));
+  assert.equal((await waiting).body.reply.body, "first");
+  r.core.macConnected("main");
+  assert.equal(r.sent.length, 3, "nothing is sent once it was answered");
+});
+test("only requests on the same lane are sent again, and they use up no wakes", async () => {
+  const r = deadRelay(20);
+  const all = [r.post(), r.post({ type: "status" }), r.post({ lane: "other" })];
+  await soon();
+  r.core.macConnected("main");
+  assert.deepEqual(r.sent.slice(3).map((m) => m.lane), ["main", "main"]);
+  await Promise.all(all);
+  assert.equal(r.store.get("guard").times.length, 3);
+});
+test("a request whose wait just ended is not sent again", async () => {
+  const r = deadRelay(20);
+  const ended = r.post().then((out) => {
+    r.core.macConnected("main");
+    return out;
+  });
+  assert.equal((await ended).body.error, "mac_timeout");
+  assert.equal(r.sent.length, 1);
+  assert.equal(await r.core.fromMac("main", reply(r.sent[0])), true, "a late answer is harmless");
+});
+test("reconnecting does not make the iPhone wait longer", async () => {
+  const r = deadRelay(200);
+  const began = performance.now();
+  const waiting = r.post();
+  await soon(150);
+  r.core.macConnected("main");
+  assert.equal((await waiting).body.error, "mac_timeout");
+  assert.ok(performance.now() - began < 330);
+});
+test("the waiting request is never stored", async () => {
+  const r = deadRelay(20);
+  const waiting = r.post();
+  await soon();
+  r.core.macConnected("main");
+  await waiting;
+  assert.deepEqual([...r.store.keys()], ["guard"]);
+  assert.ok(!JSON.stringify([...r.store]).includes(r.sent[0].proof));
+});
