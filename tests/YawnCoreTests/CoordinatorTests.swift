@@ -154,8 +154,9 @@ private struct FakeSensors: MacSensing {
     /// The lid moves, but Yawn hasn't heard yet.
     func lidReally(closed: Bool) { sensors.closed.withLock { $0 = closed } }
     func lid(closed: Bool, turns: Int = 300) async { change { $0.lidClosedSince = closed ? clock.now : nil }; await settle(turns) }
-    func agent(_ kind: AgentKind = .claude, _ state: AgentSession.State?) async {
-        sessions = state.map { [AgentSession(id: "a", agent: kind, state: $0, since: clock.now)] } ?? []
+    func agent(_ kind: AgentKind = .claude, _ state: AgentSession.State?, asks: Bool = false) async {
+        let question = asks ? AgentQuestion(session: "a", agent: kind, asked: clock.steady) : nil
+        sessions = state.map { [AgentSession(id: "a", agent: kind, state: $0, since: clock.now, question: question)] } ?? []
         correctedBefore = clock.corrected
         agents.input.yield(sessions)
         await settle()
@@ -389,6 +390,75 @@ private struct FakeSensors: MacSensing {
         w.change { $0.onBattery = false }
         await w.settle()
         #expect(w.blocker.calls.last == .block)
+    }
+
+    /// "Went to sleep early" is only right if a limit stopped an agent, or the wait for an answer to its question.
+    @Test(arguments: [true, false], [false, true]) func aLimitOnlyCountsIfItCutOffAnAgent(heat: Bool, lidClosesLast: Bool) async {
+        let limit = heat ? SleepReason.heat : .batteryFloor
+        for (state, asks, expected) in [(AgentSession.State.working, false, limit), (.waitingForUser, true, limit), (.waitingForUser, false, .agentsDone), (nil, false, .agentsDone)] {
+            let w = await World()
+            func reachLimit() { w.change { if heat { $0.heat = .critical } else { $0.onBattery = true; $0.batteryPercent = 15 } } }
+            await w.agent(.claude, state, asks: asks)
+            if lidClosesLast { reachLimit(); await w.settle(); await w.lid(closed: true) } else { await w.lid(closed: true); reachLimit() }
+            await w.wait(5)
+            #expect(w.yawn.status.lastSleep == expected && w.yawn.status.decision == .allowSleep(limit), "\(String(describing: state)) \(asks)")
+        }
+    }
+
+    /// Hours later the Mac wouldn't have stayed awake for the question anyway.
+    @Test func anOldQuestionIsNotCutOff() async {
+        let w = await World()
+        await w.agent(.claude, .waitingForUser, asks: true)
+        await w.wait(310)
+        w.change { $0.onBattery = true; $0.batteryPercent = 15 }
+        await w.lid(closed: true)
+        #expect(w.yawn.status.lastSleep == .agentsDone)
+    }
+
+    private func cutOff() async -> World {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.change { $0.onBattery = true; $0.batteryPercent = 15 }
+        await w.settle()
+        #expect(w.yawn.status.lastSleep == .batteryFloor)
+        return w
+    }
+
+    @Test func whyItSleptStaysUntilSomeoneSawIt() async {
+        let w = await cutOff()
+        w.clock.nap(3600)
+        await w.agent(nil)
+        await w.pressWake()         // refused, and nothing works any more
+        await w.wait(50)
+        #expect(w.yawn.status.lastSleep == .batteryFloor)
+        await w.lid(closed: false)
+        await w.wait(60)
+        #expect(w.yawn.status.lastSleep == .batteryFloor, "opening the lid is when it is read")
+    }
+
+    @Test func newWorkMakesWhyItSleptOldNews() async {
+        let w = await cutOff()
+        await w.agent(nil)
+        w.change { $0.onBattery = false }
+        await w.pressWake()
+        #expect(w.yawn.status.decision == .hold(.phoneInUse) && w.yawn.status.lastSleep == .batteryFloor, "the iPhone may still ask")
+        let v = await cutOff()
+        await v.lid(closed: false)
+        v.change { $0.onBattery = false }
+        await v.settle()
+        #expect(v.yawn.status.decision == .hold(.agentsWorking) && v.yawn.status.lastSleep == nil)
+    }
+
+    @Test(arguments: [true, false]) func aNormalSleepMakesItOldNews(lidOpen: Bool) async {
+        let w = await cutOff()
+        await w.agent(nil)
+        await w.lid(closed: false)
+        #expect(w.yawn.status.lastSleep == .batteryFloor)
+        if !lidOpen { await w.lid(closed: true) }
+        w.clock.nap(3600)           // chosen in the menu, or because nobody used it
+        w.change { $0.lidClosedSince = nil; $0.batteryPercent = 14 }
+        await w.settle()
+        #expect(w.yawn.status.lastSleep == .agentsDone)
     }
 
     @Test func aRefusedPressPutsTheMacBackToSleepIfItStaysAwake() async {

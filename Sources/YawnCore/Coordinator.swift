@@ -96,6 +96,7 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var sleptAnyway: Date?
     @ObservationIgnored private var lastCheck = Date.distantPast
     @ObservationIgnored private var asleepAtLastCheck = 0.0
+    @ObservationIgnored private var lidWasOpen = false      // at the last check
     @ObservationIgnored private var releasedAt: Double?
     @ObservationIgnored private var releaseConfirmed = true
     @ObservationIgnored private var failingSince: Double?   // holding
@@ -227,7 +228,7 @@ public struct SystemClock: TimeKeeping {
             || old?.screenOnSince != new.screenOnSince { gaveUp = false }
         if let old, old.lidClosedSince == nil, new.lidClosedSince != nil, !held, case .allowSleep(let reason) = refresh() {
             // macOS sleeps by itself when the lid closes, unless the lid closed just before the block was gone.
-            saved.lastSleep = reason
+            saved.lastSleep = whySleep(reason, at: clock.now)
             if let releasedAt, clock.steady - releasedAt < 5 { fallAsleep() }
         }
         act()
@@ -255,7 +256,9 @@ public struct SystemClock: TimeKeeping {
             if !held { stopped = nil; gaveUp = false }
         }
         if !held, mac?.lidClosedSince != nil, case .allowSleep(let reason) = refresh() {
-            saved.lastSleep = reason
+            // It was asleep, so what sent it there still counts, unless an agent is cut off now.
+            let why = whySleep(reason, at: clock.now)
+            if why != .agentsDone { saved.lastSleep = why }
             // The iPhone woke the Mac but a limit forbids holding it. macOS should fall asleep again by itself, after
             // the answer went out. If it doesn't, ask.
             if sleeper == nil, reason != .turnedOff { fallAsleep(after: Self.timeToFallAsleep) }
@@ -290,7 +293,12 @@ public struct SystemClock: TimeKeeping {
     // MARK: - Deciding
 
     private func noticeSleep() {
-        if midHold, clock.timeAsleep - asleepAtLastCheck > 1 { sleptAnyway = lastCheck; midHold = false }
+        if clock.timeAsleep - asleepAtLastCheck > 1 {
+            if midHold { sleptAnyway = lastCheck; midHold = false }
+            // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
+            else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision { saved.lastSleep = whySleep(reason, at: lastCheck) }
+        }
+        lidWasOpen = mac != nil && mac?.lidClosedSince == nil
         asleepAtLastCheck = clock.timeAsleep
         lastCheck = clock.now
     }
@@ -386,6 +394,7 @@ public struct SystemClock: TimeKeeping {
 
     private func hold() async {
         stopSleeper()
+        let isNew = !held
         held = true; releaseConfirmed = false
         // Without this, macOS slows down the timers of an app with no windows, and renewals could come too late.
         activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
@@ -393,6 +402,8 @@ public struct SystemClock: TimeKeeping {
         do {
             try await blocker.setBlocked(true)
             if gaveUp { gaveUp = false; changed = true }
+            // Someone is back and the work goes on, so why the Mac slept is old news.
+            if isNew, mac != nil, mac?.lidClosedSince == nil { saved.lastSleep = nil }
             failingSince = nil; releaseFailures = 0
             problems[.hold] = nil; problems[.release] = nil; problems[.sleep] = nil
         } catch {
@@ -448,6 +459,14 @@ public struct SystemClock: TimeKeeping {
 
     private var awake: Double { clock.steady - clock.timeAsleep }
 
+    /// A limit is only the reason if it cut off an agent: one that worked, or that Yawn still stayed awake for because
+    /// it needed an answer. Otherwise the Mac would have slept soon anyway.
+    private func whySleep(_ reason: SleepReason, at time: Date) -> SleepReason {
+        guard reason == .batteryFloor || reason == .heat else { return reason }
+        let busy = sessions.filter { $0.state == .working || $0.runningCommands > 0 || $0.question != nil }
+        return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: settings, now: time).isHold ? reason : .agentsDone
+    }
+
     /// The blocker only says no, so this works out which of its limits it was, if any.
     private func whyHoldingFailed() -> SleepReason? {
         if status.mac.heat == .critical { return .heat }
@@ -463,7 +482,7 @@ public struct SystemClock: TimeKeeping {
         stopSleeper()
         guard mac?.lidClosedSince != nil, mayAskForSleep else { return }
         if let failure { saved.lastSleep = failure }
-        else if case .allowSleep(let reason) = refresh() { saved.lastSleep = reason }
+        else if delay == 0, case .allowSleep(let reason) = refresh() { saved.lastSleep = whySleep(reason, at: clock.now) }
         let before = clock.timeAsleep
         sleeper = Task {
             func stillAwake() -> Bool { !Task.isCancelled && clock.timeAsleep - before < 1 }
