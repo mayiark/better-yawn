@@ -1,0 +1,13 @@
+# no-transform also keeps Cloudflare from adding its visitor statistics to the page.
+/*
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  Strict-Transport-Security: max-age=31536000
+  X-Content-Type-Options: nosniff
+
+# So a browser shows the script instead of downloading it.
+/install
+  ! Content-Type
+  Content-Type: text/plain; charset=utf-8

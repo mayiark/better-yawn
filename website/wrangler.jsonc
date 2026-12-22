@@ -1,0 +1,10 @@
+{
+  // https://getyawn.dev: the files in public/, without any code. Cloudflare serves such files for free, without a daily limit.
+  "name": "yawn-website",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "not_found_handling": "404-page" },
+  "routes": [{ "pattern": "getyawn.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false }
+}
