@@ -1,0 +1,90 @@
+# Builds Yawn and runs its tests. Nothing here is published, and the only right it gets is to read the code.
+#
+# Mac minutes cost money while the repository is private. Until it's public this only runs by hand:
+# Actions > Checks > Run workflow.
+name: Checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch: # by hand
+  workflow_call: # release.yml runs the same checks first
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces a run that is still going.
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: App, scripts and test tools
+    # By hand always, otherwise only if public. A pull request from this repository was already checked when it was pushed.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.repository.visibility == 'public' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository))
+    runs-on: xcode-27 # Apple silicon with macOS 27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer # the same version as in release.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: swift build --build-tests
+
+      # Left out: the two tests with a real Codex. They skip themselves where Codex isn't installed.
+      - name: Swift tests
+        run: swift test --skip-build
+
+      # These test the tools in tests/, almost always with a pretend lid, battery and sleep.
+      # Left out: the tools' real runs. They need someone to close a MacBook's lid, and some need an iPhone or the password.
+      - name: Test tools
+        if: ${{ !cancelled() }}
+        run: node --test tests/*/*.test.mjs
+
+      - name: Pack the app and check the package
+        if: ${{ !cancelled() }}
+        run: |
+          scripts/make-release.sh
+          scripts/test-check-app.sh .build/package/Yawn.app
+
+      # Uses a pretend Yawn and a pretend Applications folder.
+      - name: Installer tests
+        if: ${{ !cancelled() }}
+        run: scripts/test-install.sh
+
+  server:
+    name: Server and iPhone shortcut
+    # The same rule as above.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.repository.visibility == 'public' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Exactly the versions in package-lock.json, and none of their install scripts are run.
+      - name: Get Cloudflare's local test server
+        working-directory: relay
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Server tests
+        working-directory: relay
+        run: npm test
+
+      # Left out: signing the shortcut and running it on an iPhone. These tests play its steps through in Python.
+      - name: Shortcut tests
+        if: ${{ !cancelled() }}
+        working-directory: iphone
+        run: python3 -m unittest test_shortcuts
