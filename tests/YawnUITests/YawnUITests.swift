@@ -12,6 +12,7 @@ import YawnCore
     func fake(done: [SetupStep] = []) -> FakeController {
         let fake = FakeController(steps: Dictionary(uniqueKeysWithValues: done.map { ($0, .done) }))
         fake.delay = .milliseconds(1)
+        fake.opensClaude = true
         return fake
     }
 
@@ -33,7 +34,7 @@ import YawnCore
         #expect(flow.looksAway && fake.ran.isEmpty, "it looks away first")
         try await wait("finishes") { flow.page == .finish }
         #expect(fake.ran.count == 4 && Set(fake.ran) == Set(SetupStep.allCases))
-        #expect(cameBack == 3, "once after every step")
+        #expect(cameBack == 4, "once after every step, and after the automation")
         #expect(flow.stars == [.password, .agents, .phone])
         #expect(fake.finished)
     }
@@ -264,7 +265,7 @@ import YawnCore
 @MainActor struct ArtTests {
     /// At the size it has on a Retina display, on an ordinary one, and as a small picture from further away.
     @Test(arguments: [ColorScheme.light, .dark], [1.0, 0.5, 0.35]) func theCodeOnTheScreenScans(_ scheme: ColorScheme, _ scale: Double) throws {
-        let image = CIImage(cgImage: try Shots.render(Shots.setup(.phone), scheme)).transformed(by: .init(scaleX: scale, y: scale))
+        let image = CIImage(cgImage: try Shots.render(Shots.setup(.phone, part: .code), scheme)).transformed(by: .init(scaleX: scale, y: scale))
         let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil))
         #expect(detector.features(in: image).compactMap { ($0 as? CIQRCodeFeature)?.messageString } == [FakeController.link.absoluteString])
         let request = VNDetectBarcodesRequest()
@@ -273,8 +274,8 @@ import YawnCore
     }
 
     @Test func theCodeHasAName() throws {
-        let code = try #require(Accessible.elements(Shots.setup(.phone)).first { $0.label == "QR code for Wake Mac" })
-        let image = CIImage(cgImage: try Shots.render(Shots.setup(.phone), .light))
+        let code = try #require(Accessible.elements(Shots.setup(.phone, part: .code)).first { $0.label == "QR code for Wake Mac" })
+        let image = CIImage(cgImage: try Shots.render(Shots.setup(.phone, part: .code), .light))
         let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil))
         let seen = try #require(detector.features(in: image).first).bounds
         // Pictures count from the bottom, in pixels.

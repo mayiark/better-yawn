@@ -22,8 +22,9 @@ import YawnCore
         let start = ContinuousClock.now
         let steps: [(Int, () -> Void)] = [
             (3, { flow.start() }), (25, { flow.enterPassword() }), (65, { fake.steps[.codex] = .done }), (105, { fake.steps[.phone] = .done }),
+            (150, { fake.lastPhonePress = Date() }),
         ]
-        for i in 0..<170 {
+        for i in 0..<200 {
             try await Task.sleep(until: start + .milliseconds(80 * i))
             steps.first { $0.0 == i }?.1()
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))

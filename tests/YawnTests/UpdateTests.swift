@@ -75,6 +75,7 @@ private struct Phone: PhonePairing {
     func press() { pipe.continuation.yield(.wake(FastClock().now)) }
     var isPaired: Bool { true }
     func pairIfNeeded(replacing: Bool, newKey: Bool) {}
+    func makeKeys(new: Bool) -> Bool { false }
     func unpair() -> Bool? { nil }
     func unpairIfUnused() -> Bool { false }
     func owner() -> ButtonOwner { .unknown }

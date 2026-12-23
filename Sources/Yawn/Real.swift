@@ -40,6 +40,9 @@ extension Pieces {
             sensors: MacSensor(),
             blocker: RealBlocker(helper: helper),
             phone: phone.map { ($0.link, $0.shortcut) },
+            ownShortcut: phone.flatMap { phone in
+                Bundle.main.url(forResource: "Wake Mac", withExtension: "xml").map { OwnShortcut(phone.link, template: $0, open: openInShortcuts) }
+            },
             login: RealLoginItem(),
             thisMac: ThisMac.mark(for: "login"),
             updates: updates(at: Bundle.main.bundlePath, realUpdates),
@@ -73,6 +76,12 @@ extension Pieces {
         let shortcuts = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents")
         return (try? PhoneLink(relay: relay, pairingFolder: shortcuts)).map { ($0, shortcut) }
+    }
+
+    /// Whatever else may open such files on this Mac.
+    @Sendable private static func openInShortcuts(_ file: URL) async -> Bool {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.shortcuts") else { return false }
+        return (try? await NSWorkspace.shared.open([file], withApplicationAt: app, configuration: .init())) != nil
     }
 
     @MainActor private static func open(_ place: Place) {
@@ -178,7 +187,10 @@ struct RealLoginItem: LoginItem {
     func openSystemSettings() { SMAppService.openSystemSettingsLoginItems() }
 }
 
+extension OwnShortcut: ShortcutMaking {}
+
 extension PhoneLink: PhonePairing {
+    func makeKeys(new: Bool) async throws -> Bool { try await makeKeys(replacing: new) }
     func pairIfNeeded(replacing: Bool, newKey: Bool) async throws {
         do { try await pair(replacing: newKey, takingOver: replacing) } catch PhoneLinkError.pairedWithAnotherMac { throw PhoneIsTaken() }
     }

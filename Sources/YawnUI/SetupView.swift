@@ -22,7 +22,7 @@ struct SetupView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             SetupScene(picture: picture, step: step, done: Set(flow.pages.indices.filter { flow.stars.contains(flow.pages[$0]) }),
-                       steps: flow.pages.count, link: flow.controller.phoneLink, peek: peek, settled: settled)
+                       steps: flow.pages.count, link: picture == .phone && flow.phonePart == .code && flow.problem == nil ? flow.controller.phoneLink : nil, peek: peek, settled: settled)
             if flow.page == .finish, flow.ending == .ready {
                 ready.id(screen).transition(leaving).environment(\.settled, settled)
             } else {
@@ -65,7 +65,11 @@ struct SetupView: View {
         case .password: return flow.movesOn ? .allowed : flow.problem == nil ? .password : .wrongPassword
         case .sleep: return .noSleep
         case .agents: return flow.agents.isEmpty ? .noAgents : .agents(claude: hasClaude, codex: hasCodex, approved: flow.agentsAreDone)
-        case .phone: return flow.movesOn ? .phoneDone : flow.controller.phoneIsTaken ? .phoneTaken : .phone
+        case .phone:
+            if isAboutSwitch { return flow.phonePart == .edit ? .edit : flow.movesOn ? .automated(app: flow.phoneApp) : .automation(app: flow.phoneApp) }
+            if flow.movesOn { return .phoneDone }
+            if flow.controller.phoneIsTaken { return .phoneTaken }
+            return flow.phonePart == .add ? .addShortcut : flow.phonePart == .press ? .press : .phone
         case .finish:
             switch flow.ending {
             case .notAllowed: return .notAllowed
@@ -75,13 +79,16 @@ struct SetupView: View {
         }
     }
 
+    /// The iPhone works, and this is only about its automation.
+    private var isAboutSwitch: Bool { flow.phonePart == .edit || flow.phonePart == .automate }
+
     private var step: Int? { flow.pages.firstIndex(of: flow.page) }
 
     /// Changes when the words do, so new ones arrive.
     private var screen: String {
         switch flow.page {
         case .agents: "agents \(flow.agents) \(flow.problem != nil)"
-        case .phone: "phone \(flow.controller.phoneIsTaken) \(flow.problem != nil) \(flow.asksAboutNewKey)"
+        case .phone: "phone \(flow.controller.phoneIsTaken) \(flow.problem != nil) \(flow.asksAboutNewKey) \(flow.phonePart) \(flow.movesOn && !isAboutSwitch)"
         // While Yawn looks away its old words stay.
         case .password: "password \(flow.problem != nil && !flow.movesOn)"
         case .sleep: "sleep \(flow.controller.sleepTrouble as Any)"
@@ -190,7 +197,7 @@ struct SetupView: View {
             }
         } else if flow.asksAboutNewKey {
             Screen {
-                title("Make a new key?")
+                title("Make a new key?", width: 296)
                 text(PhoneWords.newKey)
                 buttons {
                     main("Make a new key") { flow.makeNewKey() }
@@ -200,57 +207,49 @@ struct SetupView: View {
             }
         } else {
             Screen {
-                title("Wake your Mac from your iPhone")
-                VStack(alignment: .leading, spacing: phonePart == .automate ? 8 : 14) {     // it has the most to say
-                    ForEach(SetupFlow.PhonePart.allCases, id: \.self) { part in
-                        PhonePartRow(part: part, now: phonePart, works: flow.movesOn, silence: flow.hearsNothing ? flow.silence : nil) { flow.show(part) }
-                    }
+                title(flow.movesOn && !isAboutSwitch ? PhoneWords.works : PhoneWords.long(flow.phonePart, flow.phoneApp), width: 296)       // the laptop is close
+                if flow.phonePart == .automate { text(PhoneWords.automation) }
+                if let help = flow.help {
+                    Lines(help, 14, 600, line: 18, width: Self.column, most: 1.12).padding(.top, 12).transition(.opacity)
                 }
-                .padding(.top, 16)
-                .modifier(Arriving(1))
                 HStack(spacing: 16) {
-                    if flow.hearsNothing {
-                        main("Scan again") { flow.scanAgain() }
-                    } else if phonePart != .press {
-                        main("Next") { flow.show(phonePart == .add ? .automate : .press) }
-                    }
+                    if flow.phonePart == .again { main(PhoneWords.add) { flow.addShortcut() } }
+                    if flow.hasNext { main("Next") { flow.next() }.transition(.opacity) }
                     notNow
+                    if let (words, act) = wayOut {
+                        Button(words, action: act).buttonStyle(QuietButton()).fixedSize().transition(.opacity)
+                    }
                 }
-                .environment(\.textScale, min(textScale, 1.12))
+                .environment(\.textScale, min(textScale, 1.06))      // three of them have to fit
+                .padding(.leading, flow.phonePart == .again || flow.hasNext ? 0 : -4)
                 .opacity(flow.movesOn ? 0 : 1)
+                .disabled(flow.movesOn)
                 .accessibilityHidden(flow.movesOn)
                 .frame(height: 50, alignment: .leading)
-                .padding(.top, 14)
+                .padding(.top, flow.phonePart == .again || flow.hasNext ? 22 : 14)
                 .modifier(Arriving(2))
+                if flow.phonePart == .again {
+                    Button("Make a new key") { flow.askAboutNewKey() }.buttonStyle(QuietButton(size: 14)).fixedSize()
+                        .environment(\.textScale, min(textScale, 1.12))
+                        .padding(.leading, -4).padding(.top, 14)
+                        .modifier(Arriving(3))
+                }
             }
-            // Always as tall as its tallest part, so the title stays where it is.
-            .frame(height: 402, alignment: .top)
-            .padding(.bottom, flow.mayMakeNewKey ? 30 : 0)
-            .overlay(alignment: .bottomLeading) { if flow.mayMakeNewKey { newKey.offset(y: 12) } }
-            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: phonePart)
-            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.hearsNothing)
-            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.movesOn)
+            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.isSlow)
+            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.hasNext)
         }
     }
 
-    @ViewBuilder private var newKey: some View {
-        Group {
-            if flow.newKey == .made {
-                Lines(PhoneWords.newKeyMade, 13, 600, line: 17, width: 330, most: 1.06).fixedSize()
-            } else {
-                Button("Make a new key") { flow.askAboutNewKey() }.buttonStyle(QuietButton(size: 14)).fixedSize()
-                    .environment(\.textScale, min(textScale, 1.12))
-                    .padding(.leading, -4)
-            }
+    /// Only once a part takes long: what to press if it doesn't work.
+    private var wayOut: (String, () -> Void)? {
+        guard flow.isSlow, !flow.movesOn else { return nil }
+        return switch flow.phonePart {
+        case .add: (PhoneWords.openAgain, flow.addShortcut)
+        case .press where flow.usesCode: (PhoneWords.scanAgain, flow.showCode)
+        case .press where flow.help == nil: (PhoneWords.notThere, flow.showCode)
+        case .press, .again, .code, .edit, .automate: nil
         }
-        .opacity(flow.movesOn ? 0 : 1)
-        .accessibilityHidden(flow.movesOn)
-        .disabled(flow.movesOn)
-        .modifier(Arriving(3))
     }
-
-    /// When the press arrives early, the row about it is the one that shows it.
-    private var phonePart: SetupFlow.PhonePart { flow.movesOn ? .press : flow.phonePart }
 
     private var notAllowed: some View {
         // In another folder the password doesn't help.
@@ -386,92 +385,33 @@ private struct Screen<Content: View>: View {
 }
 
 enum PhoneWords {
-    static let works = "Your iPhone just reached your Mac."
+    static let works = "Your iPhone can wake your Mac"
+    static let automation = "Opening Claude or ChatGPT will then wake your Mac too."
+    static let noSwitch = "No switch? It needs iOS 27. Wake Mac works without it."
     static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
 
-    static let newKey = "Do this if someone else could have your key. The old one stops working right away. Your iPhone gets the new one through iCloud, so remove a lost iPhone from your Apple Account first."
-    static let newKeyMade = "The old key stopped working. Your iPhone gets the new one through iCloud, which can take a minute."
+    static let add = "Add Wake Mac", openAgain = "Open it again", scanAgain = "Scan again", notThere = "It’s not on my iPhone"
 
-    static func short(_ part: SetupFlow.PhonePart) -> String {
+    static let newKey = "Do this if someone else could have your key. The old Wake Mac stops working right away. Delete it, then add the new one. Remove a lost iPhone from your Apple Account first."
+
+    static func long(_ part: SetupFlow.PhonePart, _ app: String) -> String {
         switch part {
-        case .add: "Add Wake Mac"
-        case .automate: "Turn on Automation"
-        case .press: "Press it once"
+        case .again: "Wake your Mac from your iPhone"
+        case .add: "Click Add Shortcut"
+        case .code: "Scan this with your iPhone and tap Add Shortcut"
+        case .press: "Open Shortcuts on your iPhone, tap Wake Mac, then Always Allow"
+        case .edit: "Hold Wake Mac on your iPhone and tap Edit"
+        case .automate: "Turn on Automation, then open \(app)"
         }
     }
 
-    static func long(_ part: SetupFlow.PhonePart) -> String {
+    /// For VoiceOver, which can't see the picture.
+    static func all(_ part: SetupFlow.PhonePart, _ app: String) -> String {
         switch part {
-        case .add: "Scan this with your iPhone to add Wake Mac."
-        case .automate: "Turn on its Automation switch. Then opening Claude or ChatGPT wakes your Mac too."
-        case .press: "Put Wake Mac on your Home Screen and press it once."
+        case .automate: "Tap the arrow after Opened. \(long(part, app)). \(automation)"
+        case .again, .add, .code, .press, .edit: long(part, app)
         }
     }
-
-    static func details(_ part: SetupFlow.PhonePart) -> [String] {
-        part == .automate ? ["Don’t want that for a while? Turn the same switch off. Wake Mac still works.",
-                             "No switch? It needs iOS 27. Wake Mac works without it."] : []
-    }
-}
-
-/// One of the three things to do on the iPhone. Only the one to do now says more than its name. A click goes back or ahead.
-private struct PhonePartRow: View {
-    let part: SetupFlow.PhonePart
-    let now: SetupFlow.PhonePart
-    let works: Bool
-    /// Shown once nothing has arrived for a while.
-    let silence: String?
-    let show: () -> Void
-
-    @Environment(\.colorScheme) private var scheme
-
-    private var isNow: Bool { part == now }
-    private var done: Bool { isNow && works }
-    private var text: String {
-        guard isNow else { return PhoneWords.short(part) }
-        return done ? PhoneWords.works : PhoneWords.long(part)
-    }
-    private var details: [String] {
-        guard isNow, !works else { return [] }
-        return part == .press ? [silence].compactMap { $0 } : PhoneWords.details(part)
-    }
-
-    var body: some View {
-        let sky = Sky(scheme), width = 262.0        // the open laptop is close
-        Button(action: show) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    Circle().fill(done ? Brand.pink : sky.text)
-                    Circle().stroke(.black, lineWidth: 4).padding(-2).opacity(done ? 1 : 0)
-                    Path(svg: "M3 9.5L7.4 14L15 4.5").stroke(.black, style: .init(lineWidth: 3.6, lineCap: .round, lineJoin: .round))
-                        .frame(width: 18, height: 18).opacity(done ? 1 : 0)
-                    Text("\(part.rawValue + 1)").font(.fat(18, 900)).foregroundStyle(sky.back).opacity(done ? 0 : 1)
-                }
-                .frame(width: 34, height: 34)
-                VStack(alignment: .leading, spacing: 5) {
-                    Lines(text, 17, 700, line: 21.4, width: width, most: 1.06)
-                    ForEach(details, id: \.self) { Lines($0, 14, 600, line: 18, width: width, most: details.count > 1 ? 1.06 : 1.12) }
-                }
-                .id([text] + details)
-                .transition(.opacity)
-                .fixedSize()
-                .frame(minHeight: 34)
-            }
-            .opacity(isNow ? 1 : 0.6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Bare())
-        .disabled(isNow || works)       // `focusable` would make every row two stops for Tab
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(part.rawValue + 1). \(([text] + details).joined(separator: " "))")
-        .accessibilityAddTraits(isNow ? .isSelected : .isButton)
-        .accessibilityAction { if !isNow, !works { show() } }
-    }
-}
-
-/// Only the label. macOS's plain style dims it whenever nothing can be pressed.
-private struct Bare: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
 }
 
 /// New words slide in from the right, one line after the other.

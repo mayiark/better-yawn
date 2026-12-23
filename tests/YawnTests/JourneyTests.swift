@@ -54,6 +54,7 @@ private final class Login: LoginItem {
 private final class Phone: PhonePairing, @unchecked Sendable {
     var isPaired = false
     func pairIfNeeded(replacing: Bool, newKey: Bool) { isPaired = true }
+    func makeKeys(new: Bool) -> Bool { false }
     func unpair() -> Bool? { nil }
     func unpairIfUnused() -> Bool { isPaired = false; return true }
     func owner() -> ButtonOwner { .unknown }

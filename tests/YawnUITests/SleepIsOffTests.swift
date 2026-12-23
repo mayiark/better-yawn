@@ -104,6 +104,7 @@ import YawnCore
     private func setup(_ steps: [SetupStep: StepState] = [:], only: [AgentKind]? = nil) -> (FakeController, SetupFlow) {
         let fake = FakeController(steps: steps)
         fake.delay = .milliseconds(1)
+        fake.opensClaude = true
         fake.sleepIsOffElsewhere = true
         return (fake, SetupFlow(controller: fake, pace: SetupFlowTests().quick, only: only))
     }

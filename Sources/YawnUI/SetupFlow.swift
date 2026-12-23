@@ -12,7 +12,23 @@ import YawnCore
         case agents, phone, finish
     }
 
-    enum PhonePart: Int, CaseIterable { case add, automate, press }
+    /// What the iPhone page asks for, one after the other.
+    enum PhonePart: CaseIterable {
+        /// Only from Settings, if this Mac has its key already. Nothing begins before a button.
+        case again
+        /// On this Mac, in Shortcuts.
+        case add
+        /// Instead of `add`, if that doesn't reach the iPhone.
+        case code
+        case press
+        /// Only if the iPhone doesn't open the page with the switch by itself.
+        case edit
+        case automate
+    }
+
+    /// Whether Wake Mac opens its own page after the first press, where the switch is. If that turns out not to work on
+    /// iPhones, turn this off and OPENS_ITS_PAGE in iphone/make-shortcuts.py too. Setup then says how to get there.
+    static let iPhoneOpensThePage = true
 
     struct Pace {
         /// Yawn closes its eyes first. Its windows freeze when macOS asks for the password, so nothing may move by then.
@@ -22,8 +38,12 @@ import YawnCore
         var done = Duration.seconds(1.6)
         /// How often to look for a newly installed agent.
         var search = Duration.seconds(3)
-        /// The iPhone itself gives up after 20 seconds and says why.
-        var listen = Duration.seconds(25)
+        /// Someone who closed the window in Shortcuts can open it again after this.
+        var reopen = Duration.seconds(10)
+        /// It can take a minute until Wake Mac is on the iPhone.
+        var listen = Duration.seconds(60)
+        /// For this long after it was made, Wake Mac opens its own page after a press. See `until` in iphone/make-shortcuts.py.
+        var isNew = Duration.seconds(1000)
     }
 
     let controller: any YawnControlling
@@ -32,10 +52,16 @@ import YawnCore
     private(set) var looksAway = false
     /// This page is done, and the next one comes in a moment.
     private(set) var movesOn = false
-    /// The part of the iPhone page to do now. Only the last one is noticed by itself.
+    /// The part of the iPhone page to do now.
     private(set) var phonePart = PhonePart.add
-    /// Long enough at the last part that something may be wrong. Someone may also just be slow.
-    private(set) var hearsNothing = false
+    /// Long enough at this part that something may be wrong. Someone may also just be slow.
+    private(set) var isSlow = false
+    /// Wake Mac comes with the code. It reads its key from iCloud Drive, and doesn't open its own page.
+    private(set) var usesCode = false
+    /// The user has already opened it a second time.
+    private var openedAgain = false
+    /// When this visit made the shortcut that was opened last.
+    @ObservationIgnored private var madeAt: Date?
     /// Progress stars that were earned.
     private(set) var stars: Set<Page> = []
     /// Only the iPhone page, opened from Settings, and the password before it if that is missing. It shows the code again
@@ -73,6 +99,10 @@ import YawnCore
     @ObservationIgnored private var cameFromEnd = false
     /// What comes after the page about sleep. Nil until that page came.
     private var afterSleep: Page?
+    /// What `controller` says about the shortcut is about this visit.
+    @ObservationIgnored private var phoneBegan = false
+    /// The iPhone woke this Mac before the page about the automation came.
+    @ObservationIgnored private var pressBefore: Date?
     /// `controller` waits for a new press, although the iPhone step was done before.
     @ObservationIgnored private var phoneIsOpen = false
 
@@ -141,8 +171,28 @@ import YawnCore
         return nil
     }
 
-    /// Why no press has arrived. Without its server, the iPhone isn't to blame. The other troubles only count during sleep.
-    var silence: String { controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : PhoneWords.nothing }
+    /// What could help, once a part takes long. Without its server, the iPhone isn't to blame for a press that didn't arrive.
+    /// The other troubles only count during sleep.
+    var help: String? {
+        guard isSlow, !movesOn else { return nil }
+        return switch phonePart {
+        case .press: controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : usesCode ? PhoneWords.nothing : nil
+        case .edit, .automate: PhoneWords.noSwitch
+        case .again, .add, .code: nil
+        }
+    }
+
+    /// The app to open on the iPhone. Someone who only has Codex uses it in ChatGPT.
+    var phoneApp: String { controller.steps[.claude] == .notNeeded && controller.steps[.codex] != .notNeeded ? "ChatGPT" : "Claude" }
+
+    /// Yawn may not notice that the shortcut was added, or can't know that a part is done.
+    var hasNext: Bool {
+        switch phonePart {
+        case .add: if case .open(let mayReplace) = controller.phoneShortcut { mayReplace || openedAgain } else { false }
+        case .code, .edit: true
+        case .again, .press, .automate: false
+        }
+    }
 
     /// What only the user can do on this page.
     var request: String? {
@@ -228,19 +278,43 @@ import YawnCore
         run()
     }
 
-    /// `words` are read out before the ones about this part.
-    func show(_ part: PhonePart, after words: String? = nil) {
+    func next() {
+        guard page == .phone, !movesOn, hasNext else { return }
+        switch phonePart {
+        case .add: controller.shortcutWasAdded()
+        case .code: show(.press)
+        case .edit: show(.automate)
+        case .again, .press, .automate: break
+        }
+    }
+
+    /// Makes the shortcut and opens it in Shortcuts, also if the user closed that window.
+    func addShortcut() {
         guard page == .phone, !movesOn else { return }
+        usesCode = false
+        if phonePart == .add { openedAgain = true }
+        show(.add)
+        run()
+    }
+
+    /// The backup, also to show the code again.
+    func showCode() {
+        guard page == .phone, !movesOn else { return }
+        usesCode = true
+        show(.code)
+        run()
+    }
+
+    private func show(_ part: PhonePart) {
         listening?.cancel()
         phonePart = part
-        hearsNothing = false
-        announce(([words, PhoneWords.long(part)].compactMap { $0 } + PhoneWords.details(part)).joined(separator: " "))
-        guard part == .press else { return }
+        isSlow = false
+        announce(PhoneWords.all(part, phoneApp))
         listening = Task { [weak self, pace] in
-            try? await Task.sleep(for: pace.listen)
+            try? await Task.sleep(for: part == .add ? pace.reopen : pace.listen)
             guard let self, !Task.isCancelled, page == .phone, !movesOn, problem == nil else { return }
-            hearsNothing = true
-            announce(silence)
+            isSlow = true
+            if let help { announce(help) } else if part == .press { announce(PhoneWords.notThere) }
         }
     }
 
@@ -253,12 +327,6 @@ import YawnCore
     func makeNewKey() {
         guard newKey == .asking, !movesOn else { return }
         newKey = .wanted
-        run()
-    }
-
-    /// Writes the iPhone's keys again and shows the code again.
-    func scanAgain() {
-        show(.add)
         run()
     }
 
@@ -346,9 +414,13 @@ import YawnCore
     private func go(to page: Page) {
         stop()
         self.page = page
-        phonePart = .add
         entered = .now
         if page == .finish { controller.finishSetup() }
+        if page == .phone {
+            (usesCode, phoneBegan, openedAgain, madeAt) = (false, false, false, nil)
+            // Added in an earlier visit, only the press is missing.
+            if mayMakeNewKey { phonePart = .again } else { show(controller.phoneShortcut == .added && !isDone(.phone) ? .press : .add) }
+        }
         run()
     }
 
@@ -358,7 +430,7 @@ import YawnCore
         asking?.cancel()
         asking = nil
         listening?.cancel()
-        hearsNothing = false
+        isSlow = false
         looksAway = false
         movesOn = false
     }
@@ -373,8 +445,19 @@ import YawnCore
             if agents.isEmpty { return search() }
             connect()
         case .phone:
+            if phonePart == .again, newKey != .wanted { return }
             if isPhoneAgain { controller.setUpPhoneAgain(newKey: newKey == .wanted) }
-            work.append(Task { [controller] in await controller.run(.phone) })
+            if usesCode { controller.useCodeForPhone() }
+            phoneBegan = false
+            if phonePart == .add { madeAt = Date() }
+            // Shortcuts covers this window, so there is a moment to read it first.
+            let wait = phonePart == .add ? pace.look : .zero
+            work.append(Task { [weak self, controller] in
+                if wait > .zero { try? await Task.sleep(for: wait) }
+                guard !Task.isCancelled else { return }
+                self?.phoneBegan = true
+                await controller.run(.phone)
+            })
         case .welcome, .password, .sleep, .finish: break
         }
         update()
@@ -398,7 +481,9 @@ import YawnCore
     }
 
     private func watch() {
-        withObservationTracking { _ = (controller.steps, controller.sleepIsOffElsewhere) } onChange: { [weak self] in
+        withObservationTracking {
+            _ = (controller.steps, controller.sleepIsOffElsewhere, controller.phoneShortcut, controller.lastPhonePress)
+        } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.closed else { return }
                 self.watch()
@@ -416,11 +501,20 @@ import YawnCore
             stars.insert(.sleep)
             leave()
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
-        case .phone where isDone(.phone): finish(PhoneWords.works)
         case .phone where controller.steps[.phone] == .notNeeded: leave()
-        case .phone where newKey == .wanted && request != nil && !controller.phoneIsTaken:
+        case .phone where phonePart == .edit || phonePart == .automate:
+            if controller.lastPhonePress != pressBefore { finish(PhoneWords.works) }     // it may have been the button again
+        case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(PhoneWords.works)
+        case .phone where newKey == .wanted && phoneBegan && request != nil:
             newKey = .made
-            show(.press, after: PhoneWords.newKeyMade)      // the iPhone has nothing to add, only to try
+            show(.add)
+            update()
+        case .phone where phonePart == .add && phoneBegan && controller.phoneShortcut == .added:
+            cameBack()
+            show(.press)
+        case .phone where phonePart == .add && phoneBegan && controller.phoneShortcut == .code:
+            usesCode = true
+            show(.code)
         default:
             let trouble = page == .sleep ? controller.sleepTrouble.map { MenuWords.sleepIsOff($0).text } : nil
             let news = trouble ?? problem.map { $0.isEmpty ? Self.failed : $0 } ?? (page == .agents ? request.map { "\(SetupView.approve) \($0)" } : nil)
@@ -441,17 +535,23 @@ import YawnCore
             self?.stars.insert(page)
             // The iPhone's star takes a moment to reach the Mac, and there is a sentence to read.
             try? await Task.sleep(for: page == .phone ? pace.done * 1.6 : pace.done)
-            if !Task.isCancelled { self?.leave() }
+            guard !Task.isCancelled, let self else { return }
+            guard page == .phone, phonePart != .edit, phonePart != .automate else { return leave() }
+            movesOn = false
+            pressBefore = controller.lastPhonePress
+            let isNew = madeAt.map { Date().timeIntervalSince($0) < pace.isNew / .seconds(1) } ?? false
+            show(Self.iPhoneOpensThePage && !usesCode && isNew ? .automate : .edit)
         })
     }
 
     #if DEBUG
     /// Shows a moment without running anything.
-    func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, hearsNothing: Bool = false,
-                        newKey: NewKey = .none) {
+    func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, isSlow: Bool = false,
+                        usesCode: Bool = false, newKey: NewKey = .none) {
         self.newKey = newKey
         phonePart = part
-        self.hearsNothing = hearsNothing
+        self.isSlow = isSlow
+        self.usesCode = usesCode
         self.looksAway = looksAway
         self.movesOn = movesOn
         self.stars = stars

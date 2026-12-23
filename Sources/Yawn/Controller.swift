@@ -12,6 +12,8 @@ struct Pieces {
     var blocker: any RemovableBlocking
     /// Nil until there is a server and a shortcut to use.
     var phone: (link: any PhonePairing, shortcut: URL)?
+    /// Without it, the iPhone gets Wake Mac with the code.
+    var ownShortcut: (any ShortcutMaking)?
     var login: any LoginItem
     /// The same every time, and different on every Mac. Nil if nobody knows.
     var thisMac: String?
@@ -59,6 +61,9 @@ protocol PhonePairing: PhoneLinking {
     var isPaired: Bool { get }
     /// Throws `PhoneIsTaken` if the iPhone button uses other keys than this Mac's, unless `replacing`.
     func pairIfNeeded(replacing: Bool, newKey: Bool) async throws
+    /// Makes the keys for Yawn's own shortcut, without touching iCloud Drive. Answers whether the iPhone also reads them
+    /// from there, because the code was used once.
+    func makeKeys(new: Bool) async throws -> Bool
     /// Answers whether the iPhone button was this Mac's until now, or nil if nobody knows.
     func unpair() async throws -> Bool?
     /// Answers whether the keys are gone. They stay if a press has arrived.
@@ -67,6 +72,16 @@ protocol PhonePairing: PhoneLinking {
 }
 
 struct PhoneIsTaken: Error {}
+
+/// Makes Wake Mac with this Mac's keys inside. It becomes a file for a moment, and `clean` deletes that.
+protocol ShortcutMaking: Sendable {
+    /// Opens it in Shortcuts. Answers whether there may be one already, and then `wasAdded` may not notice the new one.
+    func add() async throws -> Bool
+    func wasAdded() async -> Bool
+    /// Whether the user has any Wake Mac, or nobody knows.
+    func isThere() async -> Bool
+    func clean()
+}
 
 enum LoginItemState { case on, off, turnedOffInSystemSettings }
 
@@ -91,6 +106,8 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored let popUps: PopUpKeeper?
     private(set) var helperIsOutdated = false
     private(set) var phoneLink: URL?
+    private(set) var phoneShortcut: PhoneShortcut?
+    var lastPhonePress: Date? { coordinator.lastPress }
     private(set) var phoneIsPaired = false
     /// Also before the first press.
     private var hasPhoneKeys = false
@@ -183,6 +200,8 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var triedTrash = false
     /// The user agreed, for the next try only.
     @ObservationIgnored private var mayReplacePhone = false
+    /// For the next try only: the user asked for the code.
+    @ObservationIgnored private var usesPhoneCode = false
     /// The iPhone step is open again although it may be done already, so it isn't put back to done in the meantime.
     @ObservationIgnored private var phoneStepIsOpen = false
     /// When that page switched waking from the iPhone back on. Without a press since, it goes off again.
@@ -212,6 +231,7 @@ struct NoPhone: PhoneLinking {
         sleepLook = Task { await watchSleep() }
         popUps?.needWasSeen = { [weak self] in self?.wasSeen($0) }
         readLoginItem()
+        pieces.ownShortcut?.clean()     // Yawn may have crashed
         forgetUnusedKeys()
         await checkSteps()
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
@@ -385,6 +405,8 @@ struct NoPhone: PhoneLinking {
 
     func stop(macIsShuttingDown: Bool = false) async {
         await removing?.value       // half removed is worse than a moment later
+        forgetting?.cancel()
+        pieces.ownShortcut?.clean()
         checker?.cancel()
         watching?.cancel()
         helperCheck?.cancel()
@@ -578,20 +600,39 @@ struct NoPhone: PhoneLinking {
         let hasKeys = pieces.phone?.link.isPaired == true, paired = hasKeys && coordinator.heardFromPhone
         if hasPhoneKeys != hasKeys { hasPhoneKeys = hasKeys; waitForPhone() }
         if phoneIsPaired != paired { phoneIsPaired = paired }
+        if phoneShortcut == nil, running[.phone, default: 0] == 0, lacksOnlyPress { phoneShortcut = .added }
     }
 
     /// Opening the iPhone's page makes keys. If the user leaves it before the first press, they go again, and Wake Mac on
     /// the iPhone says to finish setup. If Yawn quit on that page, they go when it opens again. After taking over from
-    /// another Mac they stay: the iPhone has the shortcut already.
+    /// another Mac they stay: the iPhone has the shortcut already. So do the ones inside Yawn's own shortcut, once that was added
+    /// or may have been: without its key it would never work, and nobody would know why.
     private func forgetUnusedKeys() {
         guard coordinator.madePhoneKeys, !coordinator.heardFromPhone, forgetting == nil, let link = pieces.phone?.link, removal == .no,
               running[.phone, default: 0] == 0, !phoneStepIsOpen else { return }
+        var wasOpened = false
+        if case .open = phoneShortcut { wasOpened = true }
         forgetting = Task {
-            // If a press came first after all, `checkForAWhile` notices it once the coordinator has heard of it.
-            if (try? await link.unpairIfUnused()) == true { coordinator.madePhoneKeys = false }
+            await forget(link, wasOpened: wasOpened)
             forgetting = nil
             readPairing()
         }
+    }
+
+    private func forget(_ link: any PhonePairing, wasOpened: Bool) async {
+        // Its window in Shortcuts stays open when the user leaves the page here, and they may still add it for ten minutes.
+        for look in 0...20 {
+            if await pieces.ownShortcut?.isThere() == true {
+                if wasOpened, await pieces.ownShortcut?.wasAdded() == true { shortcutWasAdded() }
+                return
+            }
+            guard wasOpened, look < 20 else { break }
+            do { try await pieces.clock.sleep(30) } catch { return }        // the user is back on that page, or removes Yawn
+        }
+        // If a press came first after all, `checkForAWhile` notices it once the coordinator has heard of it.
+        guard !Task.isCancelled, (try? await link.unpairIfUnused()) == true else { return }
+        coordinator.madePhoneKeys = false
+        phoneShortcut = nil
     }
 
     private func phoneHas(_ new: PhoneTrouble?) {
@@ -747,16 +788,19 @@ struct NoPhone: PhoneLinking {
         try Task.checkCancellation()        // what the user asked for is meant for the next one
         phoneCheck?.cancel()
         phoneCheck = nil
+        forgetting?.cancel()
         await forgetting?.value
+        phoneShortcut = nil
+        defer { if running[.phone] == 1 { pieces.ownShortcut?.clean() } }     // a newer try has a file of its own
+        let replacing = mayReplacePhone, usesCode = usesPhoneCode || replacing, isFirst = !phone.link.isPaired
+        var newKey = makesNewKey
+        (mayReplacePhone, usesPhoneCode, makesNewKey) = (false, false, false)
+        let isAdded = lacksOnlyPress && !newKey        // another shortcut would only be in the way
         var since: Date?        // only a press after this counts
-        do {
-            let replacing = mayReplacePhone, newKey = makesNewKey
-            mayReplacePhone = false
-            makesNewKey = false
-            let isFirst = !phone.link.isPaired
-            try await phone.link.pairIfNeeded(replacing: replacing, newKey: newKey)
-            // Only presses with these keys count. A new Mac may have got the old one's settings, with a press in them.
-            if replacing || isFirst { coordinator.forgetPhone(); coordinator.madePhoneKeys = !replacing }
+
+        /// Only presses with these keys count. A new Mac may have got the old one's settings, with a press in them.
+        func hasKeys(areNew: Bool) {
+            if areNew { coordinator.forgetPhone(); coordinator.madePhoneKeys = !replacing }
             if phoneStepIsOpen { since = pieces.clock.now }
             phoneIsTaken = false
             keyIsMissing = false
@@ -765,25 +809,65 @@ struct NoPhone: PhoneLinking {
                 settings.wakesFromPhone = true
                 if phoneStepIsOpen, !replacing { turnedPhoneOn = pieces.clock.now }
             }
-        } catch is PhoneIsTaken {
-            phoneIsTaken = true
-            return show(.needsYou(""), for: .phone)
+        }
+
+        if let own = pieces.ownShortcut, !usesCode {
+            phoneShortcut = isAdded ? .added : .making
+            do {
+                let hasFile = try await phone.link.makeKeys(new: newKey)
+                // The iPhone gets a new key by itself only through the file.
+                hasKeys(areNew: isFirst || newKey && !hasFile)
+                newKey = false
+                if !isAdded { phoneShortcut = .open(mayReplace: try await own.add()) }
+            } catch {
+                try Task.checkCancellation()
+                phoneShortcut = nil         // then the code has to do. What went wrong here helps nobody
+            }
+        }
+        if phoneShortcut == nil {
+            phoneShortcut = .code
+            do {
+                try await phone.link.pairIfNeeded(replacing: replacing, newKey: newKey)
+                hasKeys(areNew: replacing || isFirst)
+            } catch is PhoneIsTaken {
+                phoneIsTaken = true
+                return show(.needsYou(""), for: .phone)
+            }
+            phoneLink = phone.shortcut
         }
         try Task.checkCancellation()        // a slow pairing the user has moved on from says nothing about the one after it
-        phoneLink = phone.shortcut
+        var seconds = 0
         while since.map({ (coordinator.lastPress ?? .distantPast) < $0 }) ?? !coordinator.heardFromPhone {
             show(.needsYou(""), for: .phone)
+            seconds += 1        // looking starts a program, and the window may stay open all day
+            if case .open = phoneShortcut, seconds % (seconds < 300 ? 2 : 30) == 0, await pieces.ownShortcut?.wasAdded() == true { shortcutWasAdded() }
             try await pieces.clock.sleep(1)
         }
         readPairing()
         show(.done, for: .phone)
     }
 
+    /// Wake Mac was added in an earlier visit, and never pressed.
+    private var lacksOnlyPress: Bool {
+        pieces.ownShortcut != nil && pieces.phone?.link.isPaired == true && !coordinator.madePhoneKeys && !coordinator.heardFromPhone
+    }
+
+    /// It has its key inside, so that key has to stay, also if the user presses it another day.
+    func shortcutWasAdded() {
+        guard case .open = phoneShortcut else { return }
+        phoneShortcut = .added
+        coordinator.madePhoneKeys = false
+        pieces.ownShortcut?.clean()
+    }
+
+    func useCodeForPhone() { usesPhoneCode = true }
+
     func replaceOtherMac() { mayReplacePhone = true }
 
     func setUpPhoneAgain(newKey: Bool) {
         guard pieces.phone != nil, removal == .no else { return }
         phoneStepIsOpen = true
+        phoneShortcut = lacksOnlyPress && !newKey ? .added : nil
         makesNewKey = newKey
         show(.waiting, for: .phone)
     }
@@ -862,7 +946,9 @@ struct NoPhone: PhoneLinking {
             }
         }
 
+        forgetting?.cancel()
         await forgetting?.value
+        pieces.ownShortcut?.clean()
         let usedPhone = pieces.phone?.link.isPaired == true || coordinator.heardFromPhone
         // The iPhone may wake another Mac by now, and then it still needs the shortcut.
         var shortcut: String?

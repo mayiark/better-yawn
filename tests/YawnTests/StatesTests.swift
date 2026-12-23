@@ -106,6 +106,7 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     let feed = AsyncStream<PhoneEvent>.makeStream()
     var isPaired = false
     func pairIfNeeded(replacing: Bool, newKey: Bool) { isPaired = true }
+    func makeKeys(new: Bool) -> Bool { false }
     func unpair() -> Bool? { defer { isPaired = false }; return isPaired }
     func unpairIfUnused() -> Bool { !isPaired }     // only a press pairs it here, and then the keys stay
     func owner() -> ButtonOwner { .unknown }

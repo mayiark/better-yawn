@@ -4,101 +4,206 @@ import Testing
 import YawnCore
 @testable import YawnUI
 
-/// The iPhone page of setup: three things to do on the iPhone, one at a time.
+/// The iPhone page of setup: add the shortcut, press it, turn the automation on. Each part comes by itself.
 @MainActor struct PhoneStepTests {
-    private let quick = SetupFlow.Pace(lookAway: .zero, look: .zero, done: .milliseconds(20), search: .milliseconds(10), listen: .milliseconds(60))
+    private let quick = SetupFlow.Pace(lookAway: .zero, look: .zero, done: .milliseconds(20), search: .milliseconds(10), reopen: .seconds(60), listen: .seconds(60))
+    /// Every part soon takes long.
+    private var slow: SetupFlow.Pace { var pace = quick; (pace.reopen, pace.listen) = (.milliseconds(30), .milliseconds(30)); return pace }
 
-    private func start(_ pace: SetupFlow.Pace) async throws -> (SetupFlow, FakeController) {
+    private func start(_ pace: SetupFlow.Pace? = nil, _ change: (FakeController) -> Void = { _ in }) async throws -> (SetupFlow, FakeController) {
         let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
         fake.delay = .zero
         fake.results[.phone] = [.needsYou("")]
-        let flow = SetupFlow(controller: fake, pace: pace)
+        change(fake)
+        let flow = SetupFlow(controller: fake, pace: pace ?? quick)
         flow.start()
         try await wait { flow.page == .phone && fake.steps[.phone] == .needsYou("") }
         return (flow, fake)
     }
 
     private func wait(_ until: () -> Bool) async throws {
-        for _ in 0..<300 where !until() { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<600 {
+            if until() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(until())
     }
 
-    @Test func aPressEndsThePageWhateverItShows() async throws {
-        for part in SetupFlow.PhonePart.allCases {
-            let (flow, fake) = try await start(quick)
-            #expect(flow.phonePart == .add)
-            flow.show(part)
-            fake.steps[.phone] = .done
-            try await wait { flow.page == .finish }
-            #expect(flow.stars.contains(.phone) && !flow.hearsNothing)
-            flow.close()
+    private func words(_ flow: SetupFlow) -> [String] {
+        let (announce, cameBack) = (flow.announce, flow.cameBack)       // the window sets its own
+        defer { (flow.announce, flow.cameBack) = (announce, cameBack) }
+        return Accessible.elements(SetupView(flow: flow, settled: true) {}).map(\.label).filter { !$0.isEmpty }
+    }
+
+    @Test func fromAddingItToOpeningClaude() async throws {
+        let (flow, fake) = try await start()
+        var said: [String] = [], cameBack = 0
+        flow.announce = { said.append($0) }
+        flow.cameBack = { cameBack += 1 }
+        #expect(flow.phonePart == .add && fake.ran == [.phone] && !flow.hasNext)
+        #expect(words(flow).contains("Click Add Shortcut"))
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        #expect(cameBack == 1, "the user is in Shortcuts")
+        #expect(words(flow).contains("Open Shortcuts on your iPhone, tap Wake Mac, then Always Allow"))
+        #expect(!flow.stars.contains(.phone))
+        fake.lastPhonePress = Date()
+        fake.steps[.phone] = .done
+        try await wait { flow.movesOn }
+        #expect(words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
+        try await wait { flow.phonePart == .automate && !flow.movesOn }
+        #expect(words(flow).contains("Turn on Automation, then open Claude") && words(flow).contains("Not now"))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(flow.phonePart == .automate && !flow.movesOn, "the press from before doesn't count")
+        fake.lastPhonePress = Date()
+        try await wait { flow.page == .finish }
+        #expect(flow.phone == .works && fake.usedCode == 0)
+        #expect(said == [PhoneWords.all(.press, "Claude"), PhoneWords.works, PhoneWords.all(.automate, "Claude"), PhoneWords.works])
+    }
+
+    /// The button works by then, so nothing is lost.
+    @Test func theAutomationCanWait() async throws {
+        let (flow, fake) = try await start()
+        fake.shortcutWasAdded()
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate }
+        flow.skip()
+        #expect(flow.page == .finish && flow.phone == .works && flow.stars.contains(.phone))
+    }
+
+    @Test(arguments: SetupFlow.PhonePart.allCases.filter { ![.again, .edit, .automate].contains($0) })
+    func aPressCountsWhateverThePageShows(part: SetupFlow.PhonePart) async throws {
+        let (flow, fake) = try await start()
+        switch part {
+        case .press: fake.shortcutWasAdded()
+        case .code:
+            flow.showCode()
+            try await wait { fake.ran.count == 2 && fake.steps[.phone] == .needsYou("") }
+        default: break
         }
-    }
-
-    /// iPhones before iOS 27 have no Automation switch. Their owners must not get stuck here.
-    @Test(arguments: [1, 1.3]) func withoutTheSwitchThePageGoesOn(scale: Double) async throws {
-        let (flow, _) = try await start(quick)
-        flow.show(.automate)
-        let page = Accessible.elements(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale))
-        let row = try #require(page.first { $0.label.hasPrefix("2.") }), next = try #require(page.first { $0.label == "Next" })
-        #expect(row.label.hasSuffix("No switch? It needs iOS 27. Wake Mac works without it."))
-        let press = try #require(page.first { $0.label.hasPrefix("3.") })
-        #expect(row.frame.maxY <= press.frame.minY && press.frame.maxY <= next.frame.minY && next.frame.maxY < SetupView.size.height - 40)
-        flow.close()
-        let again = Accessible.elements(Self.view(.automate, again: true, scale: scale)), key = try #require(again.first { $0.label == "Make a new key" })
-        let nextAgain = try #require(again.first { $0.label == "Next" })
-        #expect(nextAgain.frame.maxY + 2 <= key.frame.minY && key.frame.maxY < SetupView.size.height - 10)
-    }
-
-    /// Yawn isn't connected itself, so the iPhone's Apple Account isn't to blame. Whatever only counts during sleep doesn't explain it.
-    @Test(arguments: [PhoneTrouble.noServer, .network, .vpnOrCable, .helper, .macOS, .noKey, nil]) func doesNotBlameTheIPhoneForYawnsConnection(trouble: PhoneTrouble?) async throws {
-        let (flow, fake) = try await start(quick), said = trouble == .noServer ? PhoneTrouble.noServer.text : PhoneWords.nothing
-        fake.phoneTrouble = trouble
-        var heard: [String] = []
-        flow.announce = { heard.append($0) }
-        func shows(_ words: String) -> Bool { Accessible.elements(SetupView(flow: flow, settled: true) {}).contains { $0.label.contains(words) } }
-        flow.show(.press)
-        try await wait { flow.hearsNothing }
-        #expect(heard.last == said)
-        #expect(shows(said))
-        fake.phoneTrouble = nil
-        #expect(shows(PhoneWords.nothing) && !shows(PhoneTrouble.noServer.text))
+        try await wait { flow.phonePart == part }
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == (part == .code ? .edit : .automate) }
+        #expect(flow.stars.contains(.phone))
         flow.close()
     }
 
-    @Test func helpsWhenNothingArrives() async throws {
-        let (flow, fake) = try await start(quick)
+    /// Yawn may not notice that the new one took the old one's place.
+    @Test func oneThatWasThereBeforeNeedsAClick() async throws {
+        let (flow, fake) = try await start { $0.shortcuts = [.open(mayReplace: true)] }
+        #expect(flow.hasNext && words(flow).contains("Next"))
+        flow.next()
+        #expect(fake.phoneShortcut == .added)
+        try await wait { flow.phonePart == .press }
+        #expect(!flow.hasNext)
+        flow.close()
+    }
+
+    /// Wake Mac only opens its page while it is new. After a long break, or if it was added in an earlier visit, setup says how.
+    @Test(arguments: [true, false]) func aLatePressNeedsTheWayToThePage(isBack: Bool) async throws {
+        var pace = quick
+        if !isBack { pace.isNew = .zero }
+        let (flow, fake) = try await start(pace) { if isBack { $0.phoneShortcut = .added; $0.shortcuts = [.added] } }
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .edit }
+        #expect(flow.hasNext)
+        flow.close()
+    }
+
+    @Test func aClosedWindowInShortcutsCanBeOpenedAgain() async throws {
+        let (flow, fake) = try await start(slow)
+        try await wait { flow.isSlow }
+        #expect(words(flow).contains(PhoneWords.openAgain) && !flow.hasNext)
+        flow.addShortcut()
+        #expect(flow.phonePart == .add)
+        try await wait { fake.ran.count == 2 && flow.isSlow }
+        // If it doesn't open in Shortcuts at all, the code comes after the next page.
+        #expect(flow.hasNext && words(flow).contains("Next") && words(flow).contains(PhoneWords.openAgain))
+        flow.next()
+        try await wait { flow.phonePart == .press }
+        flow.close()
+    }
+
+    @Test func withoutAPressTheCodeIsTheBackup() async throws {
+        let (flow, fake) = try await start(slow)
         var said: [String] = []
         flow.announce = { said.append($0) }
-        flow.show(.automate)
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(!flow.hearsNothing, "it only waits for the press")
-        flow.show(.press)
-        try await wait { flow.hearsNothing }
-        let parts = [SetupFlow.PhonePart.automate, .press].map { part in
-            ([PhoneWords.long(part)] + PhoneWords.details(part)).joined(separator: " ")
-        }
-        #expect(said == parts + [PhoneWords.nothing], "VoiceOver hears every step")
-        let before = fake.ran.count
-        flow.scanAgain()
-        #expect(flow.phonePart == .add && !flow.hearsNothing)
-        try await wait { fake.ran.count == before + 1 }     // pairs again, as the shortcut's own messages say
-        flow.show(.press)
-        try await wait { flow.hearsNothing }
-        flow.skip()
-        #expect(flow.page == .finish && !flow.hearsNothing)
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        try await wait { flow.isSlow }
+        #expect(words(flow).contains(PhoneWords.notThere) && said.last == PhoneWords.notThere)
+        flow.showCode()
+        #expect(flow.phonePart == .code && fake.usedCode == 1)
+        try await wait { fake.ran.count == 2 && words(flow).contains("QR code for Wake Mac") }
+        flow.next()
+        #expect(flow.phonePart == .press && flow.usesCode)
+        try await wait { flow.isSlow }
+        #expect(words(flow).contains(PhoneWords.nothing))
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .edit }      // this Wake Mac doesn't open its page
+        #expect(words(flow).contains("Hold Wake Mac on your iPhone and tap Edit"))
+        flow.next()
+        #expect(flow.phonePart == .automate)
+        fake.lastPhonePress = Date()
+        try await wait { flow.page == .finish }
     }
 
-    @Test func goingBackStopsTheClock() async throws {
-        let (flow, _) = try await start(quick)
-        flow.show(.press)
-        flow.show(.add)
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(!flow.hearsNothing && flow.phonePart == .add)
+    /// Signing may not work on some Mac. Nobody has to do anything about it.
+    @Test func ifItCannotBeMadeTheCodeComesByItself() async throws {
+        let (flow, fake) = try await start { $0.shortcuts = [.code] }
+        try await wait { flow.phonePart == .code }
+        #expect(flow.usesCode && fake.ran == [.phone] && flow.problem == nil && words(flow).contains("QR code for Wake Mac"))
         flow.close()
     }
 
-    /// Opened from Settings.
+    /// Added in an earlier visit, never pressed.
+    @Test func onlyThePressIsMissing() async throws {
+        let (flow, _) = try await start { $0.phoneShortcut = .added; $0.shortcuts = [.added] }
+        #expect(flow.phonePart == .press)
+        flow.close()
+    }
+
+    @Test func someoneWithOnlyCodexOpensChatGPT() async throws {
+        let (flow, fake) = try await start { $0.steps[.claude] = .notNeeded }
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate }
+        #expect(words(flow).contains("Turn on Automation, then open ChatGPT"))
+        flow.close()
+    }
+
+    /// iPhones before iOS 27 have no such switch. Their owners must not get stuck here.
+    @Test(arguments: [1, 1.3]) func withoutTheSwitchThePageSaysSo(scale: Double) {
+        let page = Accessible.elements(Self.view(.automate, isSlow: true, scale: scale))
+        #expect(page.contains { $0.label == PhoneWords.noSwitch } && page.contains { $0.label == "Not now" })
+        #expect(!Accessible.elements(Self.view(.automate, scale: scale)).contains { $0.label == PhoneWords.noSwitch })
+    }
+
+    /// Everything someone can read or press is inside the window, and nothing covers anything else.
+    @Test(arguments: [1, 1.3]) func everythingFits(scale: Double) {
+        for (name, view) in Self.all(scale) {
+            let page = Accessible.elements(view).filter { !$0.label.isEmpty }
+            #expect(!page.isEmpty)
+            for (i, one) in page.enumerated() {
+                #expect(one.frame.minX >= 0 && one.frame.minY >= 0 && one.frame.maxX <= SetupView.size.width && one.frame.maxY <= SetupView.size.height,
+                        "\(name): \(one.label) \(one.frame)")
+                for other in page[(i + 1)...] {
+                    #expect(!one.frame.insetBy(dx: 1, dy: 1).intersects(other.frame.insetBy(dx: 1, dy: 1)), "\(name): \(one.label) and \(other.label)")
+                }
+            }
+        }
+    }
+
+    /// Without its server, the iPhone isn't to blame. Whatever only counts during sleep doesn't explain it.
+    @Test(arguments: [PhoneTrouble.noServer, .network, .vpnOrCable, .helper, .macOS, .noKey, nil]) func doesNotBlameTheIPhoneForYawnsConnection(trouble: PhoneTrouble?) {
+        for code in [false, true] {
+            let shown = Accessible.elements(Self.view(.press, isSlow: true, code: code, trouble: trouble)).map(\.label)
+            #expect(shown.contains(PhoneTrouble.noServer.text) == (trouble == .noServer))
+            #expect(shown.contains(PhoneWords.nothing) == (code && trouble != .noServer))
+        }
+    }
+
+    // MARK: From Settings
+
     private func startAgain(paired: Bool = true) async throws -> (SetupFlow, FakeController, ended: () -> Int) {
         let fake = FakeController(steps: [.keepAwake: .done, .claude: .waiting, .codex: .done, .phone: .done])
         fake.phoneIsPaired = paired
@@ -108,16 +213,24 @@ import YawnCore
         var ended = 0
         flow.end = { [weak flow] in ended += 1; flow?.close() }
         flow.start()
-        try await wait { flow.page == .phone && fake.steps[.phone] == .needsYou("") }
+        #expect(flow.page == .phone && flow.pages.isEmpty)
         return (flow, fake, { ended })
     }
 
-    @Test func openedAgainItIsTheOnlyPage() async throws {
+    /// Shortcuts would open over whatever the user is doing.
+    @Test func openedAgainNothingBeginsBeforeAButton() async throws {
         let (flow, fake, ended) = try await startAgain()
-        #expect(flow.phonePart == .add && flow.pages.isEmpty && !flow.movesOn)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(flow.phonePart == .again && fake.ran.isEmpty && !flow.movesOn && !flow.isSlow)
+        flow.addShortcut()
+        try await wait { fake.steps[.phone] == .needsYou("") }
+        #expect(fake.newKeys == [false] && flow.phonePart == .add)
+        fake.shortcutWasAdded()
         fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate }
+        fake.lastPhonePress = Date()
         try await wait { ended() == 1 }
-        #expect(fake.ran == [.phone] && fake.newKeys == [false] && fake.phoneStepsClosed == 1 && !fake.finished)
+        #expect(fake.phoneStepsClosed == 1 && !fake.finished)
     }
 
     @Test(arguments: [true, false]) func openedAgainItAsksForAMissingPasswordFirst(enters: Bool) async throws {
@@ -132,34 +245,28 @@ import YawnCore
         #expect(flow.page == .password && fake.ran.isEmpty)
         flow.enterPassword()
         if enters {
-            try await wait { flow.page == .phone && fake.steps[.phone] == .needsYou("") }
-            #expect(ended == 0 && fake.ran == [.keepAwake, .phone] && flow.mayMakeNewKey)
+            try await wait { flow.page == .phone }
+            #expect(ended == 0 && fake.ran == [.keepAwake] && flow.mayMakeNewKey)
             flow.skip()
         }
         try await wait { ended == 1 }
-        #expect(!fake.finished && (enters || fake.ran == [.keepAwake]))
+        #expect(!fake.finished && fake.ran == [.keepAwake])
     }
 
     @Test func aNewKeyIsMadeOnlyWhenAsked() async throws {
         let (flow, fake, ended) = try await startAgain()
-        var said: [String] = []
-        flow.announce = { said.append($0) }
-        flow.scanAgain()
-        try await wait { fake.ran.count == 2 }
-        #expect(fake.newKeys == [false, false] && flow.newKey == .none)
         flow.makeNewKey()
         flow.askAboutNewKey()
         flow.askAboutNewKey(false)
-        #expect(fake.newKeys == [false, false] && !flow.asksAboutNewKey, "Yawn asks first")
+        #expect(fake.newKeys.isEmpty && !flow.asksAboutNewKey, "Yawn asks first")
         flow.askAboutNewKey()
         flow.makeNewKey()
         #expect(flow.newKey == .wanted && flow.asksAboutNewKey)
         flow.makeNewKey()       // a second click
         try await wait { flow.newKey == .made }
-        #expect(fake.newKeys == [false, false, true] && flow.phonePart == .press)
-        #expect(said.count == 2 && said[1].hasPrefix(PhoneWords.newKeyMade + " " + PhoneWords.long(.press)), "in one go, so neither cuts off the other")
-        flow.scanAgain()
-        #expect(fake.newKeys.last == false && flow.newKey == .made)
+        #expect(fake.newKeys == [true] && flow.phonePart == .add)
+        flow.addShortcut()
+        #expect(fake.newKeys == [true, false] && flow.newKey == .made, "one is enough")
         flow.skip()
         #expect(ended() == 1 && fake.phoneStepsClosed == 1)
     }
@@ -173,17 +280,18 @@ import YawnCore
         #expect(flow.newKey == .wanted)
         flow.retry()
         try await wait { flow.newKey == .made }
-        #expect(fake.newKeys == [false, true, true])
+        #expect(fake.newKeys == [true, true])
         flow.close()
     }
 
     @Test func withoutAKeyThereIsNoneToReplace() async throws {
         let (flow, fake, _) = try await startAgain(paired: false)
+        #expect(flow.phonePart == .add, "there is nothing to ask")
         flow.askAboutNewKey()
         flow.makeNewKey()
         #expect(fake.newKeys == [false] && flow.newKey == .none)
         flow.close()
-        let (setup, other) = try await start(quick)
+        let (setup, other) = try await start()
         setup.askAboutNewKey()
         setup.makeNewKey()
         #expect(other.newKeys.isEmpty)
@@ -195,21 +303,19 @@ import YawnCore
     @Test(.enabled(if: ProcessInfo.processInfo.environment["YAWN_PHONE_FILM"] != nil)) func film() async throws {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAWN_PHONE_FILM"]!)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var pace = SetupFlow.Pace()
-        pace.listen = .seconds(1.6)
-        let (flow, fake) = try await start(pace)
+        let (flow, fake) = try await start(SetupFlow.Pace())
         let host = NSHostingView(rootView: SetupView(flow: flow) {}.environment(\.moving, true).environment(\.colorScheme, .light))
         let window = NSWindow(contentRect: .init(origin: .zero, size: SetupView.size), styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = host
         try await Task.sleep(for: .seconds(1.5))
         let begin = ContinuousClock.now
-        for i in 0..<70 {
+        for i in 0..<130 {
             try await Task.sleep(until: begin + .milliseconds(80 * i))
             switch i {
-            case 2: flow.show(.automate)
-            case 12: flow.show(.press)
-            case 45: fake.steps[.phone] = .done
+            case 2: fake.shortcutWasAdded()
+            case 35: fake.steps[.phone] = .done
+            case 95: fake.lastPhonePress = Date()
             default: break
             }
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -219,34 +325,49 @@ import YawnCore
         flow.close()
     }
 
-    static func view(_ part: SetupFlow.PhonePart, works: Bool = false, hearsNothing: Bool = false, taken: Bool = false,
-                     failed: String? = nil, trouble: PhoneTrouble? = nil, again: Bool = false, newKey: SetupFlow.NewKey = .none, scale: Double = 1) -> some View {
+    // MARK: Pictures
+
+    static func view(_ part: SetupFlow.PhonePart, works: Bool = false, isSlow: Bool = false, code: Bool = false, mayReplace: Bool = false, taken: Bool = false,
+                     onlyCodex: Bool = false, failed: String? = nil, trouble: PhoneTrouble? = nil, again: Bool = false, newKey: SetupFlow.NewKey = .none,
+                     scale: Double = 1) -> some View {
         let state: StepState = works ? .done : failed.map { .failed($0) } ?? .needsYou("")
-        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done, .phone: state], phoneLink: FakeController.link)
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: onlyCodex ? .notNeeded : .done, .codex: .done, .phone: state], phoneLink: FakeController.link)
+        fake.phoneShortcut = .open(mayReplace: mayReplace)
         fake.phoneIsTaken = taken
         fake.phoneIsPaired = again
         fake.phoneTrouble = trouble
         let flow = SetupFlow(controller: fake, page: .phone, phoneAgain: again)
-        flow.showForPicture(movesOn: works, stars: works ? [.password, .agents, .phone] : [.password, .agents], part: part, hearsNothing: hearsNothing, newKey: newKey)
+        flow.showForPicture(movesOn: works, stars: works || part == .edit || part == .automate ? [.password, .agents, .phone] : [.password, .agents],
+                            part: part, isSlow: isSlow, usesCode: code, newKey: newKey)
         return SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)
+    }
+
+    /// Every state of the page.
+    static func all(_ scale: Double = 1) -> [(name: String, view: some View)] {
+        [
+            ("1 add", Self.view(.add, scale: scale)), ("1b add, later", Self.view(.add, isSlow: true, scale: scale)),
+            ("1c add, one is there already", Self.view(.add, mayReplace: true, scale: scale)),
+            ("1d add, one is there already, later", Self.view(.add, isSlow: true, mayReplace: true, scale: scale)),
+            ("2 press", Self.view(.press, scale: scale)), ("2b press, later", Self.view(.press, isSlow: true, scale: scale)),
+            ("2c press, no server", Self.view(.press, isSlow: true, trouble: .noServer, scale: scale)),
+            ("3 works", Self.view(.press, works: true, scale: scale)),
+            ("4 automation", Self.view(.automate, scale: scale)), ("4b automation, later", Self.view(.automate, isSlow: true, scale: scale)),
+            ("4c automation, only Codex", Self.view(.automate, onlyCodex: true, scale: scale)),
+            ("4d automation works", Self.view(.automate, works: true, scale: scale)),
+            ("5 only if the iPhone doesn't open the page", Self.view(.edit, scale: scale)),
+            ("6 backup, code", Self.view(.code, code: true, scale: scale)), ("6b backup, later", Self.view(.press, isSlow: true, code: true, scale: scale)),
+            ("7 from Settings", Self.view(.again, again: true, scale: scale)),
+            ("7b new key", Self.view(.again, again: true, newKey: .asking, scale: scale)),
+            ("8 another Mac", Self.view(.code, code: true, taken: true, scale: scale)),
+            ("9 failed", Self.view(.code, code: true, failed: "Turn on iCloud Drive in System Settings, open the Shortcuts app once, then try again.", scale: scale)),
+        ]
     }
 
     /// Set YAWN_PHONE_SHOTS to a folder to save every state as a picture. No window is shown.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["YAWN_PHONE_SHOTS"] != nil)) func savePictures() throws {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAWN_PHONE_SHOTS"]!)
         for (end, scheme, scale) in [("light", ColorScheme.light, 1.0), ("dark", .dark, 1), ("large", .light, 1.3)] {
-            for (name, view) in [
-                ("1 add", Self.view(.add, scale: scale)), ("2 automation", Self.view(.automate, scale: scale)),
-                ("3 press", Self.view(.press, scale: scale)), ("4 nothing arrives", Self.view(.press, hearsNothing: true, scale: scale)),
-                ("4b no server", Self.view(.press, hearsNothing: true, trouble: .noServer, scale: scale)),
-                ("5 works", Self.view(.press, works: true, scale: scale)), ("6 another Mac", Self.view(.add, taken: true, scale: scale)),
-                ("7 failed", Self.view(.add, failed: "Turn on iCloud Drive in System Settings, open the Shortcuts app once, then try again.", scale: scale)),
-                ("8 again", Self.view(.add, again: true, scale: scale)), ("9 again, automation", Self.view(.automate, again: true, scale: scale)),
-                ("10 again, nothing arrives", Self.view(.press, hearsNothing: true, again: true, scale: scale)),
-                ("10b new key", Self.view(.add, again: true, newKey: .asking, scale: scale)),
-                ("11 new key", Self.view(.press, again: true, newKey: .made, scale: scale)),
-                ("12 new key, nothing arrives", Self.view(.press, hearsNothing: true, again: true, newKey: .made, scale: scale)),
-            ] { try Shots.write(Shots.render(view, scheme), "\(name) \(end)", to: folder) }
+            for (name, view) in Self.all(scale) { try Shots.write(Shots.render(view, scheme), "\(name) \(end)", to: folder) }
         }
     }
 }

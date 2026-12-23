@@ -38,7 +38,7 @@ public struct SystemClock: TimeKeeping {
     /// After pairing with new keys, only a new message counts.
     public func forgetPhone() { saved.heardFromPhone = false }
     /// When a press last arrived since Yawn was opened.
-    @ObservationIgnored public private(set) var lastPress: Date?
+    public private(set) var lastPress: Date?
 
     /// Whether setup made the iPhone's first keys. Until a press arrives, they are only good for setting it up.
     public var madePhoneKeys: Bool {

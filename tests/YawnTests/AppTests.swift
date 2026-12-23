@@ -98,6 +98,14 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         if isFree { isPaired = true }
         if !isPaired { throw PhoneIsTaken() }
     }
+    /// Whether the code was used before.
+    var hasFile = false
+    func makeKeys(new: Bool) async throws -> Bool {
+        if let error { throw error }
+        if new { newKeys += 1 }
+        isPaired = true
+        return hasFile
+    }
     var unpairFails = false, wasOurs: Bool? = true
     func unpair() async throws -> Bool? {
         if isSlow { await withCheckedContinuation { go in held.withLock { $0.append(go) } } }
@@ -107,7 +115,9 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     }
     /// A press that Yawn itself hasn't heard of yet. It does right after the question whether there was one.
     var hasNews = false
+    var unpaired = 0
     func unpairIfUnused() async throws -> Bool {
+        unpaired += 1
         if hasNews { hasNews = false; press(); return false }
         _ = try await unpair()
         return true
@@ -126,6 +136,19 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async { isConnected = true }
     func stop() async { isConnected = false }
     func check() {}
+}
+
+/// Never starts Shortcuts, and writes no file.
+private final class Own: ShortcutMaking, @unchecked Sendable {
+    var fails = false, mayReplace = false, isAdded = false, wasThere = false, opened = 0, cleaned = 0, looks = 0
+    func add() async throws -> Bool {
+        if fails { throw Failure() }
+        opened += 1
+        return mayReplace
+    }
+    func wasAdded() async -> Bool { looks += 1; return isAdded }
+    func isThere() async -> Bool { isAdded || mayReplace || wasThere }
+    func clean() { cleaned += 1 }
 }
 
 private struct QuickClock: TimeKeeping {
@@ -175,11 +198,11 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         self.folder = folder ?? FileManager.default.temporaryDirectory.appending(path: "yawn-app-test-\(UUID())")
     }
     var off: Bool? = false, forgot = false, trashed = 0, quits = 0, trashFails = false
-    var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?
+    var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?, own: Own?
     var realBlocker: (any RemovableBlocking)?
     lazy var app = Controller(Pieces(
         agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: realBlocker ?? blocker,
-        phone: phone.map { ($0, URL(filePath: "/")) }, login: login, thisMac: thisMac, clock: clock, folder: folder,
+        phone: phone.map { ($0, URL(filePath: "/")) }, ownShortcut: own, login: login, thisMac: thisMac, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
         trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
         keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }))
@@ -1002,6 +1025,186 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await next(); await next(); await next()
         #expect(await w.until { w.app.phoneTrouble == .noServer })
         await w.end()
+    }
+
+    // MARK: Yawn's own shortcut
+
+    private func withOwn(_ folder: URL? = nil) async -> (World, Phone, Own) {
+        let w = World(folder: folder), phone = Phone(), own = Own()
+        (w.phone, w.own) = (phone, own)
+        await w.app.start()
+        return (w, phone, own)
+    }
+
+    @Test func itsOwnShortcutNeedsNoCode() async {
+        let (w, phone, own) = await withOwn()
+        #expect(own.cleaned == 1, "Yawn may have crashed")
+        phone.owns = .anotherMac        // that only matters for the file in iCloud Drive
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .open(mayReplace: false) && w.needsYou(.phone) })
+        #expect(own.opened == 1 && phone.isPaired && phone.takenOver == 0 && !w.app.phoneIsTaken && w.app.phoneLink == nil)
+        #expect(phone.isConnected && !w.app.phoneIsPaired, "nobody knows yet whether it works")
+        #expect(await w.until { own.looks > 1 })
+        let cleaned = own.cleaned
+        own.isAdded = true
+        #expect(await w.until { w.app.phoneShortcut == .added })
+        #expect(own.cleaned > cleaned, "the file with the key goes at once")
+        #expect(w.needsYou(.phone) && w.app.lastPhonePress == nil)
+        phone.press()
+        await run.value
+        #expect(w.app.steps[.phone] == .done && w.app.phoneIsPaired && w.app.lastPhonePress != nil)
+        await w.end()
+    }
+
+    @Test func ifItsOwnFailsTheCodeComes() async {
+        let (w, phone, own) = await withOwn()
+        (own.fails, phone.isFree) = (true, true)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .code && w.app.phoneLink != nil && w.needsYou(.phone) })
+        phone.press()
+        await run.value
+        #expect(w.app.steps[.phone] == .done && phone.newKeys == 0)
+        await w.end()
+    }
+
+    /// "It's not on my iPhone". The next visit begins with its own again.
+    @Test func theCodeOnlyComesOnce() async {
+        let (w, phone, own) = await withOwn()
+        phone.isFree = true
+        w.app.useCodeForPhone()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .code && w.needsYou(.phone) })
+        #expect(own.opened == 0)
+        run.cancel(); await run.value
+        #expect(await w.until { !phone.isPaired })
+        let again = Task { await w.app.run(.phone) }
+        #expect(await w.until { own.opened == 1 })
+        again.cancel(); await again.value
+        await w.end()
+    }
+
+    /// Once it was added, its key has to work, also if the first press comes another day.
+    @Test(arguments: [true, false]) func anAddedShortcutKeepsItsKey(noticed: Bool) async {
+        let (w, phone, own) = await withOwn()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .open(mayReplace: false) && w.needsYou(.phone) })
+        if noticed {
+            w.app.shortcutWasAdded()        // "Next"
+            #expect(w.app.phoneShortcut == .added)
+        } else { own.isAdded = true }       // a moment before the user leaves
+        run.cancel(); await run.value
+        #expect(await w.until { w.app.phoneShortcut == .added })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(phone.isPaired && !w.app.phoneIsPaired)
+        await w.app.stop()
+
+        let next = World(folder: w.folder), other = Own(), later = Phone()
+        (next.phone, next.own, later.isPaired) = (later, other, true)
+        await next.app.start()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(later.isPaired && next.app.phoneShortcut == .added)
+        let again = Task { await next.app.run(.phone) }
+        #expect(await next.until { next.needsYou(.phone) })
+        #expect(other.opened == 0 && next.app.phoneShortcut == .added, "only the press is missing")
+        later.press()
+        await again.value
+        #expect(next.app.steps[.phone] == .done)
+        await next.end()
+    }
+
+    /// Its window in Shortcuts is still open then.
+    @Test func addedOnlyAfterLeavingItWorksToo() async {
+        let (w, phone, own) = await withOwn()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .open(mayReplace: false) && w.needsYou(.phone) })
+        run.cancel(); await run.value
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(phone.isPaired)
+        own.isAdded = true
+        #expect(await w.until { w.app.phoneShortcut == .added })
+        phone.press()
+        #expect(await w.until { w.app.cameToFront(); return w.app.steps[.phone] == .done && w.app.phoneIsPaired })
+        await w.end()
+    }
+
+    /// Back on the page, also with "Open it again", the one that is open already still counts.
+    @Test func comingBackKeepsTheKey() async {
+        let (w, phone, own) = await withOwn()
+        for times in 1...3 {
+            let run = Task { await w.app.run(.phone) }
+            #expect(await w.until { own.opened == times && w.needsYou(.phone) })
+            run.cancel(); await run.value
+            try? await Task.sleep(for: .milliseconds(20))
+            #expect(phone.isPaired && phone.unpaired == 0)
+        }
+        await w.end()
+    }
+
+    /// Yawn can't notice that the new one took the old one's place, or was added right before a crash.
+    @Test(arguments: [true, false]) func whileThereIsAWakeMacTheKeyStays(crashed: Bool) async {
+        let (w, phone, own) = await withOwn()
+        own.mayReplace = !crashed
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        if crashed { await w.app.stop() }
+        run.cancel(); await run.value
+        await w.app.stop()
+        for isThere in [true, false] {
+            let next = World(folder: w.folder), other = Own(), later = Phone()
+            (next.phone, next.own, later.isPaired, other.wasThere) = (later, other, true, isThere)
+            await next.app.start()
+            if isThere {
+                try? await Task.sleep(for: .milliseconds(100))
+                #expect(later.isPaired && next.app.phoneShortcut == nil, "nobody knows whether it is this one")
+            } else { #expect(await next.until { !later.isPaired }) }
+            await next.app.stop()
+        }
+        #expect(phone.unpaired == 0)
+        await w.end()
+    }
+
+    @Test func leavingWithoutAddingItLeavesNothing() async {
+        let (w, phone, own) = await withOwn()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .open(mayReplace: false) && w.needsYou(.phone) })
+        let cleaned = own.cleaned
+        run.cancel(); await run.value
+        #expect(await w.until { !phone.isPaired })
+        #expect(own.cleaned > cleaned)
+        await w.end()
+    }
+
+    /// The iPhone gets the new key only with the new shortcut, unless it reads the file.
+    @Test(arguments: [false, true]) func aNewKeyNeedsTheNewShortcut(hasFile: Bool) async {
+        let (w, phone, own) = await withOwn()
+        phone.isPaired = true
+        phone.hasFile = hasFile
+        phone.press()
+        await w.app.run(.phone)
+        #expect(w.app.steps[.phone] == .done && w.app.phoneIsPaired)
+        own.opened = 0
+        w.app.setUpPhoneAgain(newKey: true)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        #expect(phone.newKeys == 1 && w.app.phoneIsPaired == hasFile)
+        phone.press()
+        await run.value
+        w.app.closePhoneStep()
+        #expect(w.app.phoneIsPaired && w.app.steps[.phone] == .done && phone.newKeys == 1)
+        await w.end()
+    }
+
+    @Test func quittingAndRemovingDeleteItsFile() async {
+        for removes in [false, true] {
+            let (w, _, own) = await withOwn()
+            let run = Task { await w.app.run(.phone) }
+            #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+            let cleaned = own.cleaned
+            if removes { await w.app.remove() } else { await w.app.stop() }
+            #expect(own.cleaned > cleaned)
+            run.cancel(); await run.value
+            await w.end()
+        }
     }
 
     /// The page would say that the old key stopped working, before there is a new one.

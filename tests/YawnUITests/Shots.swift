@@ -13,7 +13,7 @@ import YawnCore
 
     static func setup(_ page: SetupFlow.Page, _ steps: [SetupStep: StepState] = [:], looksAway: Bool = false, movesOn: Bool = false,
                       taken: Bool = false, inTerminal: Bool = false, isAdmin: Bool = true, shares: Bool? = nil,
-                      trouble: PhoneTrouble? = nil, isOff: Bool = false, sleepTrouble: SleepTrouble? = nil, scale: Double = 1) -> AnyView {
+                      trouble: PhoneTrouble? = nil, isOff: Bool = false, sleepTrouble: SleepTrouble? = nil, part: SetupFlow.PhonePart = .add, scale: Double = 1) -> AnyView {
         let order: [SetupFlow.Page] = [.password, .sleep, .agents, .phone]
         var all: [SetupStep: StepState] = [:]
         let before = Set(order.prefix { $0 != page })
@@ -31,7 +31,7 @@ import YawnCore
         fake.sleepTrouble = sleepTrouble
         let flow = SetupFlow(controller: fake, page: page)
         flow.isAdmin = isAdmin
-        flow.showForPicture(looksAway: looksAway, movesOn: movesOn, stars: movesOn ? before.union([page]) : before)
+        flow.showForPicture(looksAway: looksAway, movesOn: movesOn, stars: movesOn ? before.union([page]) : before, part: part, usesCode: part == .code)
         return AnyView(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale))
     }
 
@@ -58,8 +58,11 @@ import YawnCore
             Moment(picture: "codex", view: setup(.agents, [.claude: .notNeeded, .codex: terminal], inTerminal: true, scale: scale)),
             Moment(picture: "none", view: setup(.agents, [.claude: .notNeeded, .codex: .notNeeded], scale: scale)),
             Moment(picture: "phone", view: setup(.phone, scale: scale)),
-            Moment(picture: "phoned", view: setup(.phone, [.phone: .done], movesOn: true, scale: scale)),
-            Moment(picture: "taken", view: setup(.phone, [.phone: .needsYou("")], taken: true, scale: scale)),
+            Moment(picture: "phonepress", view: setup(.phone, part: .press, scale: scale)),
+            Moment(picture: "phonecode", view: setup(.phone, part: .code, scale: scale)),
+            Moment(picture: "phoned", view: setup(.phone, [.phone: .done], movesOn: true, part: .press, scale: scale)),
+            Moment(picture: "phoneautomation", view: setup(.phone, [.phone: .done], part: .automate, scale: scale)),
+            Moment(picture: "taken", view: setup(.phone, [.phone: .needsYou("")], taken: true, part: .code, scale: scale)),
             Moment(picture: "ready", view: setup(.finish, everything, scale: scale)),
             Moment(picture: "readyskipped", view: setup(.finish, everything.merging([.phone: .waiting]) { $1 }, scale: scale)),
             Moment(picture: "readynophone", view: setup(.finish, everything.merging([.phone: .notNeeded]) { $1 }, scale: scale)),

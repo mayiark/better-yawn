@@ -13,6 +13,15 @@ import YawnCore
     var steps: [SetupStep: StepState]
     var helperIsOutdated = false
     var phoneLink: URL?
+    var phoneShortcut: PhoneShortcut?
+    /// What the iPhone step makes of it, one after another. The last one repeats.
+    var shortcuts: [PhoneShortcut] = [.open(mayReplace: false)]
+    var lastPhonePress: Date?
+    /// Its iPhone opens Claude again and again once the iPhone step is done, as someone does who turned the automation on.
+    var opensClaude = false
+    private(set) var usedCode = 0
+    func shortcutWasAdded() { phoneShortcut = .added }
+    func useCodeForPhone() { usedCode += 1; shortcuts = [.code] }
     var phoneIsPaired = false
     var phoneTrouble: PhoneTrouble?
     var phoneIsTaken = false
@@ -52,7 +61,19 @@ import YawnCore
         var queue = results[step] ?? [.done]
         steps[step] = queue[0]
         if queue.count > 1 { queue.removeFirst(); results[step] = queue }
-        if step == .phone { phoneLink = Self.link }
+        if step == .phone {
+            phoneLink = Self.link
+            phoneShortcut = shortcuts[0]
+            if shortcuts.count > 1 { shortcuts.removeFirst() }
+            if opensClaude, steps[.phone] == .done {
+                Task { [weak self] in
+                    while self != nil {
+                        self?.lastPhonePress = Date()
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+            }
+        }
     }
 
     func openHelp(for step: SetupStep) { helped.append(step) }

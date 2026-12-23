@@ -11,7 +11,8 @@ extension Pieces {
         let story = DemoStory(scenes: lastPage ? [.init()] : DemoStory.scenes)
         return Pieces(
             agents: story, hooks: DemoHooks(installed: lastPage), installedAgents: { [.claude: .app, .codex: .app] }, sensors: story, blocker: DemoBlocker(story: story, installed: lastPage),
-            phone: (DemoPhone(paired: iPhone, answersAfter: lastPage ? 6 : 40), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
+            phone: (DemoPhone(paired: iPhone, answersAfter: lastPage ? 12 : 40), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
+            ownShortcut: DemoShortcut(),
             login: DemoLoginItem(), updates: DemoUpdates(),
             shareModel: { print("Demo: would send the Mac's model\($0 ? ", for the first time" : "")"); return true },
             folder: FileManager.default.temporaryDirectory.appending(path: "yawn-demo-\(UUID().uuidString)"),
@@ -103,7 +104,22 @@ final class DemoHooks: HookInstalling, @unchecked Sendable {
     func uninstall(for agent: AgentKind) { lock.withLock { installed[agent] = nil } }
 }
 
-/// The pretend iPhone presses the button a while after the code is shown. If it is `paired`, it did that before.
+/// "Added" a few seconds after setup asks.
+final class DemoShortcut: ShortcutMaking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var since: Date?
+    func add() -> Bool {
+        print("Demo: would open Wake Mac in Shortcuts")
+        lock.withLock { since = Date() }
+        return false
+    }
+    func wasAdded() -> Bool { lock.withLock { since.map { Date().timeIntervalSince($0) > 5 } ?? false } }
+    func isThere() -> Bool { wasAdded() }
+    func clean() {}
+}
+
+/// The pretend iPhone presses the button a while after there are keys, and opens Claude a while after that. If it is `paired`,
+/// it did that before.
 final class DemoPhone: PhonePairing, @unchecked Sendable {
     private let lock = NSLock()
     private var paired: Bool
@@ -117,11 +133,15 @@ final class DemoPhone: PhonePairing, @unchecked Sendable {
     }
 
     var isPaired: Bool { lock.withLock { paired } }
-    func pairIfNeeded(replacing: Bool, newKey: Bool) {
+    func pairIfNeeded(replacing: Bool, newKey: Bool) { pressLater() }
+    func makeKeys(new: Bool) -> Bool { pressLater(); return false }
+    private func pressLater() {
         lock.withLock { paired = true }
         Task { [input, wait] in
-            try? await Task.sleep(for: .seconds(wait))
-            input.yield(.wake(Date()))
+            for seconds in [wait, 10] {
+                try? await Task.sleep(for: .seconds(seconds))
+                input.yield(.wake(Date()))
+            }
         }
     }
     func unpair() -> Bool? { lock.withLock { defer { paired = false }; return paired } }

@@ -95,7 +95,7 @@ import YawnCore
         flow.skip()
         #expect(flow.page == .finish && flow.ending == .notAllowed)
         flow.enterPassword()
-        try await wait("the iPhone needed the password") { flow.page == .phone }
+        try await wait("the iPhone needed the password") { flow.page == .phone && fake.ran.last == .phone }
         flow.skip()
         #expect(flow.page == .finish && flow.ending == .notConnected)
         flow.connectAgents()
@@ -164,9 +164,11 @@ import YawnCore
         flow.skip()
         #expect(flow.page == .finish && flow.phone == .notYet, "it can be left again")
         flow.setUpPhone()
-        try await wait("waits for the press") { fake.ran.count == 3 && fake.steps[.phone] == .needsYou("") }
+        try await wait("waits for the press") { fake.ran.count == 2 && fake.steps[.phone] == .needsYou("") }
         fake.steps[.phone] = .done
-        try await wait("comes back") { flow.page == .finish }
+        try await wait("the automation") { flow.phonePart == .automate }
+        flow.skip()
+        #expect(flow.page == .finish)
         #expect(flow.phone == .works && flow.stars.contains(.phone))
         #expect(fake.newKeys.isEmpty && fake.phoneStepsClosed == 0)
     }
@@ -196,6 +198,8 @@ import YawnCore
         if closes { flow.close() } else {
             fake.settings.wakesFromPhone = true
             fake.steps[.phone] = .done
+            try await wait("the automation") { flow.phonePart == .automate }
+            fake.lastPhonePress = Date()
             try await wait("comes back") { flow.page == .finish }
             #expect(flow.phone == .works)
             flow.close()

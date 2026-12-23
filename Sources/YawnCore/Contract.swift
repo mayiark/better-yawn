@@ -199,6 +199,16 @@ public enum ButtonOwner: Sendable {
     case unknown
 }
 
+/// How far Wake Mac is on its way to the iPhone. Yawn makes it with the key inside, and iCloud brings it to the iPhone.
+public enum PhoneShortcut: Equatable, Sendable {
+    case making
+    /// It is open in Shortcuts on this Mac, and the user has to click Add Shortcut. With `mayReplace`, Yawn may not notice that.
+    case open(mayReplace: Bool)
+    case added
+    /// The other way: the user scans a code, and the iPhone reads the key from iCloud Drive.
+    case code
+}
+
 /// Why sleep is still off after the user turned it back on.
 public enum SleepTrouble: Sendable {
     /// It worked, but a moment later sleep was off again, and not because of Yawn.
@@ -238,6 +248,14 @@ public enum PhoneTrouble: Sendable {
     var helperIsOutdated: Bool { get }
     /// The link behind the iPhone QR code, once there is one.
     var phoneLink: URL? { get }
+    /// Nil until the iPhone step has run, unless it was added earlier and only the first press is missing.
+    var phoneShortcut: PhoneShortcut? { get }
+    /// The user says so. Yawn can't always notice it.
+    func shortcutWasAdded()
+    /// The next run of the iPhone step uses the code.
+    func useCodeForPhone()
+    /// When the iPhone last woke this Mac, since Yawn was opened.
+    var lastPhonePress: Date? { get }
     /// Whether an iPhone is set up: this Mac has its keys, and a press has arrived.
     var phoneIsPaired: Bool { get }
     /// Only while the iPhone may wake this Mac, and only once it has lasted a while. Also before the first press.
