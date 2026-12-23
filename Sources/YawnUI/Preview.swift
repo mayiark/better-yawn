@@ -30,7 +30,7 @@ import YawnCore
     func run(_ step: SetupStep) async {
         ran.append(step)
         steps[step] = .working
-        try? await Task.sleep(for: delay)
+        if delay > .zero { try? await Task.sleep(for: delay) }
         guard !Task.isCancelled else { return }
         var queue = results[step] ?? [.done]
         steps[step] = queue[0]

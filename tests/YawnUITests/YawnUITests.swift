@@ -97,6 +97,20 @@ import YawnCore
         try await wait("finishes") { flow.page == .finish }
     }
 
+    /// So fast that nobody sees it working in between.
+    @Test func saysAFailureAgainThatComesAtOnce() async throws {
+        let fake = fake(done: [.keepAwake, .codex])
+        fake.results[.claude] = [.failed("No.")]
+        fake.delay = .zero
+        let flow = SetupFlow(controller: fake, pace: quick)
+        var said: [String] = []
+        flow.announce = { said.append($0) }
+        flow.start()
+        try await wait("says it") { said == ["No."] }
+        flow.retry()
+        try await wait("says it again") { said == ["No.", "No."] }
+    }
+
     @Test func skipsAndComesBack() async throws {
         let fake = fake(done: [.keepAwake])
         fake.results[.phone] = [.needsYou("Scan."), .done]
