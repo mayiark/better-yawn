@@ -146,6 +146,15 @@ if event == "SessionEnd" {
     }
     let done = last("Stop", "StopFailure", "Interrupt")
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
+    // A chat that was only opened and closed again did nothing, so there is nothing new to wait for. Codex also ends one half
+    // an hour after somebody looked at it. If it ended before, the wait of that time goes on.
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [], ending = "\(agent)_\(session)_SessionEnd.json"
+    if !files.contains(where: { $0.hasPrefix("\(agent)_\(session)_") && $0 != ending }) {
+        let before = parse((try? Data(contentsOf: folder.appending(path: ending))) ?? Data())
+        if before?["byHand"] as? Bool == false, before?["boot"] as? String == bootID(), let ended = before?["awake"] as? Double, ended < awake {
+            saved["idle"] = awake - ended + (before?["idle"] as? Double ?? 0)
+        } else { saved["byHand"] = true }
+    }
 }
 
 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

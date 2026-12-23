@@ -605,6 +605,26 @@ extension SessionTracker {
         }
     }
 
+    /// Codex always says "other". An old chat that was only read, or one closed without a word, isn't work that ended.
+    @Test func aChatThatDidNothingStartsNoWait() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func end(after events: [String]) throws -> AgentEvent {
+            for name in events + ["SessionEnd"] {
+                try fire(box, #"{"session_id":"s","hook_event_name":"\#(name)","reason":"other","kind":"sampling","status":"completed"}"#, agent: "codex")
+            }
+            return try #require(AgentEvent.read(from: box.paths.events).first { $0.event.session == "s" }?.event)
+        }
+        try fire(box, #"{"session_id":"another","hook_event_name":"Stop"}"#, agent: "codex")
+        #expect(try end(after: []).leftSince == nil)
+        let done = try #require(try end(after: ["UserPromptSubmit", "Stop"]).leftSince)
+        for _ in 0..<2 {       // opened once more, and only read: the wait goes on, but doesn't start again
+            let later = try #require(try end(after: []).leftSince)
+            #expect(abs(later.awake - done.awake) < 0.001 && abs(later.total - done.total) < 0.1)
+        }
+        #expect(try end(after: ["PostModelRequest"]).leftSince != nil)      // `/compact` has no prompt
+    }
+
     @Test func eventStillBeingWrittenIsNotRead() throws {
         let box = try Sandbox(); defer { box.remove() }
         let data = try JSONEncoder().encode(event("Stop", 1))
