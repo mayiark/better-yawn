@@ -146,7 +146,10 @@ public struct SystemClock: TimeKeeping {
                 clock: any TimeKeeping = SystemClock(), file: URL = Coordinator.defaultFile) {
         self.agents = agents; self.phone = phone; self.sensors = sensors; self.blocker = blocker
         self.clock = clock; self.file = file
-        saved = (try? Data(contentsOf: file)).map(Saved.init) ?? Saved()
+        var saved = (try? Data(contentsOf: file)).map(Saved.init) ?? Saved()
+        // The Mac slept or restarted while Yawn wasn't there. Why it slept the time before is old news.
+        if abs(clock.timeAsleep - saved.asleep) > 1 { saved.lastSleep = nil }
+        self.saved = saved
         status.lastSleep = saved.lastSleep
     }
 
@@ -309,6 +312,7 @@ public struct SystemClock: TimeKeeping {
         }
         lidWasOpen = mac != nil && mac?.lidClosedSince == nil
         asleepAtLastCheck = clock.timeAsleep
+        if abs(asleepAtLastCheck - saved.asleep) > 1 { saved.asleep = asleepAtLastCheck }
         lastCheck = clock.now
     }
 
@@ -529,6 +533,8 @@ public struct SystemClock: TimeKeeping {
     private struct Saved: Codable, Equatable {
         var settings = YawnSettings()
         var lastSleep: SleepReason?
+        /// `timeAsleep` when Yawn last looked. It starts again at 0 with the Mac.
+        var asleep = 0.0
         var heardFromPhone = false
         /// When the iPhone was last used.
         var pressed: Date?
@@ -542,6 +548,7 @@ public struct SystemClock: TimeKeeping {
             let saved = try decoder.container(keyedBy: CodingKeys.self)
             settings = (try? saved.decode(YawnSettings.self, forKey: .settings)) ?? YawnSettings()
             lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
+            asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
             setupWasFinished = (try? saved.decode(Bool.self, forKey: .setupWasFinished)) ?? false

@@ -1021,6 +1021,24 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.settings == expected)
     }
 
+    @Test(arguments: [true, false]) func aSleepWithoutYawnMakesTheReasonOldNews(restarts: Bool) async {
+        let w = await World()
+        w.change { $0.onBattery = true; $0.batteryPercent = 15 }
+        await w.workWithLidClosed()
+        w.clock.nap(3600)
+        await w.lid(closed: false)
+        await w.agent(nil)
+        #expect(w.yawn.status.lastSleep == .batteryFloor)
+        await w.yawn.stop()
+        let again = await World(file: w.file, clock: w.clock)
+        #expect(again.yawn.status.lastSleep == .batteryFloor, "only Yawn was opened again")
+        await again.yawn.stop()
+        if !restarts { w.clock.nap(3600) }
+        let later = await World(file: w.file, clock: restarts ? FakeClock() : w.clock)
+        #expect(later.yawn.status.lastSleep == nil)
+        withExtendedLifetime((w, again)) {}
+    }
+
     @Test func settingsAndLastSleepSurviveARestart() async {
         let w = await World()
         w.yawn.settings.batteryFloor = 35
