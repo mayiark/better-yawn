@@ -89,6 +89,26 @@ import YawnCore
         #expect(fake.ran == [.phone] && fake.newKeys == [false] && fake.phoneStepsClosed == 1 && !fake.finished)
     }
 
+    @Test(arguments: [true, false]) func openedAgainItAsksForAMissingPasswordFirst(enters: Bool) async throws {
+        let fake = FakeController(steps: [.phone: .done])
+        fake.phoneIsPaired = true
+        fake.delay = .zero
+        fake.results = [.keepAwake: [enters ? .done : .needsYou("")], .phone: [.needsYou("")]]
+        let flow = SetupFlow(controller: fake, pace: quick, phoneAgain: true)
+        var ended = 0
+        flow.end = { [weak flow] in ended += 1; flow?.close() }
+        flow.start()
+        #expect(flow.page == .password && fake.ran.isEmpty)
+        flow.enterPassword()
+        if enters {
+            try await wait { flow.page == .phone && fake.steps[.phone] == .needsYou("") }
+            #expect(ended == 0 && fake.ran == [.keepAwake, .phone] && flow.mayMakeNewKey)
+            flow.skip()
+        }
+        try await wait { ended == 1 }
+        #expect(!fake.finished && (enters || fake.ran == [.keepAwake]))
+    }
+
     @Test func aNewKeyIsMadeOnlyWhenAsked() async throws {
         let (flow, fake, ended) = try await startAgain()
         var said: [String] = []

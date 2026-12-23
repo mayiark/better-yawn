@@ -33,7 +33,8 @@ import YawnCore
     private(set) var hearsNothing = false
     /// Progress stars that were earned.
     private(set) var stars: Set<Page> = []
-    /// Only the iPhone page, opened from Settings. It shows the code again and can make a new key, if there is one already.
+    /// Only the iPhone page, opened from Settings, and the password before it if that is missing. It shows the code again
+    /// and can make a new key, if there is one already.
     let isPhoneAgain: Bool, mayMakeNewKey: Bool
     /// Yawn asks first. While it makes the key, the question stays.
     enum NewKey { case none, asking, wanted, made }
@@ -54,7 +55,7 @@ import YawnCore
     @ObservationIgnored private var closed = false
     /// The last problem or request that VoiceOver read out.
     @ObservationIgnored private var said: String?
-    /// Everything else was already behind the user when they entered the password after all.
+    /// The agents were already behind the user when they entered the password after all.
     @ObservationIgnored private var isLate = false
 
     init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome, phoneAgain: Bool = false) {
@@ -107,8 +108,8 @@ import YawnCore
 
     func start() {
         closed = false
-        if isPhoneAgain { watch(); return go(to: .phone) }
-        for page in [Page.password, .agents, .phone] where !isNeeded(page) { stars.insert(page) }
+        if isPhoneAgain { watch(); return go(to: isDone(.keepAwake) ? .phone : .password) }
+        for page in [Page.password, .agents, .phone] where !isMissing(page) { stars.insert(page) }
         watch()
         go(to: next(after: .welcome))
     }
@@ -195,7 +196,10 @@ import YawnCore
 
     // MARK: - Moving on
 
-    private func isNeeded(_ page: Page) -> Bool {
+    /// An iPhone can't wake a Mac without the helper, so that page only comes after the password.
+    private func isNeeded(_ page: Page) -> Bool { isMissing(page) && (page != .phone || isDone(.keepAwake)) }
+
+    private func isMissing(_ page: Page) -> Bool {
         switch page {
         case .password: !isDone(.keepAwake) && controller.steps[.keepAwake] != .notNeeded
         case .agents: !agentsAreDone
@@ -211,8 +215,12 @@ import YawnCore
 
     private func leave() {
         if page == .finish { return stop() }
-        if isPhoneAgain { stop(); return end() }
-        go(to: isLate ? .finish : next(after: page))
+        if isPhoneAgain {
+            if page == .password, isDone(.keepAwake) { return go(to: .phone) }
+            stop()
+            return end()
+        }
+        go(to: next(after: isLate && page == .password ? .agents : page))
     }
 
     private func go(to page: Page) {

@@ -46,6 +46,7 @@ import YawnCore
         flow.enterPassword()
         try await wait("goes on") { flow.page == .finish }
         #expect(!flow.isDone(.keepAwake) && !flow.looksAway)
+        #expect(!fake.ran.contains(.phone) && !flow.stars.contains(.phone), "without the password an iPhone can't wake this Mac")
         flow.enterPassword()
         try await wait("cancelled once more") { !flow.looksAway }
         #expect(flow.page == .finish)
@@ -53,6 +54,16 @@ import YawnCore
         try await wait("shows the error") { flow.problem == "No." && flow.page == .password }
         flow.retry()
         try await wait("ends well") { flow.page == .finish && flow.isDone(.keepAwake) }
+        #expect(fake.ran.filter { $0 == .phone }.count == 1 && flow.stars.contains(.phone), "the iPhone comes after the late password")
+    }
+
+    @Test func withoutThePasswordTheIPhoneStaysToDo() async throws {
+        let fake = fake(done: [.claude, .codex])
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        #expect(flow.page == .password && flow.stars == [.agents], "the iPhone is still to do")
+        flow.skip()
+        #expect(flow.page == .finish && fake.ran.isEmpty)
     }
 
     @Test func waitsForCodexToBeApproved() async throws {
