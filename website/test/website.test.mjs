@@ -39,7 +39,7 @@ after(async () => {
 });
 
 test("the page and a plain 404, both with the security headers", async () => {
-  for (const [at, status] of [["/", 200], ["/nope", 404], ["/_headers", 404], ["/install", 200], ["/round.woff2", 200], ["/OFL.txt", 200]]) {
+  for (const [at, status] of [["/", 200], ["/nope", 404], ["/_headers", 404], ["/install", 200], ["/round.woff2", 200], ["/icon.png", 200], ["/OFL.txt", 200]]) {
     const r = await fetch(url + at);
     assert.equal(r.status, status, at);
     const policy = r.headers.get("content-security-policy");
