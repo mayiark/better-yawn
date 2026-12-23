@@ -3,7 +3,7 @@
 #   scripts/make-release.sh [--test]
 # Makes .build/package/Yawn-<version>.zip, a .sha256 file beside it, and install.sh for that exact zip.
 # All three belong in a GitHub release tagged v<version>.
-# With --test the app may lack the key for updates. Never publish such a zip.
+# With --test the app may lack the key for updates and the addresses in Config. Never publish such a zip.
 # The same source and Xcode give the same zip, in any folder.
 set -euo pipefail
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Proves that a built Yawn is well formed and safe to publish. Never runs it.
 #   scripts/check-app.sh [--test] <Yawn.app or Yawn-x.y.z.zip>
-# With --test the app may lack the key for updates. What gets published may not.
+# With --test the app may lack the key for updates and the addresses in Config. What gets published may not.
 # Put extra words that must never be published in PRIVATE_WORDS, separated by commas.
 set -uo pipefail
 
@@ -84,6 +84,16 @@ else
     done
     same SUAllowsPackageUpdates "$(value "$info" SUAllowsPackageUpdates)" false
     same SUSignedFeedFailureExpirationInterval "$(value "$info" SUSignedFeedFailureExpirationInterval)" 0
+fi
+
+if [ -z "$test" ]; then
+    echo "Addresses"
+    # From Config in Sources/Yawn/Real.swift. The pretend shortcut in Demo.swift doesn't count.
+    addresses=$(LC_ALL=C grep -aoE 'https://(wake|count)\.getyawn\.dev|https://www\.icloud\.com/shortcuts/[0-9a-f]{32}' "$contents/MacOS/Yawn" 2>/dev/null | grep -v 0123456789abcdef0123456789abcdef)
+    address() { grep -qF "$2" <<<"$addresses" && good "$1" || bad "Config.$3 in Real.swift doesn't start with $2, so $4"; }
+    address "server that wakes Macs" https://wake.getyawn.dev relay "nobody could wake a Mac from an iPhone"
+    address "Wake Mac shortcut" https://www.icloud.com/shortcuts/ shortcut "nobody could wake a Mac from an iPhone"
+    address "counter" https://count.getyawn.dev counter "the first Macs would never be counted"
 fi
 
 echo "Sparkle"

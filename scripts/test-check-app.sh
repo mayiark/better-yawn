@@ -45,10 +45,14 @@ expect "Yawn that can't load Sparkle is noticed" "Yawn's special rights is '', e
 fresh "$1"; sign runtime "$BUNDLE_ID.hook" --entitlements "$scripts/yawn.entitlements" "$app/Contents/MacOS/YawnHook"; seal
 expect "that right on another program is noticed" "YawnHook's special rights is '{\"com.apple.security.cs.disable-library-validation\":true}', expected ''"
 
-if [ -z "$UPDATE_KEY" ]; then
-    mode=; fresh "$1"
-    expect "a release without a key for updates is noticed" "no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"
-fi
+# From here on as a release.
+mode=
+key=; [ -n "$UPDATE_KEY" ] || key="no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"$'\n'
+phone="so nobody could wake a Mac from an iPhone"
+fresh "$1"; perl -pi -e 's/(wake|count)(?=\.getyawn\.dev)/"x" x length $1/ge; s|(?<=icloud\.com/)shortcuts|nothing00|g' "$app/Contents/MacOS/Yawn"; seal
+expect "a release without its addresses${key:+ and without a key for updates} is noticed" "${key}Config.relay in Real.swift doesn't start with https://wake.getyawn.dev, $phone
+Config.shortcut in Real.swift doesn't start with https://www.icloud.com/shortcuts/, $phone
+Config.counter in Real.swift doesn't start with https://count.getyawn.dev, so the first Macs would never be counted"
 
 echo
 if [ $failures -eq 0 ]; then echo "All checker tests passed."; else echo "$failures failed."; exit 1; fi
