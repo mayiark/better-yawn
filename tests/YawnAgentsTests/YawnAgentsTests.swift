@@ -492,6 +492,30 @@ extension SessionTracker {
         #expect(await updates.next()?.map(\.agent) == [.codex])
     }
 
+    /// While somebody saves Claude Code's settings, or writes a mistake into them, Yawn can't read them. The agent goes on
+    /// and still sends its events. Hooks that stay broken say nothing any more, so then its processes count.
+    @Test(arguments: [true, false]) func unreadableSettingsDoNotEndATurnAtOnce(justNow: Bool) async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let broken = Counter()
+        let monitor = AgentMonitor(paths: box.paths, pace: .init(working: 0.02, report: 0.1, forget: justNow ? 1000 : 0),
+                                   hooksWork: { $0 == .claude && broken.count == 0 }, processes: { [] })
+        func save(_ name: String) throws {
+            let now = Clock.read()
+            let e = AgentEvent(agent: .claude, session: "s", event: name, time: now.now.time, total: now.now.total, awake: now.now.awake, boot: now.boot)
+            try JSONEncoder().encode(e).write(to: box.paths.events.appending(path: "s_\(name).json"), options: .atomic)
+        }
+        try save("UserPromptSubmit")
+        var updates = monitor.sessions().makeAsyncIterator()
+        #expect(await updates.next()?.map(\.state) == [.working])
+        broken.add()
+        var seen: [[AgentSession.State]] = []
+        for _ in 1...20 where seen.last != [] {
+            try save("PostToolBatch")
+            seen.append(try #require(await updates.next()).map(\.state))
+        }
+        #expect(justNow ? seen.allSatisfy { $0 == [.working] } : seen.last == [])
+    }
+
     @Test(arguments: [#"\ud83d"#, #"\ud83d x"#, #"\ude00"#, #"\ud83d\ud83d\ude00"#, #"\\\ud83d"#, #"\ud83d\n"#])
     func textCutThroughAnEmoji(text: String) throws {
         let box = try Sandbox(); defer { box.remove() }

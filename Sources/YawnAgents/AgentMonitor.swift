@@ -12,6 +12,8 @@ public struct AgentMonitor: AgentMonitoring {
         var idle = 60.0
         /// The longest without a report, so whoever listens knows that this isn't stuck. A little under a minute.
         var report = 55.0
+        /// How long an agent's events still count after its hooks stopped working.
+        var forget = 300.0
         /// Between two calls of `hourly`.
         var hour = 3600.0
     }
@@ -63,7 +65,7 @@ private final class Watch: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private var folders: [URL: (source: DispatchSourceFileSystemObject, inode: UInt64)] = [:]
     private var tracker = SessionTracker(), previous: [AgentSession]?, reported = 0.0
-    private var hooked: Set<AgentKind> = [], checkedHooks = -Double.infinity, lastHour: Double?
+    private var hooked: Set<AgentKind> = [], checkedHooks = -Double.infinity, worked: [AgentKind: Double] = [:], lastHour: Double?
     private var changed = false, lastLook = DispatchTime(uptimeNanoseconds: 0), stopped = false
 
     init(_ monitor: AgentMonitor, report: @escaping @Sendable ([AgentSession]) -> Void) {
@@ -100,7 +102,10 @@ private final class Watch: @unchecked Sendable {
         lastHour = lastHour ?? clock.now.total
         // An event from an agent whose hooks didn't work may mean that they do now.
         if clock.now.total - checkedHooks > 30 || (changed && hooked.count < AgentKind.allCases.count) {
-            hooked = Set(AgentKind.allCases.filter(monitor.hooksWork)); checkedHooks = clock.now.total
+            let working = AgentKind.allCases.filter(monitor.hooksWork)
+            for agent in working { worked[agent] = clock.now.awake }
+            // The settings may be unreadable for a moment, and a closed Mac would sleep in the middle of the work.
+            hooked = hooked.filter { clock.now.awake - (worked[$0] ?? 0) < pace.forget }.union(working); checkedHooks = clock.now.total
             tracker.silentAboutInterrupts = Set(AgentKind.allCases.filter { !monitor.tellsInterrupts($0) })
             tracker.expected = Dictionary(uniqueKeysWithValues: hooked.compactMap { agent in monitor.installed(agent).map { (agent, $0.timeIntervalSince1970) } })
         }
