@@ -7,7 +7,7 @@ public func decide(sessions: [AgentSession], phoneSeen: Date?, mac: MacState, se
     if mac.heat >= settings.heatLimit { return .allowSleep(.heat) }
     if mac.onBattery && mac.batteryPercent <= settings.batteryFloor { return .allowSleep(.batteryFloor) }
     if sessions.contains(where: { $0.state == .working || $0.runningCommands > 0 }) { return .hold(.agentsWorking) }
-    // `Coordinator` turns times in the future into "now" once. Any that are left must not hold the Mac for longer.
+    // `Coordinator` moves the dates with a clock that is set. Any still in the future must not hold the Mac for longer.
     func recent(_ date: Date, minutes: Double) -> Bool {
         let age = now.timeIntervalSince(date)
         return age < minutes * 60 && age > -60

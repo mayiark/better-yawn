@@ -80,6 +80,7 @@ public struct SystemClock: TimeKeeping {
     private var saved: Saved { didSet { if saved != oldValue { save() } } }
     @ObservationIgnored private var sessions: [AgentSession] = []
     @ObservationIgnored private var agentsHeard = 0.0       // in `awake` time
+    @ObservationIgnored private var clockThen = 0.0         // `clockIs` when the dates in `sessions` were right
     @ObservationIgnored private var mac: MacState?          // nil until the first reading, or if readings stop
     @ObservationIgnored private var hotSince: Double?       // when the heat became serious
     @ObservationIgnored private var phoneSeen: Double?
@@ -93,8 +94,9 @@ public struct SystemClock: TimeKeeping {
     /// The last check before the Mac slept in the middle of a hold. That ends the hold: a Mac that was put to sleep must
     /// not stay awake in a bag because an agent never finished. It holds again once someone is back at the Mac, or
     /// uses the iPhone.
-    @ObservationIgnored private var sleptAnyway: Date?
-    @ObservationIgnored private var lastCheck = Date.distantPast
+    @ObservationIgnored private var sleptAnyway: Double?
+    @ObservationIgnored private var lastCheck = -Double.infinity
+    @ObservationIgnored private var screenOn: Double?       // since when
     @ObservationIgnored private var asleepAtLastCheck = 0.0
     @ObservationIgnored private var lidWasOpen = false      // at the last check
     @ObservationIgnored private var releasedAt: Double?
@@ -218,11 +220,13 @@ public struct SystemClock: TimeKeeping {
         agentsHeard = awake
         guard new != sessions || problems[.agents] != nil else { return }
         sessions = new; problems[.agents] = nil
+        clockThen = clockIs
         act()
     }
 
     private func macChanged(to new: MacState) {
         let old = mac
+        if new.screenOnSince != old?.screenOnSince { screenOn = new.screenOnSince.map { clock.steady - clock.now.timeIntervalSince($0) } }
         mac = new
         switch new.heat {
         case .normal, .warm: hotSince = nil
@@ -308,12 +312,12 @@ public struct SystemClock: TimeKeeping {
         if clock.timeAsleep - asleepAtLastCheck > 1 {
             if midHold { sleptAnyway = lastCheck; midHold = false }
             // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
-            else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision { saved.lastSleep = whySleep(reason, at: lastCheck) }
+            else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision { saved.lastSleep = whySleep(reason, at: clock.now + lastCheck - clock.steady) }
         }
         lidWasOpen = mac != nil && mac?.lidClosedSince == nil
         asleepAtLastCheck = clock.timeAsleep
         if abs(asleepAtLastCheck - saved.asleep) > 1 { saved.asleep = asleepAtLastCheck }
-        lastCheck = clock.now
+        lastCheck = clock.steady
     }
 
     /// Works out what should happen now and updates the screens. Changes nothing on the Mac.
@@ -324,9 +328,10 @@ public struct SystemClock: TimeKeeping {
         if let mac, !quitting {
             noticeSleep()
             if !sessions.isEmpty, awake - agentsHeard >= Self.longestSilence { sessions = []; problems[.agents] = Self.blind }
-            // If the clock was turned back, count from now rather than from the future.
-            for i in sessions.indices where sessions[i].since > now { sessions[i].since = now }
-            if let slept = sleptAnyway, let on = mac.screenOnSince, on > slept { sleptAnyway = nil }
+            // If the clock was set, the dates move with it. Otherwise a wait would end early or start again.
+            let moved = clockIs - clockThen
+            if abs(moved) > 1 { for i in sessions.indices { sessions[i].since += moved }; clockThen += moved }
+            if let slept = sleptAnyway, let screenOn, screenOn > slept { sleptAnyway = nil }
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
 
@@ -475,6 +480,8 @@ public struct SystemClock: TimeKeeping {
     }
 
     private var awake: Double { clock.steady - clock.timeAsleep }
+    /// Only changes when the clock is set.
+    private var clockIs: Double { clock.now.timeIntervalSinceReferenceDate - clock.steady }
 
     /// A limit is only the reason if it cut off an agent: one that worked, or that Yawn still stayed awake for because
     /// it needed an answer. Otherwise the Mac would have slept soon anyway.

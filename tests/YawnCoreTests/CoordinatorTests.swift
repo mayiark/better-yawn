@@ -663,20 +663,37 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.calls.last == .block && w.yawn.status.decision == .hold(.phoneInUse))
     }
 
-    /// The clock was a few minutes ahead, and gets corrected.
-    @Test(arguments: [true, false]) func aCorrectedClockKeepsShortHolds(phone: Bool) async {
+    /// The agents' new dates only come up to 15 seconds later.
+    @Test(arguments: [true, false], [-86_400.0, -200, 300, 86_400]) func settingTheClockKeepsShortHolds(phone: Bool, by change: Double) async {
         let w = await World()
         await w.workWithLidClosed()
         if phone { await w.agent(nil); await w.pressWake() } else { await w.agent(.waitingForUser) }
-        w.clock.correct(-200)
+        await w.wait(100)
+        w.clock.correct(change)
         w.change { $0.batteryPercent = 99 }
         await w.settle()
         #expect(w.yawn.status.decision == .hold(phone ? .phoneInUse : .waitingForYou) && w.blocker.calls.last == .block)
         // It ends as usual.
-        await w.wait(290)
+        await w.wait(190)
         #expect(w.blocker.calls.last == .block)
         await w.wait(30)
         #expect(w.blocker.calls.last == .sleep)
+    }
+
+    /// The Mac was put to sleep while an agent worked. The clock is set before someone comes back to it.
+    @Test(arguments: [-7200.0, 0, 7200], [true, false]) func settingTheClockDoesNotEndAChosenSleep(change: Double, agentsFirst: Bool) async {
+        let w = await World()
+        w.change { $0.screenOnSince = w.clock.now }
+        await w.agent(.working); await w.wait(10)
+        w.clock.nap(900); await w.settle()
+        #expect(w.yawn.status.decision == .allowSleep(.choseSleep))
+        w.clock.correct(change)
+        if agentsFirst { await w.agent(.working) }
+        w.change { $0.batteryPercent = 98 }; await w.wait(60)
+        #expect(w.yawn.status.decision == .allowSleep(.choseSleep), "nobody came back yet")
+        w.change { $0.screenOnSince = w.clock.now }; await w.wait(60)
+        await w.lid(closed: true); await w.wait(20)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.blocker.calls.last == .block)
     }
 
     @Test(arguments: [9.0, 14]) func onePressIsEnoughIfTheMacSleptDuringAHold(hours: Double) async {
