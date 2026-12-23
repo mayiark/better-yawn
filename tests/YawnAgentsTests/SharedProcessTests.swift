@@ -48,7 +48,7 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
     /// Both may have started it, B after a long request. A question that goes away too early is the worse mistake.
     @Test(arguments: [2.0, 12]) mutating func aDoubtfulCommandAnswersNoQuestion(asked: Double) {
         let events = [event("a", "UserPromptSubmit", 0), event("b", "UserPromptSubmit", 10), event("b", "PreModelRequest", 11), event("a", "PermissionRequest", asked)]
-        let after = look(until: 30, events) { $0 > 21 ? [command(at: 20)] : [] }
+        let after = look(until: 34, events) { $0 > 21 ? [command(at: 20)] : [] }
         #expect(after["a"]?.question != nil && after["b"]?.runningCommands == 1)
     }
 
@@ -90,7 +90,7 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         let events = [event("a", "UserPromptSubmit", 0), event("a", "PermissionRequest", 10), event("b", "UserPromptSubmit", 20), event("b", "Stop", 50)]
             + (third ? [event("c", "UserPromptSubmit", 60), event("c", "Stop", 90)] : []) + [event("b", "SessionEnd", 1000)]
         _ = look(until: 20_000, events) { $0 > 31 ? [command(at: 30, cpu: ($0 - 30) * 0.005, listens: true)] : [] }
-        #expect(asking.filter { $0 < 7000 }.count == 3495, "all the time")
+        #expect(asking.filter { $0 < 7000 }.count == 3485, "all the time, from 20 s on")
         #expect(asleep.count > 9000)
     }
 
@@ -98,7 +98,7 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
     @Test mutating func aBuildOfAClosedChatStillCounts() {
         let events = [event("a", "UserPromptSubmit", 0), event("a", "PermissionRequest", 10), event("b", "UserPromptSubmit", 20), event("b", "Stop", 50), event("b", "SessionEnd", 1000)]
         _ = look(until: 9000, events) { $0 > 31 && $0 < 8000 ? [command(at: 30, cpu: $0 * 0.3)] : [] }
-        #expect(asleep.first.map { $0 >= 8000 && $0 < 8320 } ?? false && asking.filter { $0 < 7000 }.count == 3495)
+        #expect(asleep.first.map { $0 >= 8000 && $0 < 8320 } ?? false && asking.filter { $0 < 7000 }.count == 3485)
     }
 
     /// Nothing said that A's turn ended, and the server seems to be one that A waits for.

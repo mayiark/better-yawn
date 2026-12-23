@@ -122,7 +122,8 @@ struct SessionTracker {
             }
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false
-            if let asked = item.state.question?.asked, !approved {
+            if item.state.open(clock).isEmpty, !item.state.questions.isEmpty, !approved { session.state = .working }
+            if let asked = item.state.open(clock).values.min(by: { $0.awake < $1.awake }), !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
             }
             if running ?? 0 == 0, let ended = ended[session.id] {
@@ -172,10 +173,15 @@ struct SessionTracker {
         var questions: [String: Moment] = [:]
         /// Who asked for an MCP tool. Nothing says when one is approved, so it may well be running.
         var tools: Set<String> = []
+        /// Whose question Codex may answer itself. It asks another model first, and doesn't say who has to decide.
+        var unsure: Set<String> = []
         /// Codex's reviewer got an answer, which may have been its last. If not, a command follows, or the next request.
         var reviewed = false
         /// When each subagent that is still there started or last finished a step, and when the chat itself did.
         var steps: [String: TimeInterval] = [:]
+
+        /// The questions somebody has to answer. Codex's own answer takes a few seconds.
+        func open(_ clock: Clock) -> [String: Moment] { questions.filter { !unsure.contains($0.key) || clock.age(of: $0.value) >= 20 } }
 
         var question: (by: String, asked: Moment)? { questions.min { $0.value.awake < $1.value.awake }.map { ($0.key, $0.value) } }
 
@@ -200,7 +206,7 @@ struct SessionTracker {
         for e in events {
             let by = e.by ?? ""
             /// Whoever goes on got its answer. Nobody knows whose question a reminder alone was about ("?").
-            func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by) }
+            func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by); now.unsure.remove(by) }
             switch e.event {
             case "UserPromptSubmit" where e.by == nil:
                 set(true, e); turnOver = false; answered(); prompted = e.turn
@@ -216,11 +222,13 @@ struct SessionTracker {
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
             case "PermissionRequest", "PreToolUse":
                 answered(); set(!now.tools.isEmpty, e); now.questions[by] = e.moment
+                if e.agent == .codex, e.event == "PermissionRequest" { now.unsure.insert(by) }
             case "ModelRequestFailed":
                 set(false, e); answered()
                 if e.by == nil { isAnswering = false }
             case "ToolRequest":
                 set(true, e); now.questions[by] = e.moment; now.tools.insert(by)
+                if e.agent == .codex { now.unsure.insert(by) }
             case "RequestReminder" where !now.questions.isEmpty: break
             case "Notification", "RequestReminder", "IdleReminder":   // late reminders of a wait that usually started earlier
                 guard working != false else { break }

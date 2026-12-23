@@ -129,3 +129,37 @@ private struct Mac {
         #expect(mac.asleep.first == 450)
     }
 }
+
+/// Codex asks for approval before another model decides, and doesn't say that nobody else has to.
+@Suite struct CodexApprovalTests {
+    private func asked(_ name: String = "PermissionRequest") -> [AgentEvent] {
+        [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("ModelRequestDone", 9), event(name, 10)]
+    }
+
+    @Test func whatCodexApprovesItselfIsNoQuestion() {
+        var command = Mac(), tool = Mac(), refused = Mac()
+        command.run(until: 60, asked() + [event("PreModelRequest", 50)]) { YawnAgentsTests.command(from: 18, to: 50, at: $0) }
+        tool.run(until: 28, asked("ToolRequest"))
+        refused.run(until: 60, asked() + [event("PreModelRequest", 22)])
+        #expect(command.asking.isEmpty && tool.asking.isEmpty && refused.asking.isEmpty)
+    }
+
+    @Test(arguments: ["PermissionRequest", "ToolRequest"]) func aRealQuestionShowsAfter20Seconds(name: String) {
+        var mac = Mac()
+        #expect(mac.run(until: 28, asked(name)).map(\.state) == [.working])
+        let later = mac.run(until: 400, asked(name))
+        #expect(mac.asking == Array(stride(from: 30, through: 400, by: 2)))
+        #expect(later.first?.question?.asked == 5010, "the same question, whenever it is shown")
+        // The 5 minutes still count from when Codex asked. An approved tool may be running.
+        #expect(mac.asleep.first == (name == "PermissionRequest" ? 310 : nil))
+    }
+
+    /// `request_user_input` always means the user.
+    @Test func codexsOwnQuestionShowsAtOnce() {
+        var mac = Mac(), subagent = Mac()
+        mac.run(until: 20, asked("PreToolUse"))
+        #expect(mac.asking.first == 10)
+        subagent.run(until: 20, asked("PreToolUse") + [event("PermissionRequest", 8, by: "s")])
+        #expect(subagent.asking.first == 10, "whoever else asks")
+    }
+}
