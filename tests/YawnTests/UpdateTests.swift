@@ -75,7 +75,7 @@ private struct Phone: PhonePairing {
     func press() { pipe.continuation.yield(.wake(FastClock().now)) }
     var isPaired: Bool { true }
     func pairIfNeeded(replacing: Bool, newKey: Bool) {}
-    func unpair() {}
+    func unpair() -> Bool? { nil }
     func events() -> AsyncStream<PhoneEvent> { pipe.stream }
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {}
     func stop() async {}

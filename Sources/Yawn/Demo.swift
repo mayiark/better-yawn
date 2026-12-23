@@ -111,7 +111,7 @@ final class DemoPhone: PhonePairing, @unchecked Sendable {
             input.yield(.wake(Date()))
         }
     }
-    func unpair() { lock.withLock { paired = false } }
+    func unpair() -> Bool? { lock.withLock { defer { paired = false }; return paired } }
     func events() -> AsyncStream<PhoneEvent> { stream }
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {}
     func stop() async {}

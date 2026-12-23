@@ -148,11 +148,14 @@ public final class PhoneLink: PhoneLinking {
         return try store.load()
     }
 
-    /// Disconnects and removes everything `pair` made, but never another Mac's file. Safe to call again.
-    public func unpair() async throws {
+    /// Disconnects and removes everything `pair` made, but never another Mac's file. Safe to call again. Answers whether
+    /// the iPhone button was this Mac's until now, or nil if there is no telling, for example because iCloud Drive is off.
+    @discardableResult public func unpair() async throws -> Bool? {
         try await inOrder { [self] in
-            // The file goes first: without the key there is no telling whose it is.
-            if let ours = try current(), try PairingFile.key(in: folder) == ours.key {
+            // The file goes first: without the key there is no telling whose it is. Without one, iCloud Drive is left alone,
+            // because macOS may ask the user about that.
+            let ours = try current()?.key, now = try ours.flatMap { _ in try PairingFile.key(in: folder) }
+            if let now, now == ours {
                 try FileManager.default.removeItem(at: folder.appending(path: PairingFile.name))
                 PairingFile.removeUnfinished(in: folder)
             }
@@ -161,11 +164,12 @@ public final class PhoneLink: PhoneLinking {
             state.withLock { $0.isPaired = false; $0.check = nil; $0.answered = [] }
             connect()
             do { try FileManager.default.removeItem(at: history) } catch CocoaError.fileNoSuchFile {}
+            return now.map { $0 == ours }
         }
     }
 
     /// Runs one change at a time, away from the caller's thread: iCloud Drive can be slow.
-    private func inOrder(_ work: @escaping @Sendable () throws -> Void) async throws {
+    private func inOrder<Answer: Sendable>(_ work: @escaping @Sendable () throws -> Answer) async throws -> Answer {
         try await withCheckedThrowingContinuation { done in
             queue.async { done.resume(with: Result(catching: work)) }
         }

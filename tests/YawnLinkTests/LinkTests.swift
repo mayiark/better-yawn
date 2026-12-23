@@ -277,13 +277,25 @@ private final class Setup {
         try await s.connect()
         let old = try s.secrets
         #expect(try await s.relay.send("wake", old).status == 200)
-        try await s.link.unpair()
-        try await s.link.unpair()
+        #expect(try await s.link.unpair() == true)
+        #expect(try await s.link.unpair() == nil, "without a file there is no telling")
         #expect(!s.link.isPaired)
         #expect(try FileManager.default.contentsOfDirectory(atPath: s.folder.path) == [])
         try await Task.sleep(for: .milliseconds(200))
         #expect(await s.events.all.last == .connected(false))
         #expect(try await s.relay.send("wake", old).status == 503)
+    }
+
+    /// macOS may ask before Yawn sees iCloud Drive, so nobody who never used an iPhone should notice it.
+    @Test func unpairWithoutAPairNeverLooksForTheFile() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-locked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(throws: PhoneLinkError.folderNotAllowed) { try PairingFile.key(in: folder) }
+        let elsewhere = folder.deletingLastPathComponent()
+        let link = try PhoneLink(relay: URL(string: "https://relay.invalid")!, pairingFolder: folder, supportFolder: elsewhere.appending(path: "none"),
+                                 store: MemoryStore(), next: MemoryStore())
+        #expect(try await link.unpair() == nil)
     }
 
     @Test func failedFileKeepsTheOldPair() async throws {
@@ -480,15 +492,15 @@ private final class Setup {
         try await first.link.pair()
         await #expect(throws: PhoneLinkError.pairedWithAnotherMac) { try await second.link.pair() }
         #expect(!second.link.isPaired)
-        try await second.link.unpair()
+        #expect(try await second.link.unpair() == nil)
         #expect(try PairingFile.key(in: folder) == first.store.load()?.key)
 
         try await second.link.pair(takingOver: true)
         #expect(try PairingFile.key(in: folder) == second.store.load()?.key)
         await #expect(throws: PhoneLinkError.pairedWithAnotherMac) { try await first.link.pair(replacing: true) }
-        try await first.link.unpair()
+        #expect(try await first.link.unpair() == false)
         #expect(try PairingFile.key(in: folder) == second.store.load()?.key)
-        try await second.link.unpair()
+        #expect(try await second.link.unpair() == true)
         #expect(try PairingFile.key(in: folder) == nil)
 
         try Data("damaged".utf8).write(to: folder.appending(path: PairingFile.name))

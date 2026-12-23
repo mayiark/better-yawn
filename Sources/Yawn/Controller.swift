@@ -50,7 +50,8 @@ protocol PhonePairing: PhoneLinking {
     var isPaired: Bool { get }
     /// Throws `PhoneIsTaken` if the iPhone button uses other keys than this Mac's, unless `replacing`.
     func pairIfNeeded(replacing: Bool, newKey: Bool) async throws
-    func unpair() async throws
+    /// Answers whether the iPhone button was this Mac's until now, or nil if nobody knows.
+    func unpair() async throws -> Bool?
 }
 
 struct PhoneIsTaken: Error {}
@@ -576,8 +577,16 @@ struct NoPhone: PhoneLinking {
         }
 
         let usedPhone = pieces.phone?.link.isPaired == true || coordinator.heardFromPhone
-        do { try await pieces.phone?.link.unpair() } catch {
-            left.append("Delete “yawn-pairing.json” from Shortcuts in iCloud Drive.")
+        // The iPhone may wake another Mac by now, and then it still needs the shortcut.
+        var shortcut: String?
+        do {
+            switch try await pieces.phone?.link.unpair() {
+            case true?: shortcut = "Delete the Wake Mac shortcut on your iPhone."
+            case false?: break
+            case nil: if usedPhone { shortcut = "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut." }
+            }
+        } catch {
+            shortcut = "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive."
         }
 
         // The copies of the agents' settings are only worth keeping if something went wrong with them.
@@ -591,7 +600,7 @@ struct NoPhone: PhoneLinking {
         pieces.forgetPreferences()
         readPairing()
 
-        if usedPhone { left.append("Delete the Wake Mac shortcut on your iPhone.") }
+        if let shortcut { left.append(shortcut) }
         return left
     }
 

@@ -97,8 +97,8 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         if replacing { takenOver += 1; isPaired = true }
         if !isPaired { throw PhoneIsTaken() }
     }
-    var unpairFails = false
-    func unpair() throws { if unpairFails { throw Failure() }; isPaired = false }
+    var unpairFails = false, wasOurs: Bool? = true
+    func unpair() throws -> Bool? { if unpairFails { throw Failure() }; isPaired = false; return wasOurs }
     func press() { input.yield(.wake(Date())) }
     func events() -> AsyncStream<PhoneEvent> { stream }
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async { isConnected = true }
@@ -673,6 +673,21 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(w.trashed == 0 && w.quits == 1)
     }
 
+    /// The iPhone may wake another Mac by now, with the same shortcut.
+    @Test(arguments: [true, false, nil] as [Bool?]) func theShortcutIsOnlyDeletedIfNoOtherMacNeedsIt(wasOurs: Bool?) async {
+        let w = World(), phone = Phone()
+        phone.isPaired = true
+        phone.wasOurs = wasOurs
+        w.phone = phone
+        await w.app.remove()
+        switch wasOurs {
+        case true?: #expect(w.app.removal == .left(["Delete the Wake Mac shortcut on your iPhone."]))
+        case false?: #expect(w.app.removal == .running && w.quits == 1, "nothing is left to do")
+        case nil: #expect(w.app.removal == .left(["If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut."]))
+        }
+        await w.end()
+    }
+
     /// Even if taking Yawn out of the agents' settings and out of iCloud Drive both fail.
     @Test func theIPhonesKeysNeverStayBehind() async throws {
         let w = World(), phone = Phone()
@@ -684,7 +699,8 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.app.remove()
         #expect(try FileManager.default.contentsOfDirectory(atPath: w.folder.path) == ["claude-settings.backup"])
         guard case .left(let left) = w.app.removal else { Issue.record("nothing left?"); return }
-        #expect(left.contains { $0.contains("yawn-pairing.json") })
+        #expect(left.filter { $0.contains("Wake Mac shortcut") }.count == 1)
+        #expect(left.last == "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive.")
         await w.end()
     }
 
