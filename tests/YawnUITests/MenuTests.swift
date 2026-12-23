@@ -120,6 +120,27 @@ import YawnCore
         #expect(titles(off) == ["Settings", "Quit Yawn"])
     }
 
+    /// The old helper still works, so only the last sentence is about it.
+    @Test func anUpdateOfTheHelperIsNoProblem() {
+        for step in [StepState.waiting, .needsYou("")] {
+            let fake = controller(.init(decision: .hold(.agentsWorking), workingAgents: [.claude]), [.keepAwake: step])
+            fake.helperIsOutdated = true
+            let card = MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {})
+            #expect(card.face == .work && card.words == .init(title: "Your Mac is staying awake", text: "Claude Code is working. Yawn’s helper needs an update."))
+            #expect(card.choices.map(\.title) == ["Enter password", "Settings", "Quit Yawn"])
+            fake.steps[.claude] = .waiting
+            #expect(MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}).later?.title == "Finish setup")
+            fake.settings.enabled = false
+            fake.status.decision = .allowSleep(.turnedOff)
+            #expect(MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}).main?.title == "Turn it on")
+            fake.status = .init(problem: "Yawn's helper isn't answering.")
+            #expect(fake.menuLook.words == .password, "now it doesn't work either")
+        }
+        let failed = controller(.init(decision: .hold(.agentsWorking), workingAgents: [.claude]), [.keepAwake: .failed("macOS didn't allow it.")])
+        failed.helperIsOutdated = true
+        #expect(failed.menuLook.words == .init(title: "Yawn’s helper needs an update", text: "macOS didn’t allow it.") && failed.menuLook.face == .work)
+    }
+
     /// The password may have been right.
     @Test func saysWhatWentWrongAfterThePassword() {
         func card(_ problem: String) -> MenuCard {
@@ -249,6 +270,9 @@ import YawnCore
             for steps in [[:], [SetupStep.keepAwake: StepState.failed("")]] {
                 let card = MenuCard(controller(status, steps), enterPassword: {}, openSetup: {}, openSettings: {})
                 #expect(card.height < PopUpStage.size.height - 35)
+                let outdated = controller(status, steps)
+                outdated.helperIsOutdated = true
+                #expect(MenuCard(outdated, enterPassword: {}, openSetup: {}, openSettings: {}).height < PopUpStage.size.height - 35)
             }
         }
     }

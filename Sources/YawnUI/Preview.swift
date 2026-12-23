@@ -11,6 +11,7 @@ import YawnCore
     var accountCannotUpdate = false
     var sharesModel: Bool?
     var steps: [SetupStep: StepState]
+    var helperIsOutdated = false
     var phoneLink: URL?
     var phoneIsPaired = false
     var phoneTrouble: PhoneTrouble?

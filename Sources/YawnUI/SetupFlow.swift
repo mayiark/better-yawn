@@ -57,6 +57,7 @@ import YawnCore
     @ObservationIgnored private var said: String?
     /// The agents were already behind the user when they entered the password after all.
     @ObservationIgnored private var isLate = false
+    @ObservationIgnored private var wasUpdate = false
     /// The user went back to one page from the last one, so that comes next again.
     @ObservationIgnored private var cameFromEnd = false
     /// `controller` waits for a new press, although the iPhone step was done before.
@@ -88,6 +89,9 @@ import YawnCore
     /// What the last page says. While Yawn looks away for the password, the old words stay.
     enum Ending { case notAllowed, notConnected, ready }
     var ending: Ending { looksAway || !isDone(.keepAwake) ? .notAllowed : connected.isEmpty ? .notConnected : .ready }
+
+    /// The old helper works, and the password is only for the new one. Once it was entered, the words stay.
+    var isUpdate: Bool { looksAway || isDone(.keepAwake) ? wasUpdate : controller.oldHelperWorks }
 
     /// `later` means it is set up, but something is in the way that Yawn can't change and that may pass.
     enum PhoneState { case works, later, notYet }
@@ -144,6 +148,7 @@ import YawnCore
     func enterPassword() {
         guard asking == nil, !movesOn else { return }
         if page == .finish { isLate = true }
+        wasUpdate = isUpdate
         looksAway = true
         asking = Task { [pace, controller] in
             try? await Task.sleep(for: pace.lookAway)

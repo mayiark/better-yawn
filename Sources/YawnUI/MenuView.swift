@@ -133,18 +133,22 @@ struct MenuCardView: View, @preconcurrency Equatable {
 }
 
 extension YawnControlling {
-    /// Yawn works without an iPhone, and Settings offers it.
-    var needsSetup: Bool { steps.contains { $0 != .phone && $1 != .done && $1 != .notNeeded } }
+    /// Yawn works without an iPhone, and Settings offers it. An update of the helper isn't setup.
+    var needsSetup: Bool { steps.contains { $0 != .phone && !($0 == .keepAwake && oldHelperWorks) && $1 != .done && $1 != .notNeeded } }
 
     /// macOS never got the password, or the helper it was for is gone.
     var needsPassword: Bool {
         guard removal == .no else { return false }
+        if oldHelperWorks, status.decision == .allowSleep(.turnedOff) { return false }     // turning it on comes first
         return switch steps[.keepAwake] {
         case .needsYou, .failed: true
-        case .waiting: status.problem != nil
+        case .waiting: status.problem != nil || oldHelperWorks
         case .working, .done, .notNeeded, nil: false
         }
     }
+
+    /// Nothing is wrong yet. Only the update is missing.
+    var oldHelperWorks: Bool { helperIsOutdated && status.problem == nil }
 
     /// What went wrong after the password was entered, or before macOS could ask for it.
     var passwordProblem: String? {
@@ -153,7 +157,12 @@ extension YawnControlling {
 
     /// For the menu and for its icon, so they never disagree.
     var menuLook: (face: MenuBarArt.Face, words: MenuWords) {
-        needsPassword ? (.problem, passwordProblem.map { .init(title: MenuWords.password.title, text: $0.curly) } ?? .password) : (status.face, status.menuWords(settings))
+        guard needsPassword else { return (status.face, status.menuWords(settings)) }
+        guard oldHelperWorks else { return (.problem, passwordProblem.map { .init(title: MenuWords.password.title, text: $0.curly) } ?? .password) }
+        if let passwordProblem { return (status.face, .init(title: MenuWords.update, text: passwordProblem.curly)) }
+        var words = status.menuWords(settings)
+        words.text += " \(MenuWords.update)."
+        return (status.face, words)
     }
 }
 
@@ -166,6 +175,7 @@ struct MenuWords: Equatable {
     var extra: Extra?
 
     static let password = MenuWords(title: "Yawn can’t keep your Mac awake", text: Account.menu())
+    static let update = "Yawn’s helper needs an update"
 }
 
 extension YawnStatus {

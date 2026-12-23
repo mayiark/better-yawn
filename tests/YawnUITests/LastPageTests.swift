@@ -101,6 +101,26 @@ import YawnCore
         #expect(flow.ending == .ready)
     }
 
+    /// Yawn was updated, and the old helper goes on until the new one is there.
+    @Test func anOldHelperStillWorks() async throws {
+        let fake = fake([.keepAwake: .waiting, .phone: .notNeeded]), update = "Yawn’s helper needs an update"
+        fake.helperIsOutdated = true
+        let old = [update, "Until then, the old one keeps your Mac awake while an agent is working.", "Enter password", "Done"]
+        #expect(read(fake) == old)
+        fake.results[.keepAwake] = [.needsYou(""), .done]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        #expect(flow.page == .password && flow.isUpdate)
+        flow.enterPassword()        // and Cancel
+        try await wait("skips") { flow.page == .finish }
+        #expect(flow.isUpdate && flow.ending == .notAllowed && read(fake) == old)
+        flow.enterPassword()
+        fake.helperIsOutdated = false
+        #expect(flow.isUpdate, "the words stay while Yawn looks away")
+        try await wait("is allowed") { flow.ending == .ready }
+        #expect(flow.isUpdate, "nor do they change once it is done")
+    }
+
     @Test func goingBackAndSkippingAgainEndsHere() async throws {
         let fake = fake([.claude: .notNeeded, .codex: .waiting])
         fake.results[.codex] = [.needsYou("Allow Yawn.")]

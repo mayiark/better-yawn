@@ -1085,7 +1085,7 @@ private extension HelperSleepBlocker {
         let installer = FakeInstaller(.ready), blocker = HelperSleepBlocker(installer: installer, link: link)
         await link.set(version: HelperWire.version - 1)
         try await blocker.setBlocked(true)
-        #expect(await blocker.status() == .notInstalled)
+        #expect(await blocker.status() == .outdated)
         try await blocker.prepare()
         #expect(installer.calls == ["install"])
         #expect(await blocker.status() == .ready, "the new one is in, even before the next hold")
@@ -1101,7 +1101,7 @@ private extension HelperSleepBlocker {
         await link.set(version: HelperWire.version - 1)
         try await blocker.setBlocked(true)
         await #expect(throws: HelperError.cancelled) { try await blocker.prepare() }
-        #expect(await blocker.status() == .notInstalled)
+        #expect(await blocker.status() == .outdated)
         #expect(await link.sent == [.hold])
     }
 
@@ -1147,7 +1147,7 @@ private extension HelperSleepBlocker {
         try await blocker.prepare()
         #expect(installer.calls.isEmpty)
         await link.set(version: HelperWire.version - 1)
-        #expect(await blocker.status() == .notInstalled)
+        #expect(await blocker.status() == .outdated)
         try await blocker.prepare()
         #expect(installer.calls == ["install"])
     }

@@ -120,7 +120,7 @@ struct SetupView: View {
             failure(problem)
         } else {
             Screen {
-                title("Let Yawn keep your Mac awake")
+                title(flow.isUpdate ? MenuWords.update : "Let Yawn keep your Mac awake")
                 text(Account.setup(isAdmin: flow.isAdmin))
                 buttons {
                     main("Enter password") { flow.enterPassword() }
@@ -238,8 +238,9 @@ struct SetupView: View {
 
     private var notAllowed: some View {
         Screen {
-            title("Yawn can’t keep your Mac awake yet")
-            text("Your Mac will sleep when you close the lid, even if an agent is working.")
+            title(flow.isUpdate ? MenuWords.update : "Yawn can’t keep your Mac awake yet")
+            text(flow.isUpdate ? "Until then, the old one keeps your Mac awake while an agent is working."
+                : "Your Mac will sleep when you close the lid, even if an agent is working.")
             buttons {
                 main("Enter password") { flow.enterPassword() }
                 Button("Done", action: onClose).buttonStyle(QuietButton())

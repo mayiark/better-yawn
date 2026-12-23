@@ -57,7 +57,7 @@ public actor HelperSleepBlocker: SleepBlocking {
         guard status == .ready else { return status }
         switch await check() {
         case .works: return .ready
-        case .old: return .notInstalled
+        case .old: return .outdated
         case .silent: return .unavailable("Yawn's helper is installed but isn't answering.")
         }
     }

@@ -3,6 +3,7 @@ import Testing
 import YawnCore
 @testable import Yawn
 @testable import YawnPower
+@testable import YawnUI
 
 // Nothing here touches the real Mac.
 
@@ -177,8 +178,9 @@ private let silent = BlockerStatus.unavailable("Not answering.")
 }
 
 private struct Installed: HelperInstalling {
+    var error: HelperError?
     func status() -> BlockerStatus { .ready }
-    func install() async throws {}
+    func install() async throws { if let error { throw error } }
     func remove() async throws {}
     func leftovers() -> Bool { true }
 }
@@ -202,5 +204,33 @@ private actor OldHelper: HelperLinking {
         #expect(sent.contains(.hold) && !sent.drop { $0 != .hold }.contains(.release), "the old helper goes on until then")
     }
     #expect(found == .yawn(.password))
+    mac.end()
+}
+
+/// Cancel, or a password that changes nothing. The old helper goes on, so nothing may say that the Mac falls asleep.
+@MainActor @Test(arguments: [HelperError.cancelled, .macOSRefused]) func anOldHelperWorksUntilItIsReplaced(error: HelperError) async {
+    let mac = Launches(), old = OldHelper()
+    mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(error: error), link: old, keepLink: old))
+    mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+    _ = await mac.popUp(within: 2) { app in
+        for _ in 0..<1000 where await !old.sent.contains(.hold) { try? await Task.sleep(for: .milliseconds(2)) }
+        for _ in 0..<2 {
+            #expect(app.helperIsOutdated && app.steps[.keepAwake] != .done && app.status.decision == .hold(.agentsWorking))
+            #expect(app.menuLook.face == .work && app.menuLook.words != .password)
+            #expect(SetupFlow(controller: app, page: .finish).isUpdate)
+            await app.run(.keepAwake)
+        }
+        #expect(await old.sent.drop { $0 != .hold }.allSatisfy { $0 == .hold })
+    }
+    mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(), link: old, keepLink: old))
+    mac.mac = Mac()
+    mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+    let before = await old.sent.count
+    _ = await mac.popUp(within: 2) { app in
+        for _ in 0..<1000 where await old.sent.dropFirst(before).last != .hold { try? await Task.sleep(for: .milliseconds(2)) }
+        #expect(app.helperIsOutdated)
+        await app.run(.keepAwake)
+        #expect(!app.helperIsOutdated && app.steps[.keepAwake] == .done)
+    }
     mac.end()
 }

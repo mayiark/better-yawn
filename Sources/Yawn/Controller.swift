@@ -80,6 +80,7 @@ struct NoPhone: PhoneLinking {
 @MainActor @Observable final class Controller: YawnControlling {
     private(set) var steps: [SetupStep: StepState] { didSet { stepsChanged() } }
     @ObservationIgnored let popUps: PopUpKeeper?
+    private(set) var helperIsOutdated = false
     private(set) var phoneLink: URL?
     private(set) var phoneIsPaired = false
     private(set) var phoneIsTaken = false
@@ -446,13 +447,19 @@ struct NoPhone: PhoneLinking {
 
     private func state(of step: SetupStep) async -> StepState {
         switch step {
-        case .keepAwake: return await pieces.blocker.status() == .ready ? .done : .waiting
+        case .keepAwake: return await lookAtHelper() == .ready ? .done : .waiting
         case .claude: return hookState(.claude)
         case .codex: return hookState(.codex)
         case .phone:
             guard let phone = pieces.phone else { return .notNeeded }
             return phone.link.isPaired && coordinator.heardFromPhone ? .done : .waiting
         }
+    }
+
+    private func lookAtHelper() async -> BlockerStatus {
+        let found = await pieces.blocker.status()
+        if helperIsOutdated != (found == .outdated) { helperIsOutdated.toggle() }
+        return found
     }
 
     private func hookState(_ agent: AgentKind) -> StepState {
@@ -512,14 +519,14 @@ struct NoPhone: PhoneLinking {
     }
 
     private func setUpBlocker() async throws {
-        try await prepareBlocker()
+        do { try await prepareBlocker() } catch { _ = await lookAtHelper(); throw error }
         var silent = 0
         while true {
-            switch await pieces.blocker.status() {
+            switch await lookAtHelper() {
             case .ready:
                 show(.done, for: .keepAwake)
                 return coordinator.recheck(blockerWorks: true)
-            case .notInstalled, .unavailable:
+            case .notInstalled, .outdated, .unavailable:
                 // A new helper may need a moment to start. Trying again could ask for the password, so the user decides.
                 silent += 1
                 if silent > 8 { throw SetupProblem.helperSilent }

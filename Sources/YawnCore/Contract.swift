@@ -47,6 +47,8 @@ public protocol HookInstalling: Sendable {
 public enum BlockerStatus: Equatable, Sendable {
     case ready
     case notInstalled
+    /// From an earlier Yawn. It still works, and `prepare` replaces it.
+    case outdated
     case unavailable(String)
 }
 
@@ -208,6 +210,8 @@ public enum PhoneTrouble: Sendable {
     /// Whether Yawn sends this Mac's model once a day. Nil if this copy never does.
     var sharesModel: Bool? { get set }
     var steps: [SetupStep: StepState] { get }
+    /// Yawn was updated, and its helper needs the password for that too. Until then the old one does the work.
+    var helperIsOutdated: Bool { get }
     /// The link behind the iPhone QR code, once there is one.
     var phoneLink: URL? { get }
     /// Whether this Mac has keys for an iPhone button.
