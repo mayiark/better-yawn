@@ -101,6 +101,10 @@ import YawnCore
         }
         #expect(titles(controller()) == ["Settings", "Quit Yawn"])
         #expect(titles(controller(.init(), [.codex: .waiting])) == ["Finish setup", "Settings", "Quit Yawn"])
+        for step in [StepState.waiting, .needsYou(""), .failed("")] {
+            #expect(titles(controller(.init(), [.phone: step])) == ["Settings", "Quit Yawn"], "an iPhone is extra")
+            #expect(titles(controller(.init(), [.phone: step, .claude: .needsYou("")])).first == "Finish setup")
+        }
         #expect(titles(controller(.init(), [.keepAwake: .failed("")])) == ["Enter password", "Finish setup", "Settings", "Quit Yawn"])
         let off = controller()
         off.settings.enabled = false

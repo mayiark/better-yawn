@@ -146,7 +146,7 @@ import YawnCore
         flow.start()
         try await wait("reaches the iPhone") { flow.page == .phone && fake.steps[.phone] == .needsYou("Scan.") }
         flow.skip()
-        #expect(flow.page == .finish && fake.needsSetup)
+        #expect(flow.page == .finish && !fake.needsSetup, "it is optional")
         let second = SetupFlow(controller: fake, pace: quick)
         second.start()
         #expect(second.page == .phone && second.stars == [.password, .agents])

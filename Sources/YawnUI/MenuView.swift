@@ -132,7 +132,8 @@ struct MenuCardView: View, @preconcurrency Equatable {
 }
 
 extension YawnControlling {
-    var needsSetup: Bool { steps.values.contains { $0 != .done && $0 != .notNeeded } }
+    /// Yawn works without an iPhone, and Settings offers it.
+    var needsSetup: Bool { steps.contains { $0 != .phone && $1 != .done && $1 != .notNeeded } }
 
     /// macOS never got the password, or the helper it was for is gone.
     var needsPassword: Bool {
