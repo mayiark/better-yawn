@@ -115,7 +115,8 @@ struct SessionTracker {
             }
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
             if running ?? 0 == 0, item.process.map({ newest[$0.pid] != session.id || quietTime($0.pid, busyAgent) > 3600 }) ?? true {
-                if min(silent, clock.age(of: last)) > 2 * 3600 { continue }
+                // A question stays, or its answer would be noticed late and the closed Mac might be asleep by then. A day is enough, and only while its agent runs.
+                if min(silent, clock.age(of: last)) > (session.question == nil || item.process == nil ? 2 : 24) * 3600 { continue }
                 // No event ever came to say the turn ended: Claude has none for some cases, and hooks can fail.
                 if silent > 3600 {
                     session.runningCommands = 0

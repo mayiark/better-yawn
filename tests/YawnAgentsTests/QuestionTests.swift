@@ -60,6 +60,21 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
     #expect(Clock.read().now.awake - now.now.awake < 10)     // the next look for any other reason comes after 15 s or a minute
 }
 
+/// While it is listed, Yawn looks every 2 seconds and so notices the answer.
+@Test(arguments: [true, false]) func aQuestionStaysForADay(processKnown: Bool) {
+    func unknown(_ event: AgentEvent) -> AgentEvent { var event = event; event.pid = nil; event.started = nil; return event }
+    var tracker = SessionTracker(), listed: [Double] = []
+    for hours in stride(from: 0.0, to: 30, by: 0.05) {
+        let now = hours * 3600, clock = Clock(now: Moment(time: 1_000_000 + now, total: 7000 + now, awake: 5000 + now), boot: "b")
+        let sessions = tracker.sessions(events: [event("UserPromptSubmit", 0), event("PermissionRequest", 0)].map { processKnown ? $0 : unknown($0) },
+                                        processes: processKnown ? [AgentProcess(agent: .claude, pid: 7, started: 1)] : [],
+                                        hooked: [.claude], clock: clock)
+        if sessions.first?.question != nil { listed.append(hours) }
+    }
+    let hours = processKnown ? 24.0 : 2         // the agent may be long gone
+    #expect(listed.last.map { abs($0 - hours) < 0.1 } ?? false)
+}
+
 /// Subagents send the same events as the chat itself, in the same session.
 @Suite struct SubagentQuestionTests {
     /// The question that is listed 100 seconds in, and whether the session counts as working.
