@@ -28,6 +28,7 @@ Only waking from the iPhone uses it. It never gets the key, so it can't make up 
 
 - It sees your internet address, when your Mac is connected, when you wake it, and your Mac's answer: whether it stays awake, the battery, whether it's charging, which agents work and why it last slept.
 - It stores when the last wakes came and their random numbers, and deletes them an hour after the last one. Cloudflare, where it runs, can bring such data back for up to 30 days.
+- Yawn's server doesn't save your internet address. But Cloudflare keeps samples of the requests for up to 31 days, and whoever runs the server can look through them, also by internet address.
 - A hacked server could hold a wake back, deliver it later, or disturb your Mac's sleep.
 
 It never gets your chats, code or passwords. The details are in [docs/relay-protocol.md](docs/relay-protocol.md).

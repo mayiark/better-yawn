@@ -10,7 +10,7 @@
   "routes": [{ "pattern": "count.getyawn.dev", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
-  // No request logs are kept.
+  // The server keeps no request logs. Cloudflare still keeps samples of what comes to the domain, see docs/relay-protocol.md.
   "observability": { "enabled": false },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Counts"] }],
   "durable_objects": { "bindings": [{ "name": "COUNTS", "class_name": "Counts" }] },

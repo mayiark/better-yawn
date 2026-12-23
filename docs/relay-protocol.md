@@ -97,9 +97,9 @@ A `wake` keeps the Mac awake for the usual time, or starts that time again if it
 ## What the server stores and sees
 
 - **Stored**, under the Mac's private name: when its latest wakes came, at most 60, and their nonces. It is deleted an hour after the last wake. Cloudflare keeps a history of such storage for up to 30 days, so it may still be possible to bring it back.
-- **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address. While a wake waits for its answer, at most 20 s, it stays with the open line to the iPhone.
+- **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, what iOS adds to a request by itself, such as its version, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address. While a wake waits for its answer, at most 20 s, it stays with the open line to the iPhone.
 - **In test mode** it also stores the planned wakes and when connections opened and closed, for a day.
-- Cloudflare carries the traffic and sees what any host sees. Whoever runs the server gets totals from Cloudflare, such as the number of requests, and could watch requests live or change the code. That's why `K` never goes there.
+- Cloudflare carries the traffic and sees what any host sees. For a domain of one's own, like Yawn's, it also [keeps samples of the requests](https://developers.cloudflare.com/waf/analytics/security-analytics/) for up to 31 days. Whoever runs the server can look through those, also by internet address, gets totals such as the number of requests, and could watch requests live or change the code. That's why `K` never goes there.
 
 ## What a stranger could do
 

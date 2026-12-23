@@ -1,6 +1,7 @@
 // Counts Macs that use Yawn: how many messages came per day, model and version, and how many of them were the first from
 // an installation. Only the day is kept, not the time. But Cloudflare can bring back older states of this storage for up to
-// 30 days, and they show roughly when a message came. There is no way to read the numbers from outside.
+// 30 days, and they show roughly when a message came. It also keeps samples of the requests to this address for up to 31 days,
+// which can be searched by internet address. There is no way to read the numbers from outside.
 import { DurableObject } from "cloudflare:workers";
 import { limitKey, networkKey } from "../../relay/src/protocol.js";
 
