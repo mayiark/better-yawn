@@ -25,7 +25,7 @@ extension Pieces {
         var reachable: Pieces.KeepReachable?
         if let link = phone?.link {
             reachable = { tell in
-                await keepReachable(link.liveConnections().map { PhoneConnection($0) }, tell: tell) { connection in
+                await keepReachable(link.liveConnections().map { PhoneConnection($0) }, isOn: SleepNetwork.isOn, tell: tell) { connection in
                     do { try await helper.keep(connection) } catch { macOSLog("helper: \(error)"); throw error }
                 }
             }
@@ -103,9 +103,9 @@ enum PhoneConnection: Equatable {
 
 /// Tells the helper about every new connection of the iPhone link. There only is one while an iPhone is paired and may
 /// wake this Mac. Asks again every minute, because the helper may have been restarted, updated or installed since, and
-/// sooner if it failed. `tell` hears what keeps the iPhone from waking this Mac, or nil once the helper has the connection.
+/// sooner if it failed. `isOn` says whether macOS keeps connections at all. `tell` hears what keeps the iPhone from waking this Mac, or nil once the helper has the connection.
 func keepReachable<Connections: AsyncSequence>(_ connections: Connections, clock: any TimeKeeping = SystemClock(),
-                   tell: @escaping @Sendable (PhoneTrouble?) async -> Void,
+                   isOn: @escaping @Sendable () -> Bool, tell: @escaping @Sendable (PhoneTrouble?) async -> Void,
                    _ keep: @escaping @Sendable (KeptConnection?) async throws -> Void) async
 where Connections.Element == PhoneConnection {
     var asking: Task<Void, Never>?
@@ -122,7 +122,7 @@ where Connections.Element == PhoneConnection {
             }
             while !Task.isCancelled {
                 var worked = false, trouble: PhoneTrouble? = .helper
-                do { try await keep(usable); (worked, trouble) = (true, nil) } catch HelperError.refused { trouble = .macOS } catch HelperError.notOnScreen {
+                do { try await keep(usable); worked = isOn(); trouble = worked ? nil : .macOS } catch HelperError.refused { trouble = .macOS } catch HelperError.notOnScreen {
                     // The helper wouldn't do it for this user now, whatever macOS says. Nobody is looking either.
                     trouble = nil
                 } catch {}

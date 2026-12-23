@@ -30,3 +30,7 @@ import Testing
         #expect(SleepNetwork.canKeep(name) == isThere, "\(name)")
     }
 }
+
+@Test func aMacOSThatCannotSayCountsAsOn() {
+    #expect(SleepNetwork.isOn(asking: "NoSuchCallInMacOS"))
+}

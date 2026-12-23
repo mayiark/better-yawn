@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import YawnCore
 import YawnPower
@@ -47,7 +48,7 @@ private func until(_ done: () async -> Bool) async -> Bool {
     let first = try connection(50_001), second = try connection(50_002)
     let (stream, input) = AsyncStream<PhoneConnection>.makeStream(), helper = Helper(), clock = FastClock()
     await helper.set(works ? nil : CancellationError())
-    let task = Task { await keepReachable(stream, clock: clock, tell: { _ in }) { try await helper.keep($0) } }
+    let task = Task { await keepReachable(stream, clock: clock, isOn: { true }, tell: { _ in }) { try await helper.keep($0) } }
     for quick in [.none, .usable(second), .none, .usable(first)] as [PhoneConnection] { input.yield(quick); try await Task.sleep(for: .milliseconds(1)) }
     #expect(await until { await helper.asked.filter { $0 == first }.count >= 3 }, "it asks again now and then")
     input.yield(.usable(second))
@@ -73,8 +74,8 @@ private func until(_ done: () async -> Bool) async -> Bool {
 }
 
 @Test func itSaysWhatIsInTheWay() async throws {
-    let (stream, input) = AsyncStream<PhoneConnection>.makeStream(), helper = Helper(), heard = Heard()
-    let task = Task { await keepReachable(stream, clock: FastClock(), tell: { await heard.hear($0) }) { try await helper.keep($0) } }
+    let (stream, input) = AsyncStream<PhoneConnection>.makeStream(), helper = Helper(), heard = Heard(), isOn = OSAllocatedUnfairLock(initialState: true)
+    let task = Task { await keepReachable(stream, clock: FastClock(), isOn: { isOn.withLock { $0 } }, tell: { await heard.hear($0) }) { try await helper.keep($0) } }
     func says(_ trouble: PhoneTrouble?, _ what: Comment) async {
         let before = await heard.all.count
         #expect(await until { await heard.has(trouble, after: before) }, what)
@@ -91,6 +92,11 @@ private func until(_ done: () async -> Bool) async -> Bool {
     await says(.macOS, "macOS said no")
     await helper.set(HelperError.notOnScreen)
     await says(nil, "another user is on screen, which says nothing about waking")
+    await helper.set(nil)
+    isOn.withLock { $0 = false }
+    await says(.macOS, "switched off in macOS, and the helper can't tell")
+    isOn.withLock { $0 = true }
+    await says(nil, "switched on again")
     task.cancel()
     await task.value
 }

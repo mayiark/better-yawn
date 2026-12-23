@@ -16,6 +16,20 @@ public enum SleepNetwork {
                                                IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) != nil
     }
 
+    /// False if macOS will drop every connection when the Mac sleeps, as after `pmset tcpkeepalive 0`. This is the question it
+    /// asks itself then. The answer can be no for a moment while macOS has no connection to Apple.
+    /// In a public library but in none of its headers, so it is looked up at run time. Without it nothing is said.
+    public static func isOn() -> Bool { isOn(asking: "IOPlatformCopyFeatureActive") }
+
+    static func isOn(asking name: String) -> Bool {
+        typealias Ask = @convention(c) (CFString, UnsafeMutablePointer<Unmanaged<CFTypeRef>?>) -> IOReturn
+        let everywhere = UnsafeMutableRawPointer(bitPattern: -2)    // RTLD_DEFAULT
+        guard let ask = dlsym(everywhere, name).map({ unsafeBitCast($0, to: Ask.self) }) else { return true }
+        var answer: Unmanaged<CFTypeRef>?
+        guard ask("TCPKeepAliveDuringSleep" as CFString, &answer) == kIOReturnSuccess, let answer else { return true }
+        return answer.takeRetainedValue() as? Bool ?? true
+    }
+
     /// The names of the networks, like en0, on which this Mac has this IPv4 address.
     static func interfaces(with address: String) -> [String] {
         var wanted = in_addr(), first: UnsafeMutablePointer<ifaddrs>?
