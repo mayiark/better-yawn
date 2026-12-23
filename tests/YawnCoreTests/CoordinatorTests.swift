@@ -289,7 +289,9 @@ private struct FakeSensors: MacSensing {
         await w.workWithLidClosed()
         await w.agent(nil)
         #expect(w.phone.checks == 1 && w.blocker.count(.release) == 0)
-        await w.wait(3)
+        await w.wait(4)
+        #expect(w.blocker.count(.release) == 0, "a dead connection is only found now")
+        await w.wait(1)
         #expect(w.blocker.calls.suffix(2) == [.release, .sleep] && w.phone.checks == 1)
     }
 

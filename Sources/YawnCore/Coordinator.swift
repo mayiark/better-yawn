@@ -170,8 +170,9 @@ public struct SystemClock: TimeKeeping {
     private static let heatMustLast = 60.0
     /// On battery with the lid closed, there is no point in waiting longer for an iPhone that can't get through.
     private static let longestOffline = 300.0
-    /// A dead connection is found within 2 s, and usually repaired in the next one.
-    private static let timeToCheckPhone = 3.0
+    /// A dead connection is found after 4 s, and usually repaired in the next one. Not longer, because the last renewal may
+    /// be 8 s ago, and the blocker's own limit is 15 s.
+    private static let timeToCheckPhone = 5.0
 
     public init(agents: any AgentMonitoring, phone: any PhoneLinking, sensors: any MacSensing, blocker: any SleepBlocking,
                 clock: any TimeKeeping = SystemClock(), file: URL = Coordinator.defaultFile) {
