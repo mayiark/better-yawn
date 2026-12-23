@@ -444,8 +444,7 @@ private struct PhonePartRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(Bare())
-        .allowsHitTesting(!isNow && !works)
-        .focusable(!isNow && !works)
+        .disabled(isNow || works)       // `focusable` would make every row two stops for Tab
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(part.rawValue + 1). \(([text] + details).joined(separator: " "))")
         .accessibilityAddTraits(isNow ? .isSelected : .isButton)
