@@ -1228,6 +1228,23 @@ extension SessionTracker {
         #expect(FileManager.default.createFile(atPath: file.path, contents: Data(), attributes: [.posixPermissions: mode]))
     }
 
+    @Test func knowsWhenCodexWasUpdated() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        #expect(finder(box).codexUpdated() == nil)
+        let app = box.root.appending(path: "ChatGPT.app"), program = app.appending(path: "Contents/Resources/codex")
+        let version = box.root.appending(path: "home/versions/1/codex"), link = box.root.appending(path: "home/.local/bin/codex"), long = Date(timeIntervalSince1970: 1000)
+        for file in [program, version] {
+            try add(file)
+            try FileManager.default.setAttributes([.modificationDate: long, .creationDate: long], ofItemAtPath: file.path)     // as in a download
+        }
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: version)
+        #expect(abs(try #require(finder(box).codexUpdated()).timeIntervalSinceNow) < 60, "the command")
+        try FileManager.default.removeItem(at: link)
+        #expect(finder(box).codexUpdated() == nil)
+        #expect(abs(try #require(finder(box, apps: ["com.openai.codex": [app]]).codexUpdated()).timeIntervalSinceNow) < 60, "the one in ChatGPT")
+    }
+
     @Test(arguments: [
         "home/.local/bin", "home/.claude/local", "root/opt/homebrew/bin", "root/usr/local/bin", "root/opt/local/bin", "home/.npm-global/bin",
         "home/.bun/bin", "home/Library/pnpm", "home/Library/pnpm/bin", "home/.yarn/bin", "home/.cargo/bin", "home/.volta/bin",

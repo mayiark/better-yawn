@@ -27,8 +27,10 @@ public struct AgentMonitor: AgentMonitoring {
     var tellsInterrupts: @Sendable (AgentKind) -> Bool = { _ in true }
     /// Since when an agent that starts should send events.
     var installed: @Sendable (AgentKind) -> Date? = { _ in nil }
-    /// Told whether events arrive from an agent. Gives back whether that is news.
-    var note: @Sendable (_ agent: AgentKind, _ heard: Bool) -> Bool = { _, _ in false }
+    /// When an agent was last updated, if its events may be different since then.
+    var updated: @Sendable (AgentKind) -> Date? = { _ in nil }
+    /// Told whether events arrive from an agent, at least since it was `updated`. Gives back whether that is news.
+    var note: @Sendable (_ agent: AgentKind, _ heard: Bool, _ updated: Date?) -> Bool = { _, _, _ in false }
     /// Called once an hour, the first time after an hour.
     var hourly: @Sendable () -> Void = {}
 
@@ -36,6 +38,7 @@ public struct AgentMonitor: AgentMonitoring {
         self.init(paths: hooks.paths, pace: Pace(), hooksWork: { hooks.status(of: $0) == .installed }, processes: ProcessSnapshot.now)
         tellsInterrupts = hooks.tellsInterrupts
         installed = hooks.installed
+        updated = hooks.updated
         note = hooks.note
         hourly = hooks.followClaudeCode
     }
@@ -66,6 +69,7 @@ private final class Watch: @unchecked Sendable {
     private var folders: [URL: (source: DispatchSourceFileSystemObject, inode: UInt64)] = [:]
     private var tracker = SessionTracker(), previous: [AgentSession]?, reported = 0.0
     private var hooked: Set<AgentKind> = [], checkedHooks = -Double.infinity, worked: [AgentKind: Double] = [:], lastHour: Double?
+    private var updated: [AgentKind: Date] = [:], checkedUpdates = -Double.infinity
     private var changed = false, lastLook = DispatchTime(uptimeNanoseconds: 0), stopped = false
 
     init(_ monitor: AgentMonitor, report: @escaping @Sendable ([AgentSession]) -> Void) {
@@ -114,9 +118,15 @@ private final class Watch: @unchecked Sendable {
         // The other way round, a new agent is only seen at the next look, which its event causes at once.
         let running = monitor.processes()
         let events = AgentEvent.readAndTidy(paths.events, clock, running)
-        for agent in Set(events.map(\.agent)) where monitor.note(agent, true) && monitor.hooksWork(agent) { hooked.insert(agent) }
+        if clock.now.total - checkedUpdates > 30 {
+            updated = Dictionary(uniqueKeysWithValues: AgentKind.allCases.compactMap { agent in monitor.updated(agent).map { (agent, $0) } })
+            checkedUpdates = clock.now.total
+        }
+        // One that has been running since before its update says nothing about the new version.
+        let telling = events.filter { ($0.started ?? $0.time) > updated[$0.agent]?.timeIntervalSince1970 ?? 0 }
+        for agent in Set(telling.map(\.agent)) where monitor.note(agent, true, updated[agent]) && monitor.hooksWork(agent) { hooked.insert(agent) }
         let current = tracker.sessions(events: events, processes: running, hooked: hooked, clock: clock)
-        for agent in tracker.unheard where monitor.note(agent, false) { hooked.remove(agent) }
+        for agent in tracker.unheard where monitor.note(agent, false, updated[agent]) { hooked.remove(agent) }
         if current != previous || clock.now.awake - reported >= pace.report {
             report(current); previous = current; reported = clock.now.awake
         }

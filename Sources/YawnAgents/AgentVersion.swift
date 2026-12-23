@@ -54,3 +54,16 @@ extension AgentFinder {
         name.range(of: "claude-code-").flatMap { AgentVersion(name[$0.upperBound...]) }
     }
 }
+
+extension AgentFinder {
+    /// When one of the Codex programs here was last put in place. Their versions would only be known by running them.
+    func codexUpdated() -> Date? {
+        let commands = folders().map { $0.appending(path: "codex") }.filter(isProgram)
+        let programs = commands + commands.map { $0.resolvingSymlinksInPath() } + [app(of: .codex).flatMap(CodexPlugin.program(in:))].compactMap { $0 }
+        return programs.compactMap { program in
+            var info = stat()       // of a link itself, which may be all that changes
+            // Unlike the date of its content, this one can't come from the download.
+            return lstat(program.path, &info) == 0 ? Date(timeIntervalSince1970: Double(info.st_ctimespec.tv_sec)) : nil
+        }.max()
+    }
+}

@@ -88,6 +88,8 @@ public struct HookInstaller: HookInstalling {
     var claudeCode: @Sendable () -> AgentVersion? = { AgentFinder().oldestClaudeCode() }
     /// The Codex that adds the plugin. Nil if unknown.
     var codexVersion: @Sendable () -> AgentVersion? = { nil }
+    /// When Codex was last updated. Nil if unknown.
+    var codexUpdated: @Sendable () -> Date? = { nil }
 
     /// `program` is the YawnHook inside the app.
     public init(paths: AgentPaths = .standard(), program: URL) {
@@ -97,6 +99,7 @@ public struct HookInstaller: HookInstalling {
             try CodexPlugin.run(codex, arguments, home: paths.codex)
         }
         codexVersion = { find().flatMap(CodexPlugin.version) }
+        codexUpdated = { AgentFinder().codexUpdated() }
     }
 
     init(paths: AgentPaths, program: URL, codex: @escaping @Sendable ([String]) throws -> Void) {
@@ -120,17 +123,24 @@ public struct HookInstaller: HookInstalling {
     private func heard(_ agent: AgentKind) -> Bool? { (try? String(contentsOf: paths.heard(agent), encoding: .utf8)).map { $0 == "yes" } }
 
     /// Called when an event arrived, or when the agent worked without any. It may use another settings folder, or its
-    /// organization may only allow its own hooks. Once an event arrived, a missing one can have other reasons.
-    func note(_ agent: AgentKind, heard now: Bool) -> Bool {
-        guard heard(agent) != true, heard(agent) != now, now || settingsStatus(of: agent) == .installed else { return false }
+    /// organization may only allow its own hooks. Once an event arrived, a missing one can have other reasons, until the
+    /// agent is `updated`: a new version may use other names for its events, or want the approval again.
+    func note(_ agent: AgentKind, heard now: Bool, updated: Date? = nil) -> Bool {
+        var known = heard(agent)
+        if known == true, let updated, let noted = date(of: paths.heard(agent)), noted < updated { known = nil }
+        guard known != true, known != now, now || settingsStatus(of: agent) == .installed else { return false }
         return (try? Data((now ? "yes" : "no").utf8).write(to: paths.heard(agent), options: .atomic)) != nil
     }
 
-    /// Since when an agent that starts should tell Yawn what it does.
+    /// Since when an agent that starts should tell Yawn what it does. After an update, only the new version counts.
     func installed(_ agent: AgentKind) -> Date? {
-        let file = agent == .codex ? plugin.installedHooks : paths.record(agent)
-        return try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        date(of: agent == .codex ? plugin.installedHooks : paths.record(agent)).map { max($0, updated(agent) ?? $0) }
     }
+
+    /// Only for Codex. Claude Code keeps the names of its events, and never asks for an approval.
+    func updated(_ agent: AgentKind) -> Date? { agent == .codex ? codexUpdated() : nil }
+
+    private func date(of file: URL) -> Date? { try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date }
 
     private func settingsStatus(of agent: AgentKind) -> HookStatus {
         guard exists(paths.folder(agent)) else { return .agentMissing }

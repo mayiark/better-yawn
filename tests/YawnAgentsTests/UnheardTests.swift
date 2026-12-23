@@ -10,30 +10,40 @@ import YawnCore
     /// An agent that is busy and runs a command of 20 s every minute, for a number of commands. The Mac started 1000 s before.
     private struct Agent {
         var pid: pid_t, starts: Double, commands = 5, cpu = 0.02, parent: pid_t = 0, says = false
-        func at(_ t: Double) -> AgentProcess? {
+        func at(_ t: Double, _ kind: AgentKind) -> AgentProcess? {
             guard t >= starts else { return nil }
             let since = t - starts, number = Int(since / 60), runs = number >= 1 && number <= commands && since.truncatingRemainder(dividingBy: 60) < 20
-            return AgentProcess(agent: .claude, pid: pid, parent: parent, started: boot + starts, cpu: min(since, Double(commands + 1) * 60) * cpu,
+            return AgentProcess(agent: kind, pid: pid, parent: parent, started: boot + starts, cpu: min(since, Double(commands + 1) * 60) * cpu,
                                 commands: runs ? [.init(pid: pid * 100 + pid_t(number), started: 1000 + starts + Double(number) * 60, cpu: 0, listens: false)] : [])
         }
     }
 
-    private func isUnheard(_ agents: Agent..., installed: Double? = 0) -> Bool {
+    private func isUnheard(_ agents: Agent..., installed: Double? = 0, kind: AgentKind = .claude, for seconds: Double = 1800) -> Bool {
         var tracker = SessionTracker()
-        tracker.expected = installed.map { [.claude: Self.boot + $0] } ?? [:]
-        for t in stride(from: 0.0, through: 1800, by: 2) {
+        tracker.expected = installed.map { [kind: Self.boot + $0] } ?? [:]
+        for t in stride(from: 0.0, through: seconds, by: 2) {
             let clock = Clock(now: Moment(time: Self.boot + t, total: 1000 + t, awake: 1000 + t), boot: "b")
             let events = agents.filter { $0.says && t >= $0.starts + 5 }.map {
-                AgentEvent(agent: .claude, session: "\($0.pid)", event: "UserPromptSubmit", time: Self.boot + $0.starts + 5, total: 1005 + $0.starts,
+                AgentEvent(agent: kind, session: "\($0.pid)", event: "UserPromptSubmit", time: Self.boot + $0.starts + 5, total: 1005 + $0.starts,
                            awake: 1005 + $0.starts, boot: "b", pid: $0.pid, started: Self.boot + $0.starts)
             }
-            _ = tracker.sessions(events: events, processes: agents.compactMap { $0.at(t) }, hooked: [.claude], clock: clock)
+            _ = tracker.sessions(events: events, processes: agents.compactMap { $0.at(t, kind) }, hooked: [kind], clock: clock)
         }
-        return tracker.unheard == [.claude]
+        return tracker.unheard == [kind]
     }
 
     @Test func twoThatWorkWithoutAWordAreEnough() {
         #expect(isUnheard(Agent(pid: 1, starts: 100), Agent(pid: 2, starts: 300)))
+    }
+
+    /// Codex runs many chats in one process: the ChatGPT app always, and Terminal by default.
+    @Test func oneCodexWithManyCommandsIsEnough() {
+        #expect(isUnheard(Agent(pid: 1, starts: 100, commands: 40), kind: .codex, for: 2700))
+        #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 10), kind: .codex, for: 2700), "a few chats")
+        #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40, cpu: 0), kind: .codex, for: 2700), "nobody uses it")
+        #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40, says: true), kind: .codex, for: 2700))
+        #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40), installed: 100, kind: .codex, for: 2700), "it runs an older version")
+        #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40), for: 2700), "one Claude Code is one project")
     }
 
     @Test func noFalseAlarm() {
@@ -80,6 +90,38 @@ import YawnCore
         try hooks.uninstall(for: .claude)
         #expect(!FileManager.default.fileExists(atPath: place.paths.heard(.claude).path))
         #expect(!hooks.note(.claude, heard: false), "not set up")
+    }
+
+    /// After an update, Codex may want the approval again or use other names for its events. The old approval stays in its settings.
+    @Test func anUpdatedCodexHasToSaySomethingAgain() throws {
+        let place = try Place(), old = Date(timeIntervalSinceNow: -5000), update = Date(timeIntervalSinceNow: -1000), files = FileManager.default
+        var hooks = place.hooks; defer { place.remove() }
+        hooks.codexUpdated = { update }
+        #expect(hooks.updated(.claude) == nil && hooks.updated(.codex) == update)
+        // The same for both agents from here on, except that only Codex passes on a date.
+        #expect(hooks.note(.claude, heard: true))
+        #expect(!hooks.note(.claude, heard: false, updated: update), "an event came after the update")
+        try files.setAttributes([.modificationDate: old], ofItemAtPath: place.paths.heard(.claude).path)
+        #expect(!hooks.note(.claude, heard: false), "no update")
+        #expect(hooks.note(.claude, heard: true, updated: update) && !hooks.note(.claude, heard: false, updated: update), "it still works")
+        try files.setAttributes([.modificationDate: old], ofItemAtPath: place.paths.heard(.claude).path)
+        #expect(hooks.status(of: .claude) == .installed, "nobody has used it since")
+        #expect(hooks.note(.claude, heard: false, updated: update) && hooks.status(of: .claude) == .silent)
+    }
+
+    /// The new version may be silent while events of the old one still lie there.
+    @Test(arguments: [true, false]) func onlyTheNewVersionCounts(startedAfterwards: Bool) async throws {
+        let place = try Place(), now = Clock.read(), update = Date(timeIntervalSince1970: now.now.time - 1000); defer { place.remove() }
+        let event = AgentEvent(agent: .codex, session: "s", event: "Stop", time: now.now.time, total: now.now.total, awake: now.now.awake,
+                               boot: now.boot, pid: 7, started: now.now.time - (startedAfterwards ? 900 : 1100))
+        try JSONEncoder().encode(event).write(to: place.paths.events.appending(path: "codex_s_Stop.json"))
+        let hooks = place.hooks
+        var monitor = AgentMonitor(paths: place.paths, pace: .init(), hooksWork: { _ in true }, processes: { [] })
+        monitor.updated = { $0 == .codex ? update : nil }
+        monitor.note = hooks.note
+        var updates = monitor.sessions().makeAsyncIterator()
+        _ = await updates.next()
+        #expect(FileManager.default.fileExists(atPath: place.paths.heard(.codex).path) == startedAfterwards)
     }
 
     /// The first event counts at once, although Yawn had given up on them.

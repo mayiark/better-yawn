@@ -275,13 +275,16 @@ struct SessionTracker {
     }
 
     /// Only an agent in the middle of a turn runs commands while it is busy itself, and each turn begins with an event. Three
-    /// commands in each of two agents are enough. One could be in a project whose settings turn hooks off.
+    /// commands in each of two agents are enough. One could be in a project whose settings turn hooks off. All of Codex's
+    /// chats are often in one process, so there many commands over half an hour are enough too.
     private mutating func lookForSilentWork(_ agent: AgentKind, _ processes: [AgentProcess]) {
         guard let expected = expected[agent] else { silentWork[agent] = nil; unheard.remove(agent); return }
         for process in processes where process.started > expected + 60 && loads[Limit(pid: process.pid, share: busyAgent)]?.above != nil {
             silentWork[agent, default: [:]][process.started, default: []].formUnion(process.commands.map(\.started))
         }
-        if silentWork[agent, default: [:]].values.count(where: { $0.count >= 3 }) >= 2 { unheard.insert(agent) } else { unheard.remove(agent) }
+        let work = silentWork[agent, default: [:]].filter { $0.key > expected + 60 }.values     // the agent may have been updated since
+        let isEnough = work.count { $0.count >= 3 } >= 2 || agent == .codex && work.contains { $0.count >= 20 && $0.max()! - $0.min()! >= 1800 }
+        if isEnough { unheard.insert(agent) } else { unheard.remove(agent) }
     }
 
     /// Commands worth staying awake for. `silent` is how long ago the session's last event was, and

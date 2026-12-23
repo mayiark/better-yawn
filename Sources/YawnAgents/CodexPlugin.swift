@@ -217,9 +217,11 @@ struct CodexPlugin: Sendable {
     // MARK: Codex's program
 
     /// The one inside ChatGPT, or else the Terminal command.
-    static func program(_ agent: InstalledAgent?) -> URL? {
-        let inside = ["codex-cli/bin/codex", "codex"].compactMap { agent?.app?.appending(path: "Contents/Resources/" + $0) }
-        return inside.first { FileManager.default.isExecutableFile(atPath: $0.path) } ?? agent?.command
+    static func program(_ agent: InstalledAgent?) -> URL? { (agent?.app).flatMap(program(in:)) ?? agent?.command }
+
+    static func program(in app: URL) -> URL? {
+        ["codex-cli/bin/codex", "codex"].map { app.appending(path: "Contents/Resources/" + $0) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
     /// It prints "codex-cli 0.179.0". Runs in an empty folder, because Codex may leave files in its own even for this.
