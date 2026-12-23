@@ -55,7 +55,9 @@ private final class Hooks: HookInstalling, @unchecked Sendable {
     /// Work that may run Codex, and never belongs on the main thread. `slow` holds up `refresh`.
     var onMain: [String] = [], order: [String] = [], slow: DispatchSemaphore?
     private func note(_ work: String) { order.append(work); if Thread.isMainThread { onMain.append(work) } }
-    var states: [AgentKind: HookStatus] = [.claude: .notInstalled, .codex: .agentMissing]
+    /// Read on the main thread while `refresh` changes it on another.
+    var states: [AgentKind: HookStatus] { get { now.withLock { $0 } } set { now.withLock { $0 = newValue } } }
+    private let now = OSAllocatedUnfairLock<[AgentKind: HookStatus]>(initialState: [.claude: .notInstalled, .codex: .agentMissing])
     var afterInstall = HookStatus.installed, fails = false, looks = 0
     func status(of agent: AgentKind) -> HookStatus { looks += 1; return states[agent]! }
     func refresh() { slow?.wait(); note("refresh"); for agent in AgentKind.allCases where states[agent] == .outdated { states[agent] = .installed } }
