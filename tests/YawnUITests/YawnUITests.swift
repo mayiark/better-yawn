@@ -38,6 +38,13 @@ import YawnCore
         #expect(fake.finished)
     }
 
+    /// The pillow's line begins 349 from the left, and the window is 500 high.
+    @Test(arguments: [1, 1.1, 1.2, 1.3]) func theFirstScreenHasRoomForLargeText(scale: Double) {
+        let elements = Accessible.elements(Shots.setup(.welcome, shares: true, scale: scale)).filter { !$0.label.isEmpty }
+        #expect(elements.count == 4)
+        for element in elements { #expect(element.frame.maxX < 335 && element.frame.maxY < 490, "\(element.label)") }
+    }
+
     /// Nothing may be sent before someone read that and pressed the button.
     @Test func theFirstScreenSaysWhatIsSent() throws {
         let fake = fake(), flow = SetupFlow(controller: fake, pace: quick)
