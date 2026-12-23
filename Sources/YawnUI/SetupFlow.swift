@@ -41,6 +41,8 @@ import YawnCore
     private(set) var newKey = NewKey.none
     /// The agents this is about. Another one may be left out on purpose.
     private let wanted: [SetupStep]
+    /// Only the agents were asked for. What else is missing can wait, except for a helper that doesn't work at all.
+    private let isConnectAgain: Bool
     var asksAboutNewKey: Bool { (newKey == .asking || newKey == .wanted) && !movesOn }
     /// Closes the window. Only for `isPhoneAgain`, which has no last page.
     @ObservationIgnored var end: () -> Void = {}
@@ -67,6 +69,7 @@ import YawnCore
 
     init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome, phoneAgain: Bool = false, only: [AgentKind]? = nil) {
         wanted = [.claude, .codex].filter { only?.contains($0.agent) ?? true }
+        isConnectAgain = only != nil
         isPhoneAgain = phoneAgain
         mayMakeNewKey = phoneAgain && controller.phoneIsPaired
         self.controller = controller
@@ -111,7 +114,11 @@ import YawnCore
     }
 
     /// The pages with a progress star.
-    var pages: [Page] { isPhoneAgain ? [] : controller.steps[.phone] == .notNeeded ? [.password, .agents] : [.password, .agents, .phone] }
+    var pages: [Page] {
+        if isPhoneAgain { return [] }
+        let all: [Page] = controller.steps[.phone] == .notNeeded ? [.password, .agents] : [.password, .agents, .phone]
+        return all.filter { $0 == page || !canWait($0) }
+    }
 
     /// What went wrong on this page.
     var problem: String? {
@@ -265,7 +272,11 @@ import YawnCore
     // MARK: - Moving on
 
     /// An iPhone can't wake a Mac without the helper, so that page only comes after the password.
-    private func isNeeded(_ page: Page) -> Bool { isMissing(page) && (page != .phone || isDone(.keepAwake)) }
+    private func isNeeded(_ page: Page) -> Bool { isMissing(page) && (page != .phone || isDone(.keepAwake)) && !canWait(page) }
+
+    private func canWait(_ page: Page) -> Bool {
+        isConnectAgain && isMissing(page) && (page == .phone || page == .password && controller.oldHelperWorks)
+    }
 
     private func isMissing(_ page: Page) -> Bool {
         switch page {

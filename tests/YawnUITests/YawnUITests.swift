@@ -81,6 +81,39 @@ import YawnCore
         both.close()
     }
 
+    /// The iPhone may have been skipped on purpose, and an old helper works until it is replaced. Both stay offered at the end.
+    @Test(arguments: [false, true]) func connectingAgainIsOnlyAboutTheAgents(oldHelper: Bool) async throws {
+        let fake = fake(done: oldHelper ? [] : [.keepAwake])
+        fake.helperIsOutdated = oldHelper
+        let flow = SetupFlow(controller: fake, pace: quick, only: [.claude])
+        var pages: [SetupFlow.Page] = []
+        flow.start()
+        #expect(flow.pages == (oldHelper ? [.agents] : [.password, .agents]), "no star for what doesn't come")
+        try await wait("finishes") { if pages.last != flow.page { pages.append(flow.page) }; return flow.page == .finish }
+        #expect(pages == [.agents, .finish] && fake.ran == [.claude])
+        #expect(flow.ending == (oldHelper ? .notAllowed : .ready) && flow.isUpdate == oldHelper && flow.phone == .notYet)
+        if oldHelper {
+            flow.enterPassword()
+            try await wait("the password") { flow.page == .finish && flow.ending == .ready }
+        }
+        #expect(!fake.ran.contains(.phone))
+        flow.setUpPhone()
+        #expect(flow.page == .phone && flow.pages.contains(.phone))
+        try await wait("the iPhone") { flow.page == .finish && flow.phone == .works }
+        flow.close()
+    }
+
+    /// Without a helper that works, being connected is of no use.
+    @Test func connectingAgainWithoutAHelperAsksForThePassword() async throws {
+        let fake = fake(), flow = SetupFlow(controller: fake, pace: quick, only: [.claude])
+        flow.start()
+        #expect(flow.page == .password)
+        flow.enterPassword()
+        try await wait("finishes") { flow.page == .finish }
+        #expect(fake.ran == [.keepAwake, .claude] && flow.ending == .ready)
+        flow.close()
+    }
+
     @Test func cancellingGoesOnAndTheEndOffersItAgain() async throws {
         let fake = fake()
         fake.results[.keepAwake] = [.needsYou("Later."), .needsYou("Later."), .failed("No."), .done]
