@@ -155,8 +155,6 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var trouble: PhoneTrouble?
     @ObservationIgnored private var troubleLasts: Task<Void, Never>?
     @ObservationIgnored private var phoneCheck: Task<Void, Never>?
-    /// This setup made the iPhone's first keys.
-    @ObservationIgnored private var madePhoneKeys = false
     @ObservationIgnored private var forgetting: Task<Void, Never>?
     @ObservationIgnored private var afterWake: Task<Void, Never>?
     /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
@@ -201,6 +199,7 @@ struct NoPhone: PhoneLinking {
         watching = Task { await watchAgents() }
         popUps?.needWasSeen = { [weak self] in self?.wasSeen($0) }
         readLoginItem()
+        forgetUnusedKeys()
         await checkSteps()
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
         popUps?.start()
@@ -499,13 +498,14 @@ struct NoPhone: PhoneLinking {
     }
 
     /// Opening the iPhone's page makes keys. If the user leaves it before the first press, they go again, and Wake Mac on
-    /// the iPhone says to finish setup. After taking over from another Mac they stay: the iPhone has the shortcut already.
+    /// the iPhone says to finish setup. If Yawn quit on that page, they go when it opens again. After taking over from
+    /// another Mac they stay: the iPhone has the shortcut already.
     private func forgetUnusedKeys() {
-        guard madePhoneKeys, !coordinator.heardFromPhone, forgetting == nil, let link = pieces.phone?.link, removal == .no,
+        guard coordinator.madePhoneKeys, !coordinator.heardFromPhone, forgetting == nil, let link = pieces.phone?.link, removal == .no,
               running[.phone, default: 0] == 0, !phoneStepIsOpen else { return }
         forgetting = Task {
             // If a press came first after all, `checkForAWhile` notices it once the coordinator has heard of it.
-            if (try? await link.unpairIfUnused()) == true { madePhoneKeys = false }
+            if (try? await link.unpairIfUnused()) == true { coordinator.madePhoneKeys = false }
             forgetting = nil
             readPairing()
         }
@@ -673,7 +673,7 @@ struct NoPhone: PhoneLinking {
             let isFirst = !phone.link.isPaired
             try await phone.link.pairIfNeeded(replacing: replacing, newKey: newKey)
             // Only presses with these keys count. A new Mac may have got the old one's settings, with a press in them.
-            if replacing || isFirst { coordinator.forgetPhone(); madePhoneKeys = !replacing }
+            if replacing || isFirst { coordinator.forgetPhone(); coordinator.madePhoneKeys = !replacing }
             if phoneStepIsOpen { since = pieces.clock.now }
             phoneIsTaken = false
             keyIsMissing = false

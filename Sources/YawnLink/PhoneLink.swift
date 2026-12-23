@@ -158,8 +158,9 @@ public final class PhoneLink: PhoneLinking {
         try await inOrder { [self] in
             // Decided together with `handle`: a press either came first and keeps the keys, or gets no answer.
             let (isUsed, check) = state.withLock { state in
-                let check = state.check
-                guard check?.hasAccepted != true else { return (true, check) }
+                // Not read yet if Yawn was only just opened.
+                let check = state.check ?? MessageCheck(saved: try? Data(contentsOf: history), now: clock.now())
+                guard !check.hasAccepted else { return (true, check) }
                 state.check = nil
                 return (false, check)
             }

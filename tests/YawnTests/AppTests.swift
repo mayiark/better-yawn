@@ -637,6 +637,47 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// Yawn quits, or the Mac restarts, while the iPhone's page is open.
+    @Test(arguments: [false, true]) func quittingOnTheIPhonePageLeavesNoKeysEither(tookOver: Bool) async {
+        let first = World(), phone = Phone()
+        (first.phone, phone.isFree) = (phone, !tookOver)
+        await first.app.start()
+        if tookOver { first.app.replaceOtherMac() }
+        let run = Task { await first.app.run(.phone) }
+        #expect(await first.until { phone.isPaired && first.needsYou(.phone) })
+        await first.app.stop()
+        #expect(phone.isPaired)
+        let next = World(folder: first.folder)
+        next.phone = phone
+        await next.app.start()
+        if tookOver {
+            try? await Task.sleep(for: .milliseconds(50))
+            #expect(phone.isPaired, "its iPhone has the shortcut already")
+        } else {
+            #expect(await next.until { !phone.isPaired })
+        }
+        await next.app.stop()
+        run.cancel(); await run.value
+        await first.end()
+    }
+
+    @Test func quittingAfterAPressKeepsTheKeys() async {
+        let first = World(), phone = Phone()
+        (first.phone, phone.isFree) = (phone, true)
+        await first.app.start()
+        let run = Task { await first.app.run(.phone) }
+        #expect(await first.until { first.needsYou(.phone) })
+        phone.press()
+        await run.value
+        await first.app.stop()
+        let next = World(folder: first.folder)
+        next.phone = phone
+        await next.app.start()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(phone.isPaired && next.app.phoneIsPaired)
+        await next.app.stop(); await first.end()
+    }
+
     /// The press and the click on "Not now" at the same moment.
     @Test(arguments: [true, false]) func aPressJustBeforeSkippingCounts(fromSettings: Bool) async {
         let w = World(), phone = Phone()

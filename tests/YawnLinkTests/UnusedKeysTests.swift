@@ -64,6 +64,19 @@ private final class MemoryStore: SecretStore {
         await link.stop()
     }
 
+    /// Yawn quit in between, and hasn't connected again yet.
+    @Test(arguments: [true, false]) func aPressBeforeYawnWasOpenedAgainKeepsThemToo(pressed: Bool) async throws {
+        let secrets = try await pair()
+        if pressed {
+            press(secrets)
+            try await until("a press") { presses == 1 }
+        }
+        await link.stop()
+        let next = try PhoneLink(relay: relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: MemoryStore())
+        #expect(try await next.unpairIfUnused() == !pressed)
+        #expect(FileManager.default.fileExists(atPath: file.path) == pressed && store.load() == (pressed ? secrets : nil))
+    }
+
     /// The iPhone must not hear that it worked when its keys are on their way out.
     @Test func aPressWhileTheyGoGetsNoAnswer() async throws {
         let secrets = try await pair(), gate = Gate()

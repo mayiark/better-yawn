@@ -40,6 +40,12 @@ public struct SystemClock: TimeKeeping {
     /// When a press last arrived since Yawn was opened.
     @ObservationIgnored public private(set) var lastPress: Date?
 
+    /// Whether setup made the iPhone's first keys. Until a press arrives, they are only good for setting it up.
+    public var madePhoneKeys: Bool {
+        get { saved.madePhoneKeys }
+        set { saved.madePhoneKeys = newValue }
+    }
+
     /// Whether opening at login was already turned on once. After that it is the user's choice, so Yawn leaves it alone.
     public var loginItemWasSet: Bool {
         get { saved.loginItemWasSet }
@@ -655,6 +661,7 @@ public struct SystemClock: TimeKeeping {
         /// `timeAsleep` when Yawn last looked. It starts again at 0 with the Mac.
         var asleep = 0.0
         var heardFromPhone = false
+        var madePhoneKeys = false
         /// When the iPhone was last used.
         var pressed: Date?
         var loginItemWasSet = false
@@ -673,6 +680,7 @@ public struct SystemClock: TimeKeeping {
             lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
             asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
+            madePhoneKeys = (try? saved.decode(Bool.self, forKey: .madePhoneKeys)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
             setupWasBegun = (try? saved.decode(Bool.self, forKey: .setupWasBegun)) ?? false
             if saved.contains(.lastShared) { lastShared = (try? saved.decode(Int.self, forKey: .lastShared)) ?? Self.unknownDay }
