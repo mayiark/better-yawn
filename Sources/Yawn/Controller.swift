@@ -143,6 +143,9 @@ struct NoPhone: PhoneLinking {
     /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var refreshed = false
+    @ObservationIgnored private var watching: Task<Void, Never>?
+    /// The agents Yawn is no longer connected to, although nobody uninstalled them, and the user doesn't know yet.
+    @ObservationIgnored private var lost: Set<SetupStep> = []
     @ObservationIgnored private var updating: Task<Void, Never>?
     @ObservationIgnored private var sharing: Task<Void, Never>?
     /// Yawn was just asked to quit for a new version.
@@ -176,6 +179,8 @@ struct NoPhone: PhoneLinking {
             if !removed { await checkSteps() }
             updatePopUp()
         }
+        watching = Task { await watchAgents() }
+        popUps?.needWasSeen = { [weak self] in if $0 == .setup { self?.lossWasTold() } }
         readLoginItem()
         await checkSteps()
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
@@ -193,7 +198,8 @@ struct NoPhone: PhoneLinking {
 
     private func stepsChanged() {
         if !removed {
-            let worked = coordinator.stepsThatWorked.union(steps.filter { $0.value == .done }.keys.map(\.rawValue))
+            let done = steps.filter { $0.value == .done }.keys
+            let worked = coordinator.stepsThatWorked.union(done.map(\.rawValue)).subtracting(done.map(Self.told))
             if worked != coordinator.stepsThatWorked { coordinator.stepsThatWorked = worked }
         }
         if steps[.keepAwake] == .done { helperIsLost = false }
@@ -206,10 +212,47 @@ struct NoPhone: PhoneLinking {
         return refreshed && (stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex)) ? .setup : nil
     }
 
-    /// An agent that was uninstalled is `.notNeeded`. If Yawn's entries are gone, someone removed them on purpose.
+    /// An agent that was uninstalled is `.notNeeded`.
     private func stoppedWorking(_ step: SetupStep, _ agent: AgentKind) -> Bool {
         steps[step] == .waiting && coordinator.stepsThatWorked.contains(step.rawValue)
-            && [.outdated, .needsTrust].contains(pieces.hooks.status(of: agent))
+            && ([.outdated, .needsTrust].contains(pieces.hooks.status(of: agent)) || lost.contains(step) && isLost(step, agent))
+    }
+
+    // MARK: - An agent's settings without Yawn
+
+    /// Saved with the steps that worked, for an agent whose loss the user has heard of. It goes once that agent is connected again.
+    private static func told(_ step: SetupStep) -> String { "\(step.rawValue) is gone" }
+
+    /// Yawn's entries are gone, or the file can't be read or turns them off. The agent may have been reset, or its settings
+    /// come from an older copy. But someone may also have done it on purpose, so Yawn says it once and changes nothing.
+    private func isLost(_ step: SetupStep, _ agent: AgentKind) -> Bool {
+        refreshed && removal == .no && running[step, default: 0] == 0 && !coordinator.stepsThatWorked.contains(Self.told(step))
+            && coordinator.stepsThatWorked.contains(step.rawValue)
+            && pieces.hooks.status(of: agent) == .notInstalled && pieces.installedAgents()[agent] != nil
+    }
+
+    /// Looks now and then, because nothing tells Yawn. Twice in a row, because somebody may just be writing the file.
+    private func watchAgents() async {
+        await refreshing?.value
+        var before: Set<SetupStep> = []
+        while !Task.isCancelled {
+            let now = Set([(SetupStep.claude, AgentKind.claude), (.codex, .codex)].filter(isLost).map(\.0))
+            let sure = now.intersection(before)
+            before = now
+            if lost != sure {
+                lost = sure
+                await checkSteps()
+                updatePopUp()
+            }
+            do { try await pieces.clock.sleep(now == sure ? 600 : 60) } catch { return }
+        }
+    }
+
+    private func lossWasTold() {
+        guard !removed, !lost.isEmpty else { return }
+        coordinator.stepsThatWorked.formUnion(lost.map(Self.told))
+        lost = []
+        updatePopUp()
     }
 
     /// The helper may only be slow, for example just after the Mac started. So look for 30 s before asking for the
@@ -252,6 +295,7 @@ struct NoPhone: PhoneLinking {
     func stop(macIsShuttingDown: Bool = false) async {
         await removing?.value       // half removed is worse than a moment later
         checker?.cancel()
+        watching?.cancel()
         helperCheck?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()
@@ -595,6 +639,7 @@ struct NoPhone: PhoneLinking {
         removed = true
         popUps?.stop()
         checker?.cancel()
+        watching?.cancel()
         helperCheck?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()

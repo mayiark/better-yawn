@@ -18,6 +18,8 @@ public protocol Surroundings: Sendable {
     public private(set) var popUp: PopUp?
     /// Opens Yawn's setup, for when Yawn itself needs something.
     @ObservationIgnored public var showSetup: () -> Void = {}
+    /// The pop-up about Yawn itself was on screen for its full time, or the person closed it or pressed its button.
+    @ObservationIgnored public var needWasSeen: (YawnNeed) -> Void = { _ in }
 
     @ObservationIgnored private let mac: any Surroundings
     @ObservationIgnored private let clock: any TimeKeeping
@@ -81,9 +83,12 @@ public protocol Surroundings: Sendable {
 
     private func tell(_ events: PopUpRules.Event...) {
         if stopped { return }
+        let before = popUp
         for event in events { rules.handle(event, now: clock.awake) }
         if popUp != rules.popUp { popUp = rules.popUp }
         timer?.cancel()
+        // Last, because the answer may be more news.
+        defer { if case .yawn(let need) = before, popUp != before, rules.needIsHandled { needWasSeen(need) } }
         guard let next = rules.nextCheck else { return }
         // If the Mac sleeps meanwhile this ends too early, and then simply waits again.
         timer = Task { [weak self, clock, wait = max(0.05, next - clock.awake)] in

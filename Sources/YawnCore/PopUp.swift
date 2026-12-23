@@ -101,6 +101,7 @@ public struct PopUpRules: Sendable {
     /// The last question of each session that needs no pop-up any more.
     private var handled: [String: Double] = [:]
     private var needHandled = false
+    var needIsHandled: Bool { needHandled }
 
     /// `yawn` is Yawn's own process.
     public init(opened: Double, yawn: pid_t) { self.opened = opened; self.yawn = yawn }

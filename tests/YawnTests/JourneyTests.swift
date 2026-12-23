@@ -8,12 +8,12 @@ import YawnCore
 // What people do in an order nobody planned. The screens, the app and the agents' settings are the real ones, in a
 // temporary folder. The rest is pretended.
 
-/// A second takes ten milliseconds.
+/// A second takes two milliseconds.
 private struct FastClock: TimeKeeping {
     var now: Date { Date() }
-    var steady: Double { ProcessInfo.processInfo.systemUptime * 100 }
+    var steady: Double { ProcessInfo.processInfo.systemUptime * 500 }
     var timeAsleep: Double { 0 }
-    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds * 10)) }
+    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds * 2)) }
 }
 
 private struct Quiet: AgentMonitoring, MacSensing, Surroundings {
@@ -27,13 +27,19 @@ private struct Quiet: AgentMonitoring, MacSensing, Surroundings {
 }
 
 private actor Helper: RemovableBlocking {
-    var error: (any Error)?, now = BlockerStatus.ready
+    var error: (any Error)?, now = BlockerStatus.ready, isAsking = false
     func set(_ status: BlockerStatus, _ error: (any Error)? = nil) { now = status; self.error = error }
     func status() -> BlockerStatus { now }
     func prepare() throws { if let error { throw error }; now = .ready }
     func setBlocked(_ blocked: Bool) {}
     func sleepNow() {}
-    func uninstall() {}
+    /// The password window is open until the test cancels it.
+    func uninstall() async throws {
+        isAsking = true
+        while isAsking { try await Task.sleep(for: .milliseconds(1)) }
+        throw BlockerError.cancelled
+    }
+    func cancel() { isAsking = false }
     nonisolated var asksBeforeUninstall: Bool { false }
 }
 
@@ -76,7 +82,27 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         app = Controller(Pieces(agents: Quiet(), hooks: hooks, installedAgents: { self.installed }, sensors: Quiet(), blocker: helper,
                                 phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: FastClock(), folder: top.appending(path: "Yawn"),
                                 sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: Quiet()))
+        app.popUps?.staysOpen(true)     // until the test closes it
         await app.start()
+    }
+
+    /// Whether Yawn says something about itself in this many seconds.
+    func isTold(within seconds: Double = 200) async -> Bool {
+        for _ in 0..<Int(seconds) {
+            if app.popUps?.popUp == .yawn(.setup) { return true }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return false
+    }
+
+    /// Connected to Claude Code, and opened again since.
+    static func connected() async throws -> Mac {
+        let mac = try Mac()
+        await mac.open()
+        await mac.app.run(.claude)
+        #expect(mac.app.steps[.claude] == .done)
+        await mac.open()
+        return mac
     }
 
     func setUp() -> SetupFlow {
@@ -153,6 +179,88 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         #expect(await until { flow.page == .finish })
         #expect(flow.connected == [.claude] && !mac.app.needsSetup)
         flow.close()
+        await mac.end()
+    }
+
+    enum Loss: CaseIterable { case madeAnew, olderCopy, broken, turnedOff }
+
+    @Test(arguments: Loss.allCases) func aLostConnectionIsToldOnce(how: Loss) async throws {
+        let mac = try await Mac.connected(), connected = try Data(contentsOf: mac.settings)
+        func lose() throws {
+            switch how {
+            case .madeAnew:
+                try FileManager.default.removeItem(at: mac.settings.deletingLastPathComponent())
+                try FileManager.default.createDirectory(at: mac.settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+            case .olderCopy: try Data(#"{"model":"opus"}"#.utf8).write(to: mac.settings)
+            case .broken: try connected.dropLast(3).write(to: mac.settings)
+            case .turnedOff: try (Data(#"{"disableAllHooks":true,"#.utf8) + connected.dropFirst()).write(to: mac.settings)
+            }
+        }
+        #expect(!(await mac.isTold()))
+        try lose()
+        #expect(await mac.isTold(within: 2000), "while Yawn is open")
+        await mac.open()
+        #expect(await mac.isTold(), "nobody closed it, so nobody may have seen it")
+        mac.app.popUps?.close()
+        #expect(!(await mac.isTold(within: 800)))
+        let left = try? Data(contentsOf: mac.settings)
+        for _ in 0..<2 {
+            await mac.open()
+            #expect(!(await mac.isTold()))
+        }
+        #expect((try? Data(contentsOf: mac.settings)) == left, "it may be on purpose")
+        #expect(mac.app.hasBegunSetup && mac.app.needsSetup)
+        // Connected and lost once more.
+        try connected.write(to: mac.settings)
+        await mac.open()
+        #expect(mac.app.steps[.claude] == .done)
+        try lose()
+        await mac.open()
+        #expect(await mac.isTold())
+        await mac.end()
+    }
+
+    @Test func aFileThatIsJustBeingWrittenIsNoLoss() async throws {
+        let mac = try await Mac.connected(), connected = try Data(contentsOf: mac.settings)
+        try Data().write(to: mac.settings)
+        await mac.open()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(mac.app.steps[.claude] == .waiting)
+        try connected.write(to: mac.settings)
+        #expect(!(await mac.isTold()))
+        await mac.end()
+    }
+
+    @Test func updatingRemovingAndUninstallingAreNoLoss() async throws {
+        let mac = try await Mac.connected()
+        try Data("newer".utf8).write(to: mac.top.appending(path: "YawnHook"))
+        await mac.open()
+        #expect(!(await mac.isTold()) && mac.app.steps[.claude] == .done)
+        try Data("{}".utf8).write(to: mac.settings)
+        await mac.open()
+        let removing = Task { await mac.app.remove() }
+        #expect(!(await mac.isTold()), "Yawn is being removed")
+        await mac.helper.cancel()
+        await removing.value
+        #expect(await mac.isTold(within: 2000), "they changed their mind")
+        mac.installed = [:]
+        await mac.open()
+        #expect(!(await mac.isTold()), "Claude Code was uninstalled")
+        await mac.end()
+    }
+
+    /// Someone who never gave the password still did begin.
+    @Test func hearingOfALossDoesNotStartSetupAllOver() async throws {
+        let mac = try Mac()
+        await mac.helper.set(.notInstalled)
+        await mac.open()
+        await mac.app.run(.claude)
+        try Data("{}".utf8).write(to: mac.settings)
+        await mac.open()
+        #expect(await mac.isTold())
+        mac.app.popUps?.close()
+        await mac.open()
+        #expect(mac.app.hasBegunSetup)
         await mac.end()
     }
 }
