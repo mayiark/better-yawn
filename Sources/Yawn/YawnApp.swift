@@ -66,12 +66,14 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
     private var terminateSignal: (any DispatchSourceSignal)?
     var started = false
     private var quitting = false, answered = false
+    /// The installer asked Yawn to quit, and opens the new one in a moment.
+    private var isBeingReplaced = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)   // no Dock icon, also outside an app bundle
         // The installer asks an old copy to quit this way. It must let go of the Mac first, like any other quit.
         // Before that there is nothing to let go of, and a question may be open that would hold everything up.
-        terminateSignal = onTerminateSignal { [self] in if started { NSApp.terminate(nil) } else { exit(0) } }
+        terminateSignal = onTerminateSignal { [self] in quitForInstaller() }
         // Only known while this method runs.
         let quietly = Self.isLoginLaunch(NSAppleEventManager.shared().currentAppleEvent)
         listen(to: .default, NSWorkspace.shared.notificationCenter)
@@ -84,6 +86,13 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             center.addObserver(self, selector: #selector(cameToFront), name: name, object: nil)
         }
         workspace.addObserver(self, selector: #selector(wokeUp), name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    func quitForInstaller() {
+        guard started else { exit(0) }
+        isBeingReplaced = true
+        NSApp.terminate(nil)
+        isBeingReplaced = false     // Yawn is still here, because the password window is open
     }
 
     private static func pieces(_ launch: Launch) -> Pieces {
@@ -146,7 +155,9 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         if controller.updateCameTooLate(macOSAsked: macOSAsked) { return .terminateCancel }
         quitting = true
         OpenAgain.stop()
-        Task { await controller.stop(macIsShuttingDown: macOSAsked); answer() }
+        // Asking a closed Mac to sleep would cut off the installer, and perhaps the agent that runs it.
+        let mayNotSleep = macOSAsked || isBeingReplaced
+        Task { await controller.stop(macIsShuttingDown: mayNotSleep); answer() }
         // The helper lets go by itself as soon as Yawn is gone, so a stuck release must not block quitting.
         // The installer waits 10 seconds.
         Task { try? await Task.sleep(for: .seconds(6)); answer() }

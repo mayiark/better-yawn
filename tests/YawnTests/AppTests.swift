@@ -1589,6 +1589,50 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     }
 }
 
+/// Its lid is closed, and an agent works.
+private struct Closed: AgentMonitoring, MacSensing {
+    func sessions() -> AsyncStream<[AgentSession]> { Still().sessions() }
+    func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState(lidClosedSince: Date(timeIntervalSinceNow: -60))) } }
+    func lidIsClosed() async -> Bool { true }
+}
+
+/// Ends the process if it is asked for sleep. Quitting ends it with 0.
+private actor SleepIsAsked: RemovableBlocking {
+    private(set) var held = false
+    func status() -> BlockerStatus { .ready }
+    func prepare() {}
+    func setBlocked(_ blocked: Bool) { held = blocked }
+    func sleepNow() { exit(9) }
+    func uninstall() {}
+    nonisolated var asksBeforeUninstall: Bool { false }
+}
+
+@MainActor private enum Kept { static var delegate: AppDelegate? }
+
+private func quitClosed(byInstaller: Bool) async throws -> Never {
+    let blocker = SleepIsAsked(), folder = FileManager.default.temporaryDirectory.appending(path: "yawn-app-test-\(UUID())")
+    await MainActor.run {
+        let delegate = AppDelegate()
+        delegate.controller = Controller(Pieces(agents: Closed(), hooks: Hooks(), installedAgents: { [.claude: .app] }, sensors: Closed(),
+                                                blocker: blocker, login: Login(), folder: folder, sleepIsOff: { false }, open: { _ in },
+                                                forgetPreferences: {}, trashYawn: {}, quit: {}))
+        delegate.started = true
+        NSApplication.shared.delegate = delegate
+        Kept.delegate = delegate
+    }
+    await Kept.delegate?.controller.start()
+    while await !blocker.held { try await Task.sleep(for: .milliseconds(5)) }
+    outsideMainQueue { if byInstaller { Kept.delegate?.quitForInstaller() } else { NSApp.terminate(nil) } }
+    try await Task.sleep(for: .seconds(10))
+    exit(3)
+}
+
+/// Somebody away from home asks Claude Code to update Yawn, and it runs the installer. The Mac must not sleep in the middle.
+/// Quitting from the menu still lets a closed Mac sleep.
+@Test(arguments: [true, false]) func aClosedMacStaysAwakeWhileYawnIsReplaced(byInstaller: Bool) async {
+    await #expect(processExitsWith: .exitCode(byInstaller ? 0 : 9)) { [byInstaller] in try await quitClosed(byInstaller: byInstaller) }
+}
+
 @Test func aDifferentOrNewerAppIsNoticed() throws {
     let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "yawn-move-\(UUID())")
     defer { try? files.removeItem(at: folder) }
