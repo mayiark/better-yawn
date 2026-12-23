@@ -214,7 +214,7 @@ import YawnCore
     @Test(arguments: [
         ("welcome", ["Set up Yawn"]), ("password", ["Enter password", "Not now"]), ("wrong", ["Try again", "Not now"]),
         ("both", ["Open ChatGPT", "Not now"]), ("codex", ["Open Terminal", "Not now"]), ("none", ["Get Codex", "Not now"]),
-        ("phone", ["Not now"]), ("taken", ["Use this Mac", "Not now"]), ("ready", ["Done"]), ("noperm", ["Enter password", "Done"]),
+        ("phone", ["Not now"]), ("taken", ["Use this Mac", "Not now"]), ("ready", ["Done"]), ("readyskipped", ["Set up", "Done"]), ("notconnected", ["Go back", "Done"]), ("noperm", ["Enter password", "Done"]),
     ]) func everyScreenHasItsButtons(picture: String, buttons: [String]) throws {
         let moment = try #require(Shots.moments().first { $0.picture == picture })
         let request = VNRecognizeTextRequest()

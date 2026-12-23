@@ -57,6 +57,10 @@ import YawnCore
     @ObservationIgnored private var said: String?
     /// The agents were already behind the user when they entered the password after all.
     @ObservationIgnored private var isLate = false
+    /// The user went back to one page from the last one, so that comes next again.
+    @ObservationIgnored private var cameFromEnd = false
+    /// `controller` waits for a new press, although the iPhone step was done before.
+    @ObservationIgnored private var phoneIsOpen = false
 
     init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome, phoneAgain: Bool = false) {
         isPhoneAgain = phoneAgain
@@ -77,6 +81,22 @@ import YawnCore
     /// The agents on this Mac.
     var agents: [SetupStep] { [.claude, .codex].filter { controller.steps[$0] != .notNeeded } }
     var agentsAreDone: Bool { !agents.isEmpty && agents.allSatisfy(isDone) }
+
+    /// The agents Yawn hears from. One that still has to approve Yawn isn't among them.
+    var connected: [AgentKind] { agents.filter(isDone).map(\.agent) }
+
+    /// What the last page says. While Yawn looks away for the password, the old words stay.
+    enum Ending { case notAllowed, notConnected, ready }
+    var ending: Ending { looksAway || !isDone(.keepAwake) ? .notAllowed : connected.isEmpty ? .notConnected : .ready }
+
+    /// `later` means it is set up, but something is in the way that Yawn can't change and that may pass.
+    enum PhoneState { case works, later, notYet }
+    /// Nil if this Yawn has no iPhone step.
+    var phone: PhoneState? {
+        if controller.steps[.phone] == .notNeeded { return nil }
+        guard isDone(.phone), !controller.phoneIsTaken, controller.settings.wakesFromPhone else { return .notYet }
+        return controller.phoneTrouble == nil ? .works : .later
+    }
 
     /// The pages with a progress star.
     var pages: [Page] { isPhoneAgain ? [] : controller.steps[.phone] == .notNeeded ? [.password, .agents] : [.password, .agents, .phone] }
@@ -194,10 +214,33 @@ import YawnCore
 
     func skip() { leave() }
 
+    /// The buttons on the last page. Both come back to it.
+    func connectAgents() { goBack(to: .agents) }
+
+    func setUpPhone() {
+        guard page == .finish else { return }
+        if isDone(.phone) {
+            phoneIsOpen = true
+            controller.setUpPhoneAgain(newKey: false)
+        }
+        goBack(to: .phone)
+    }
+
+    private func goBack(to page: Page) {
+        guard self.page == .finish else { return }
+        cameFromEnd = true
+        go(to: page)
+    }
+
     func close() {
         closed = true
         stop()
-        if isPhoneAgain { controller.closePhoneStep() }
+        closePhone()
+    }
+
+    private func closePhone() {
+        if isPhoneAgain || phoneIsOpen { controller.closePhoneStep() }
+        phoneIsOpen = false
     }
 
     // MARK: - Moving on
@@ -225,6 +268,11 @@ import YawnCore
             if page == .password, isDone(.keepAwake) { return go(to: .phone) }
             stop()
             return end()
+        }
+        if cameFromEnd {
+            cameFromEnd = false
+            closePhone()
+            return go(to: .finish)
         }
         go(to: next(after: isLate && page == .password ? .agents : page))
     }

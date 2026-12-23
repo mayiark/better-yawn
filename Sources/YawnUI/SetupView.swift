@@ -22,8 +22,10 @@ struct SetupView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             SetupScene(picture: picture, step: step, done: Set(flow.pages.indices.filter { flow.stars.contains(flow.pages[$0]) }),
-                       steps: flow.pages.count, link: flow.controller.phoneLink, peek: peek, settled: settled, onDone: onClose)
-            if picture != .ready {
+                       steps: flow.pages.count, link: flow.controller.phoneLink, peek: peek, settled: settled)
+            if flow.page == .finish, flow.ending == .ready {
+                ready.id(screen).transition(leaving).environment(\.settled, settled)
+            } else {
                 ZStack(alignment: .leading) {
                     words
                         .id(screen)
@@ -63,7 +65,12 @@ struct SetupView: View {
         case .password: return flow.movesOn ? .allowed : flow.problem == nil ? .password : .wrongPassword
         case .agents: return flow.agents.isEmpty ? .noAgents : .agents(claude: hasClaude, codex: hasCodex, approved: flow.agentsAreDone)
         case .phone: return flow.movesOn ? .phoneDone : flow.controller.phoneIsTaken ? .phoneTaken : .phone
-        case .finish: return flow.isDone(.keepAwake) ? .ready : .notAllowed
+        case .finish:
+            switch flow.ending {
+            case .notAllowed: return .notAllowed
+            case .notConnected: return .notConnected
+            case .ready: return .ready(phone: flow.phone.map { $0 == .works })
+            }
         }
     }
 
@@ -76,7 +83,8 @@ struct SetupView: View {
         case .phone: "phone \(flow.controller.phoneIsTaken) \(flow.problem != nil) \(flow.asksAboutNewKey)"
         // While Yawn looks away its old words stay.
         case .password: "password \(flow.problem != nil && !flow.movesOn)"
-        default: "\(flow.page)"
+        case .finish: "finish \(flow.ending)"
+        case .welcome: "welcome"
         }
     }
 
@@ -86,7 +94,7 @@ struct SetupView: View {
         case .password: password
         case .agents: agents
         case .phone: phone
-        case .finish: notAllowed
+        case .finish: if flow.ending == .notAllowed { notAllowed } else { notConnected }
         }
     }
 
@@ -239,6 +247,59 @@ struct SetupView: View {
         }
     }
 
+    /// The agents were skipped, or Codex still has to approve Yawn.
+    private var notConnected: some View {
+        Screen {
+            title("Yawn isn’t connected to Claude Code or Codex yet")
+            text(flow.phone == .works ? "Your iPhone can wake your Mac, but it won’t stay awake for an agent."
+                 : "Your Mac will sleep when you close the lid, even if an agent is working.")
+            buttons {
+                main("Go back") { flow.connectAgents() }
+                Button("Done", action: onClose).buttonStyle(QuietButton())
+            }
+        }
+    }
+
+    /// `Stage` draws the picture in front of each line.
+    private var ready: some View {
+        let rows = LastPage.rows(phone: flow.phone != nil)
+        return VStack(alignment: .leading, spacing: 0) {
+            title("Yawn is ready", LastPage.title.size, line: LastPage.title.line, tracking: -1, width: 500).padding(.bottom, LastPage.title.gap)
+            ForEach(Array(rows.enumerated()), id: \.element) { i, row in
+                HStack(spacing: 10) {
+                    Lines(words(row), LastPage.text.size, 800, line: LastPage.text.line, width: 600)
+                    if row == .phone, flow.phone == .notYet {
+                        Button("Set up") { flow.setUpPhone() }.buttonStyle(QuietButton()).fixedSize()
+                            .environment(\.textScale, min(textScale, 1.12))
+                            .accessibilityLabel("Set up your iPhone")
+                    }
+                }
+                .frame(height: LastPage.height(row, textScale))
+                .padding(.leading, LastPage.indent)
+                .modifier(Arriving(at: LastPage.start(i)))
+                .padding(.bottom, LastPage.gap)
+            }
+            main("Done", onClose).environment(\.textScale, min(textScale, 1.12))
+                .padding(.top, 10)
+                .modifier(Arriving(1))
+        }
+        .padding(EdgeInsets(top: LastPage.top, leading: LastPage.left, bottom: 0, trailing: 0))
+    }
+
+    private func words(_ row: LastPage.Row) -> String {
+        switch row {
+        case .mac where !flow.controller.settings.enabled: "Staying awake while\nagents work is off"
+        case .mac: "Your closed Mac stays awake while\n\(flow.connected.map(\.name).joined(separator: " or ")) is working"
+        case .phone:
+            switch flow.phone {
+            case .works: "Your iPhone can wake it"
+            case .later: "Your iPhone can’t wake it right now"
+            case .notYet, nil: "Your iPhone can’t wake it yet"
+            }
+        case .menuBar: "Yawn is in your menu bar"
+        }
+    }
+
     private func failure(_ problem: String) -> some View {
         Screen {
             title(SetupFlow.failed)
@@ -253,8 +314,8 @@ struct SetupView: View {
 
     // MARK: - Their parts
 
-    private func title(_ words: String, _ size: Double = 34, line: Double = 36.04, tracking: Double = -0.4) -> some View {
-        Lines(words, size, 900, line: line, tracking: tracking, width: Self.column, most: size > 40 ? 1.05 : 1.15)
+    private func title(_ words: String, _ size: Double = 34, line: Double = 36.04, tracking: Double = -0.4, width: Double = column) -> some View {
+        Lines(words, size, 900, line: line, tracking: tracking, width: width, most: size > 40 ? LastPage.title.most : 1.15)
             .accessibilityAddTraits(.isHeader)
             .accessibilityFocused($titleFocused)
             .modifier(Arriving(0))
@@ -390,8 +451,11 @@ private struct Bare: ButtonStyle {
 
 /// New words slide in from the right, one line after the other.
 private struct Arriving: ViewModifier {
-    let place: Int
-    init(_ place: Int) { self.place = place }
+    /// The old words are gone after 0.16 seconds.
+    private let wait: Double, motion: Animation
+    init(_ place: Int) { wait = 0.27 + 0.07 * Double(place); motion = .timingCurve(0.2, 1.25, 0.4, 1, duration: 0.5) }
+    /// The lines of the last page, each with its picture.
+    init(at wait: Double) { self.wait = wait; motion = LastPage.spring }
 
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.settled) private var settled
@@ -402,9 +466,7 @@ private struct Arriving: ViewModifier {
             .offset(x: here || settled || still ? 0 : 34)
             .opacity(here || settled ? 1 : 0)
             .onAppear {
-                // The old words are gone after 0.16 seconds.
-                let wait = 0.27 + 0.07 * Double(place)
-                withAnimation(still ? .easeInOut(duration: 0.2).delay(0.15) : .timingCurve(0.2, 1.25, 0.4, 1, duration: 0.5).delay(wait)) { here = true }
+                withAnimation(still ? .easeInOut(duration: 0.2).delay(0.15) : motion.delay(wait)) { here = true }
             }
     }
 }

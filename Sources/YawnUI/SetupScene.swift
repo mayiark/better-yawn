@@ -12,8 +12,12 @@ enum SetupPicture: Hashable {
     case phone, phoneDone
     /// The iPhone button belongs to another Mac.
     case phoneTaken
-    /// The last screen, which brings its own words.
-    case ready
+    /// Yawn may keep the Mac awake, but no agent is connected.
+    case notConnected
+    /// The last page. `phone` is whether the iPhone can wake the Mac, or nil if this Yawn has no iPhone step.
+    case ready(phone: Bool?)
+
+    var isReady: Bool { if case .ready = self { true } else { false } }
 }
 
 /// Fills the setup window with everything that isn't words: background, characters and progress stars.
@@ -31,14 +35,13 @@ struct SetupScene: View {
     var peek = false
     /// For pictures: everything is in its place and nothing moves.
     var settled = false
-    var onDone: () -> Void = {}
 
     @Environment(\.moving) private var moving
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.textScale) private var textScale
     @State private var stage = Stage()
     @State private var pointer = Pointer()
-    @State private var face = 0
 
     private struct Moment: Hashable { var picture: SetupPicture, step: Int?, done: Set<Int>, link: URL? }
     private var moment: Moment { .init(picture: picture, step: step, done: done, link: link) }
@@ -64,14 +67,11 @@ struct SetupScene: View {
                 Color.clear.frame(width: 190, height: 190).offset(x: 417, y: 198).allowsHitTesting(false)
                     .accessibilityElement().accessibilityLabel("QR code for Wake Mac").accessibilityAddTraits(.isImage)
             }
-            if picture == .ready { LastScreen(face: face, still: still, onDone: onDone) }
         }
         .frame(width: Stage.size.width, height: Stage.size.height)
         .animation(reduceMotion ? .easeOut(duration: 0.2) : nil, value: moment)
-        .onAppear {
-            stage.turned = { face = $0 }
-            fill(stage, at: picture, atOnce: true)
-        }
+        // The last page comes up from below even if it is the first one.
+        .onAppear { fill(stage, at: picture, atOnce: !picture.isReady) }
         .onChange(of: scheme) { stage.dark = scheme == .dark }
         .onChange(of: peek) { stage.peek(peek) }
         .onChange(of: moment) { old, new in
@@ -100,109 +100,11 @@ struct SetupScene: View {
     @discardableResult private func fill(_ stage: Stage, at picture: SetupPicture, atOnce: Bool = false) -> Stage {
         stage.dark = scheme == .dark
         stage.still = still
+        stage.textScale = textScale
         if stage.link != link { stage.link = link }
         stage.progress = (done, steps, step)
         stage.show(picture, atOnce: atOnce)
         return stage
-    }
-}
-
-/// Teaches what the icon in the menu bar means: a big menu bar, and the three faces its icon can have.
-private struct LastScreen: View {
-    /// Which column is being shown. The icon in the big menu bar changes along.
-    let face: Int
-    let still: Bool
-    let onDone: () -> Void
-
-    @Environment(\.textScale) private var textScale
-    @State private var shown = false
-
-    private static let icons: [MenuBarArt.Face] = [.work, .sleep, .needs]
-    private static let words = [
-        ("Eyes open", "An agent is working, so your Mac stays awake"),
-        ("Eyes closed", "Your agents are done, so your Mac goes to sleep"),
-        ("One eye open", "An agent or Yawn needs you"),
-    ]
-
-    var body: some View {
-        let scale = min(textScale, 1.1), here = shown || still
-        ZStack(alignment: .topLeading) {
-            strip(scale)
-                .offset(y: here ? 0 : -104)
-                .animation(still ? nil : .spring(response: 0.45, dampingFraction: 0.8).delay(0.05), value: shown)
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(0..<3) { i in
-                    column(i, scale).modifier(Rise(shown: here, delay: 0.42 + Double(i) * 0.1, still: still))
-                }
-            }
-            .padding(.top, 342)
-            Button("Done", action: onDone)
-                .buttonStyle(FatButton(height: 42, side: 30, fill: Brand.pink, text: .black))
-                .environment(\.textScale, 1)     // already big, and larger it would touch the words above it
-                .keyboardShortcut(.defaultAction)
-                .modifier(Rise(shown: here, delay: 0.75, still: still))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 12)
-        }
-        .onAppear { shown = true }
-    }
-
-    private func strip(_ scale: Double) -> some View {
-        HStack(spacing: 18) {
-            Text("Yawn is in your menu bar").font(.fat(29 * scale)).tracking(NSFont.fatTracking(29 * scale)).lineLimit(1).minimumScaleFactor(0.8)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            Group {
-                Image(nsImage: MenuBarArt.image(Self.icons[face], height: 32)).renderingMode(.template)
-                Canvas { context, _ in
-                    var c = context
-                    c.scaleBy(x: 1.6, y: 1.6)
-                    c.stroke(Path(roundedRect: .init(x: 0.7, y: 0.7, width: 20.6, height: 10.6), cornerRadius: 3.5), with: .color(.black), lineWidth: 1.4)
-                    c.fill(Path(roundedRect: .init(x: 2.4, y: 2.4, width: 13, height: 7.2), cornerRadius: 2), with: .color(.black))
-                    c.fill(Path(roundedRect: .init(x: 23, y: 4, width: 1.8, height: 4), cornerRadius: 0.9), with: .color(.black))
-                }
-                .frame(width: 40, height: 20)
-                Text(verbatim: "9:41").font(.fat(22, 800)).tracking(NSFont.fatTracking(22))
-            }
-            .accessibilityHidden(true)
-        }
-        .padding(EdgeInsets(top: 18, leading: 44, bottom: 0, trailing: 34))
-        .frame(height: 80)
-        .background(.white)
-        .padding(.bottom, 12)
-        .background(.black)
-        .foregroundStyle(.black)
-    }
-
-    private func column(_ i: Int, _ scale: Double) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 10) {
-                Image(nsImage: MenuBarArt.image(Self.icons[i], height: 27))
-                    .renderingMode(.template)
-                    .foregroundStyle(.black)
-                    .frame(width: 44, height: 34)
-                    .background(.white, in: .rect(cornerRadius: 6))
-                    .padding(4)
-                    .background(.black, in: .rect(cornerRadius: 10))
-                Text(Self.words[i].0).font(.fat(20 * scale)).tracking(NSFont.fatTracking(20 * scale)).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            Lines(Self.words[i].1, 15.5, 650, line: 20.15, width: 213, alignment: .center, most: 1.1)
-        }
-        .padding(.horizontal, 20)
-        .frame(width: 760 / 3)
-        .foregroundStyle(i == 1 ? .white : .black)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// Comes up from a little below its place.
-    private struct Rise: ViewModifier {
-        let shown: Bool, delay: Double, still: Bool
-        func body(content: Content) -> some View {
-            content
-                .offset(y: shown ? 0 : 24)
-                .opacity(shown ? 1 : 0)
-                .animation(still ? nil : .spring(response: 0.42, dampingFraction: 0.75).delay(delay), value: shown)
-        }
     }
 }
 
@@ -216,12 +118,11 @@ private struct LastScreen: View {
         case laptop, lid, code
         case boxX, boxY, boxWidth, check
         case claudeX, claudeY, claudeCord, codexX, codexY, codexCord
-        case phoneY, split
+        case phoneY
+        case macLine, phoneLine, menuBarLine, smallLid
     }
 
     static let size = CGSize(width: 760, height: 500)
-    /// The first pillow of the last screen. From there it flies to the menu bar.
-    static let lastPlace = CGPoint(x: 131, y: 222), lastSize = 214.0
 
     /// Nothing on it moves, so nothing has to be drawn. Only looking away for the password does that.
     private(set) var isFrozen = false
@@ -232,6 +133,7 @@ private struct LastScreen: View {
     /// For Reduce Motion.
     @ObservationIgnored var still = false
     @ObservationIgnored var dark = false
+    @ObservationIgnored var textScale = 1.0
     /// What the code on the laptop opens.
     @ObservationIgnored var link: URL? {
         didSet {
@@ -245,10 +147,9 @@ private struct LastScreen: View {
     @ObservationIgnored var pointer: CGPoint?
     /// Which steps are finished, and the current one. No stars without a current one.
     @ObservationIgnored var progress: (done: Set<Int>, steps: Int, current: Int?) = ([], 3, nil)
-    /// Which column of the last screen is being shown. The pillow in it hops.
-    @ObservationIgnored private(set) var turn = 0
-    @ObservationIgnored var turned: (Int) -> Void = { _ in }
 
+    /// What the last page says about the iPhone.
+    @ObservationIgnored private var phoneWakes: Bool?
     @ObservationIgnored private var springs: [Spring]
     @ObservationIgnored private let usual: [Spring]
     @ObservationIgnored private var clock = Later()
@@ -257,7 +158,6 @@ private struct LastScreen: View {
     @ObservationIgnored private var burst = -9.0
     @ObservationIgnored private var sent = -9.0
     @ObservationIgnored private var landed = -9.0
-    @ObservationIgnored private var readyAt = 0.0
     @ObservationIgnored private var flying: (since: Double, step: Int, x: Double, y: Double, size: Double)?
     private var now: Double { clock.now }
 
@@ -271,7 +171,8 @@ private struct LastScreen: View {
             case .code: Spring(0, 220, 18)
             case .check: Spring(0, 190, 15)
             case .claudeCord, .codexCord: Spring(0, 170, 18)
-            case .split: Spring(0, 95, 17)
+            case .macLine, .phoneLine, .menuBarLine: Spring(0, 230, 16)
+            case .smallLid: Spring(0, 110, 12)
             default: Spring(0)
             }
         }
@@ -287,10 +188,10 @@ private struct LastScreen: View {
 
     private static let rest: [Part: Double] = [
         .laptop: 780, .lid: 0.25, .code: 1, .boxX: 554, .boxY: 760, .boxWidth: 288, .claudeX: 452, .claudeY: 700,
-        .codexX: 654, .codexY: 700, .phoneY: 720,
+        .codexX: 654, .codexY: 700, .phoneY: 720, .smallLid: 0.9,
     ]
 
-    private static func places(_ scene: SetupPicture) -> [Part: Double] {
+    private static func places(_ scene: SetupPicture, _ textScale: Double) -> [Part: Double] {
         switch scene {
         case .welcome: [.x: 548, .y: 246, .size: 448]
         case .password: [.x: 554, .y: 228, .size: 288, .tilt: -2, .right: 1, .boxY: 394, .lookX: -0.4, .lookY: 1]
@@ -305,8 +206,22 @@ private struct LastScreen: View {
         case .phoneDone: [.x: 512, .y: 105, .size: 236, .tilt: -3, .left: 1, .right: 1, .laptop: 436, .lid: 1, .phoneY: 366,
                             .lookX: 0.8, .lookY: 0.8]
         case .phoneTaken: [.x: 506, .y: 268, .size: 300, .tilt: 2, .right: 1, .phoneY: 366, .lookX: 1, .lookY: 0.4]
-        case .ready: [.x: lastPlace.x, .y: lastPlace.y, .size: lastSize, .left: 1, .right: 1, .split: 1]
+        case .notConnected: agents(nil, nil).merging([.right: 0]) { $1 }
+        case .ready: ready(LastPage.pillow(textScale))
         }
+    }
+
+    private static func ready(_ pillow: (x: Double, y: Double, size: Double)) -> [Part: Double] {
+        [.x: pillow.x, .y: pillow.y, .size: pillow.size, .tilt: 2, .left: 1, .right: 1, .lookX: -0.9, .lookY: -0.8,
+         .macLine: 1, .phoneLine: 1, .menuBarLine: 1, .smallLid: 0.55]
+    }
+
+    /// The pillow as it is once `scene` has settled. From there it flies to the menu bar.
+    static func pillow(in scene: SetupPicture, textScale: Double, dark: Bool) -> Pillow {
+        let places = places(scene, textScale)
+        func place(_ part: Part) -> Double { places[part] ?? 0 }
+        return Pillow(x: place(.x), y: place(.y), size: place(.size), tilt: place(.tilt), left: place(.left), right: place(.right),
+                      star: dark ? Brand.yellow : Brand.pink, look: .init(x: place(.lookX), y: place(.lookY)))
     }
 
     private static func agents(_ claude: Bool?, _ codex: Bool?) -> [Part: Double] {
@@ -322,7 +237,7 @@ private struct LastScreen: View {
         return cords.merging(more) { $1 }
     }
 
-    private static func isAgents(_ scene: SetupPicture) -> Bool { if case .agents = scene { true } else { scene == .noAgents } }
+    private static func isAgents(_ scene: SetupPicture) -> Bool { if case .agents = scene { true } else { scene == .noAgents || scene == .notConnected } }
 
     func show(_ new: SetupPicture, atOnce: Bool = false) {
         let old = scene
@@ -331,7 +246,7 @@ private struct LastScreen: View {
         isFrozen = false
         isLively = true
         clock.cancel()
-        let places = Self.rest.merging(Self.places(new)) { $1 }
+        let places = Self.rest.merging(Self.places(new, textScale)) { $1 }
         for part in Part.allCases {
             change(part) {
                 $0.target = places[part] ?? 0
@@ -339,7 +254,6 @@ private struct LastScreen: View {
                 $0.damping = usual[part.rawValue].damping
             }
         }
-        if new == .ready { readyAt = now; turn = 0 }
         if atOnce || still { return settle() }
         if new == .asking {
             // This has to be over before macOS asks, so it's quick and never swings past its place.
@@ -347,16 +261,16 @@ private struct LastScreen: View {
             return change(.shut) { ($0.stiffness, $0.damping) = (900, 56) }
         }
 
+        // The iPhone may start or stop working while the page is there. Then only its picture changes.
+        if new.isReady { return old.isReady ? () : comeUp() }
+
         // These come up from below their own place instead of sliding across.
         let agentsArrive = Self.isAgents(new) && !Self.isAgents(old)
         if new == .phone { change(.code) { $0.x = 0; $0.speed = 0 } }     // it grows once the laptop is there, and leaves with it
         if agentsArrive { change(.claudeX, .codexX) { $0.settle() } }
 
         if old == .welcome { change(.left, .right) { $0.speed += 8 } }
-        if new == .ready {
-            change(.squash) { $0.speed = 2.6 }
-            clock.after(0.3) { [weak self] in self?.change(.squash) { $0.speed += 4 } }
-        } else if abs(places[.x]! - self[.x]) + abs(places[.size]! - self[.size]) > 60, old != .asking {
+        if abs(places[.x]! - self[.x]) + abs(places[.size]! - self[.size]) > 60, old != .asking {
             // It hops there.
             change(.y) { $0.speed = -760 }
             change(.squash) { $0.speed = -3.2 }
@@ -366,6 +280,45 @@ private struct LastScreen: View {
         }
     }
 
+    /// The pillow drops out of the window and comes up from below, much bigger. Then the lines come, and it looks at each one.
+    private func comeUp() {
+        guard case .ready(let phone) = scene else { return }
+        let there = springs, isFirst = now == 0
+        change(.x, .size, .tilt, .lookX, .lookY) { $0.target = $0.x }
+        change(.y) { ($0.stiffness, $0.damping, $0.target, $0.speed) = (30, 0, 800, -350) }
+        change(.macLine, .phoneLine, .menuBarLine) { ($0.x, $0.speed, $0.target) = (0, 0, 0) }
+        change(.smallLid) { $0.target = 0.9; $0.settle() }
+        if isFirst { change(.y) { ($0.x, $0.speed) = (800, 0) } }       // nobody has seen the old one
+
+        clock.after(LastPage.drop) { [weak self] in
+            guard let self else { return }
+            for part in [Part.x, .size, .tilt, .lookX, .lookY] { springs[part.rawValue] = there[part.rawValue]; change(part) { $0.settle() } }
+            change(.lookX, .lookY) { ($0.x, $0.target) = (0, 0) }
+            change(.y) { ($0.stiffness, $0.damping, $0.x, $0.speed, $0.target) = (120, 18, 760, 0, there[Part.y.rawValue].target) }
+            clock.after(0.27) { [weak self] in self?.change(.squash) { $0.speed += 3 } }
+        }
+        let rows = LastPage.rows(phone: phone != nil)
+        for (i, row) in rows.enumerated() {
+            clock.after(LastPage.start(i)) { [weak self] in self?.lookAt(row) }
+        }
+        clock.after(LastPage.start(0) + 0.35) { [weak self] in self?.change(.smallLid) { $0.target = there[Part.smallLid.rawValue].target } }
+        clock.after(LastPage.start(rows.count - 1) + 0.55) { [weak self] in
+            self?.change(.lookX) { $0.target = there[Part.lookX.rawValue].target }
+            self?.change(.lookY) { $0.target = there[Part.lookY.rawValue].target }
+        }
+    }
+
+    private func lookAt(_ row: LastPage.Row) {
+        let (part, x, y) = switch row {
+        case .mac: (Part.macLine, -0.3, -1.0)
+        case .phone: (Part.phoneLine, -0.8, -0.75)
+        case .menuBar: (Part.menuBarLine, -1.0, -0.3)
+        }
+        change(part) { $0.target = 1 }
+        change(.lookX) { $0.target = x }
+        change(.lookY) { $0.target = y }
+    }
+
     /// Puts everything in its final place.
     func settle() {
         for i in springs.indices { springs[i].settle() }
@@ -373,6 +326,9 @@ private struct LastScreen: View {
 
     /// How far the eyes have turned towards the mouse.
     var follow: CGPoint { .init(x: self[.followX], y: self[.followY]) }
+
+    /// Where the pillow is now.
+    var pillow: (x: Double, y: Double, size: Double) { (self[.x], self[.y], self[.size]) }
 
     /// How far the pillow and the password box still have to go, in points.
     var wayLeft: Double {
@@ -428,10 +384,6 @@ private struct LastScreen: View {
             due.forEach { $0() }
         }
         if let flying, now - flying.since >= 0.6 { landed = now; self.flying = nil }
-        if scene == .ready {
-            let new = Int(max(0, now - readyAt - 1) / 2.4) % 3
-            if new != turn { turn = new; Task { turned(new) } }
-        }
         let calm = flying == nil && min(now - burst, now - sent, now - landed) > 0.8 && clock.isEmpty
             && springs.allSatisfy { $0.isDone(within: max(0.004, abs($0.target) * 0.001)) }
         if calm == isLively { Task { if self.isLively == calm { self.isLively = !calm } } }     // not while SwiftUI is drawing
@@ -445,50 +397,26 @@ private struct LastScreen: View {
         let breath = isFrozen ? 0 : sin(t * (awake ? 1.7 : 1.25))
         let blinking = (t + 1).truncatingRemainder(dividingBy: 4.3)
         let blink = awake && !still && blinking < 0.2 ? abs(blinking - 0.1) / 0.1 : 1
-        let isReady = scene == .ready, column = 760 / 3.0, split = self[.split]
-
-        // The last screen's columns come in from the right.
-        if dark { c.fill(Path(CGRect(x: 0, y: 0, width: max(0, column * split), height: 500)), with: .color(Brand.yellow)) }
-        c.fill(Path(CGRect(x: mix(762, column, split), y: 0, width: 420, height: 500)), with: .color(.black))
-        c.fill(Path(CGRect(x: mix(762, 2 * column, split), y: 0, width: 420, height: 500)), with: .color(Brand.pink))
 
         let x = self[.x], y = self[.y], size = self[.size]
         let since = (now - burst) / 0.75, bursts = !still && since > 0 && since < 1
         if bursts { drawBurst(in: c, since, x, y, size, spark, ink) }
         drawPasswordBox(in: c, t)
-        if !isReady { drawCords(in: c, x, y, t, ink) }
+        drawCords(in: c, x, y, t, ink)
 
-        let hopping = isReady && !still ? (now - readyAt - 1).truncatingRemainder(dividingBy: 2.4) / 0.5 : 9
-        func hop(_ i: Int) -> Double { i == turn && hopping < 1 && now - readyAt > 3.3 ? 10 * sin(hopping * .pi) : 0 }
-        // It gets longer on the way up, and flat for a moment when it lands.
-        func press(_ i: Int) -> Double { hop(i) * -0.006 + (i == turn && hopping >= 1 && hopping < 1.6 && now - readyAt > 3.3 ? 0.07 * sin((hopping - 1) / 0.6 * .pi) : 0) }
-        if isReady {
-            for i in 1...2 {
-                let away = column * Double(i) * split, breath = sin(t * 1.2 + Double(i))
-                Pillow(x: x + away, y: Self.lastPlace.y - hop(i), size: Self.lastSize, right: i == 2 ? 1 : 0, squash: press(i) - breath * 0.018 + self[.squash],
-                       star: Brand.yellow, starTurn: breath * 4).draw(in: c)
-            }
-        }
-        Pillow(x: x, y: y - hop(0), size: size, tilt: self[.tilt], left: self[.left] * blink, right: self[.right] * blink,
-               squash: self[.squash] - breath * 0.012 + press(0), star: isReady ? Brand.pink : spark,
+        Pillow(x: x, y: y, size: size, tilt: self[.tilt], left: self[.left] * blink, right: self[.right] * blink,
+               squash: self[.squash] - breath * 0.012, star: spark,
                starScale: bursts ? 1 + 0.22 * sin(since * .pi) : 1, starTurn: breath * 4 + (bursts ? since * 72 : 0),
                look: .init(x: self[.lookX] + self[.followX], y: self[.lookY] + self[.followY]), shut: self[.shut], away: self[.away]).draw(in: c)
         // Yawn looks over it.
         if self[.laptop] < 770 { Laptop(x: 512, y: self[.laptop], open: self[.lid]).draw(in: c, code: code, codeScale: self[.code]) }
 
-        if isReady {
-            for i in 0..<3 {
-                AgentCard(name: nil, color: i == 0 ? Brand.pink : .white, x: mix(131, 131 + column * Double(i), split) - 73, y: 144 - hop(i),
-                          scale: 0.44 * clamp(split * 2 - 1, 0, 1.1), tilt: -6, sign: [.prompt, .check, .question][i],
-                          cursor: cursor(t, i == 0)).draw(in: c)
-            }
-        } else {
-            drawCards(in: c, t, ink)
-        }
+        drawCards(in: c, t, ink)
 
         let touch = (now - sent) / 0.7, pressed = touch > 0 && touch < 0.35 ? 1 - 0.25 * sin(touch / 0.35 * .pi) : 1
         Phone.draw(in: c, y: self[.phoneY], star: 60 * pressed * (scene == .phone && !still ? 1 + 0.05 * sin(t * 3.2) : 1), turn: breath * 3)
-        if !isReady { drawProgress(in: c, spark, ink) }
+        drawLastPage(in: c, ink)
+        drawProgress(in: c, spark, ink)
         let wave = (now - sent) / 0.42
         if !still, wave > 0, wave < 1 {
             let star = mix(54, 34, wave), along = eased(wave)
@@ -526,7 +454,7 @@ private struct LastScreen: View {
 
     private func drawCords(in c: GraphicsContext, _ x: Double, _ y: Double, _ t: Double, _ ink: Color) {
         var alone = false
-        if scene == .noAgents { return }
+        if scene == .noAgents || scene == .notConnected { return }
         if case .agents(let claude, let codex, _) = scene { alone = !claude || !codex }
         func cord(_ part: Part, card: CGPoint, loose: CGPoint, plugged: CGPoint, _ bend: (CGVector, CGVector), later: Double) {
             guard card.y < 600 else { return }
@@ -544,11 +472,27 @@ private struct LastScreen: View {
     }
 
     private func drawCards(in c: GraphicsContext, _ t: Double, _ ink: Color) {
-        let missing = scene == .noAgents ? ink : nil
+        let missing = scene == .noAgents || scene == .notConnected ? ink : nil
         AgentCard(name: "Claude Code", color: Brand.pink, x: self[.claudeX], y: self[.claudeY], tilt: -5, cursor: cursor(t, true),
                   missing: missing).draw(in: c)
         AgentCard(name: "Codex", color: .white, x: self[.codexX], y: self[.codexY], tilt: 5, cursor: cursor(t + 0.3, self[.codexCord] > 0.9),
                   missing: missing).draw(in: c)
+    }
+
+    /// The small pictures in front of the lines. They also shrink away when the page goes.
+    private func drawLastPage(in c: GraphicsContext, _ ink: Color) {
+        if case .ready(let phone) = scene { phoneWakes = phone }
+        let rows = LastPage.rows(phone: phoneWakes != nil)
+        for (row, y) in zip(rows, LastPage.middles(rows, textScale)) {
+            let grown = self[row == .mac ? .macLine : row == .phone ? .phoneLine : .menuBarLine]
+            guard grown > 0.02 else { continue }
+            let c = c.at(LastPage.middle, y, scale: grown)
+            switch row {
+            case .mac: LastPage.laptop(in: c, open: self[.smallLid])
+            case .phone: if phoneWakes == true { LastPage.phone(in: c) } else { LastPage.noPhone(in: c, ink: ink) }
+            case .menuBar: LastPage.menuBar(in: c)
+            }
+        }
     }
 
     /// One star per step. A finished step throws its star down here.
@@ -571,39 +515,27 @@ private struct LastScreen: View {
 // MARK: - What stands on it
 
 struct AgentCard {
-    enum Sign { case prompt, check, question }
-    var name: String?
+    var name: String
     var color: Color
-    var x: Double, y: Double, scale = 1.0, tilt = 0.0
-    var sign = Sign.prompt
+    var x: Double, y: Double, tilt = 0.0
     var cursor = true
     /// A dashed outline, for an agent that isn't installed.
     var missing: Color?
 
     func draw(in context: GraphicsContext) {
-        guard y <= 600, scale >= 0.05 else { return }
-        let c = context.at(x, y, turn: tilt, scale: scale)
+        guard y <= 600 else { return }
+        let c = context.at(x, y, turn: tilt)
         if let missing {
             c.line(Path(roundedRect: .init(x: -86, y: -62, width: 172, height: 124), cornerRadius: 36, style: .circular), 8, missing, dash: [17, 17])
         } else {
             c.box(.init(x: -82, y: -58, width: 164, height: 116), radius: 32, fill: color)
-            let small = name == nil, s = c.at(0, small ? 14 : 0, scale: small ? (sign == .check ? 1.2 : sign == .prompt ? 1.25 : 1) : 1)
-            switch sign {
-            case .prompt:
-                s.line(Self.arrow, 15)
-                if cursor { s.line(Self.bar, 15) }
-            case .check: s.line(Self.check, 18)
-            case .question:
-                c.line(Self.hook, 17)
-                c.fill(.circle(1, 37, 10.5), with: .color(.black))
-            }
+            c.line(Self.arrow, 15)
+            if cursor { c.line(Self.bar, 15) }
         }
-        if let name { c.label(name, 18, y: missing == nil ? 43 : 7, missing ?? .black) }
+        c.label(name, 18, y: missing == nil ? 43 : 7, missing ?? .black)
     }
 
     private static let arrow = Path(svg: "M-30 -34L-8 -14L-30 6"), bar = Path(svg: "M10 8H34")
-    private static let check = Path(svg: "M-28 -10L-6 12L32 -32")
-    private static let hook = Path(svg: "M-19 -21C-19 -47 21 -47 21 -21C21 -4 1 -5 1 11")
 }
 
 /// Runs from an agent to the pillow. Beads run through it while it's plugged in.

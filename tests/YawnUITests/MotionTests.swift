@@ -35,9 +35,27 @@ import YawnCore
 
     @Test func thePillowFliesToTheIcon() {
         let start = CGPoint(x: 100, y: 500), end = CGPoint(x: 900, y: 12)
-        let first = Flight.pillow(at: 0, from: start, to: end), last = Flight.pillow(at: 1, from: start, to: end)
-        #expect(abs(first.x - 100) < 0.01 && abs(first.y - 500) < 0.01 && first.size == Stage.lastSize && first.tilt == 0)
-        #expect(abs(last.x - 900) < 0.01 && abs(last.y - 12) < 0.01 && last.size == 22 && last.tilt == 360)
+        for scene in [SetupPicture.ready(phone: true), .notConnected] {
+            let pillow = Stage.pillow(in: scene, textScale: 1, dark: true)
+            let first = Flight.pillow(pillow, at: 0, from: start, to: end), last = Flight.pillow(pillow, at: 1, from: start, to: end)
+            #expect(abs(first.x - 100) < 0.01 && abs(first.y - 500) < 0.01 && first.size == pillow.size && first.tilt == pillow.tilt && first.left == pillow.left)
+            #expect(abs(last.x - 900) < 0.01 && abs(last.y - 12) < 0.01 && last.size == 22 && last.tilt == 360 && last.left == 1 && last.look == .zero)
+            #expect(first.star == Brand.yellow && last.star == Brand.yellow, "as on the page")
+        }
+    }
+
+    /// The window it flies in has to be big enough, also for a short way straight up. Nothing may be cut off.
+    @Test(arguments: [CGPoint(x: 700, y: 1000), .init(x: 1500, y: 900), .init(x: 100, y: 700)]) func theFlightHasRoom(end: CGPoint) {
+        for scene in [SetupPicture.ready(phone: true), .notConnected] {
+            let pillow = Stage.pillow(in: scene, textScale: 1, dark: false), start = CGPoint(x: 700, y: 400)
+            let area = Flight.area(pillow.size, start, end)
+            func place(_ p: CGPoint) -> CGPoint { .init(x: p.x - area.minX, y: area.maxY - p.y) }
+            for i in 0...60 {
+                let now = Flight.pillow(pillow, at: Double(i) / 60, from: place(start), to: place(end))
+                // The outline's farthest point is 0.62 of its size away from the middle.
+                #expect(CGRect(origin: .zero, size: area.size).insetBy(dx: now.size * 0.62, dy: now.size * 0.62).contains(CGPoint(x: now.x, y: now.y)))
+            }
+        }
     }
 
     @Test func aWindowStartsStillAndHasTheRightSize() {

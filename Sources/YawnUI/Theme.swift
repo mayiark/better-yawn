@@ -131,7 +131,7 @@ struct QuietButton: ButtonStyle {
 
 // MARK: - Text
 
-/// Text with the design's own line height, broken into lines of about the same length. VoiceOver reads it as one text.
+/// Text with the design's own line height, broken into lines of about the same length, and at every "\n". VoiceOver reads it as one text.
 /// SwiftUI can do neither on macOS 14: it ignores negative line spacing.
 struct Lines: View {
     private let text: String, size: Double, weight: Int, line: Double, tracking: Double, width: Double, alignment: HorizontalAlignment
@@ -153,11 +153,12 @@ struct Lines: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        .accessibilityLabel(text.replacing("\n", with: " "))
         .accessibilityAddTraits(.isStaticText)
     }
 
     static func lines(_ text: String, _ font: NSFont, _ tracking: Double, _ width: Double) -> [String] {
+        if text.contains("\n") { return text.split(separator: "\n").flatMap { lines(String($0), font, tracking, width) } }
         let words = text.split(separator: " ").map(String.init)
         func measure(_ text: String) -> Double { (text as NSString).size(withAttributes: [.font: font, .tracking: tracking]).width }
         func fill(_ width: Double) -> [String] {

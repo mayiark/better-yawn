@@ -4,14 +4,11 @@ import SwiftUI
 /// The end of setup: the pillow flies out of the window and up to its place in the menu bar, turning once on the way.
 @MainActor enum Flight {
     static let time = 0.78
-    /// The middle of the pillow on the last screen, from the window's top left corner.
-    static let start = Stage.lastPlace
     private static var panel: NSPanel?
 
-    /// `start` is the middle of the pillow and `end` the middle of the icon, both on the screen.
-    static func fly(from start: CGPoint, to end: CGPoint, then done: @escaping () -> Void) {
-        let area = CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))
-            .insetBy(dx: -140, dy: -140)
+    /// `pillow` is the one on the last page. `start` is its middle and `end` the middle of the icon, both on the screen.
+    static func fly(_ pillow: Pillow, from start: CGPoint, to end: CGPoint, then done: @escaping () -> Void) {
+        let area = area(pillow.size, start, end)
         let panel = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.isOpaque = false
@@ -21,7 +18,7 @@ import SwiftUI
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         func place(_ p: CGPoint) -> CGPoint { .init(x: p.x - area.minX, y: area.maxY - p.y) }
-        panel.contentView = NSHostingView(rootView: Pictures(start: place(start), end: place(end)))
+        panel.contentView = NSHostingView(rootView: Pictures(pillow: pillow, start: place(start), end: place(end)))
         panel.contentView?.setAccessibilityHidden(true)
         panel.orderFrontRegardless()
         self.panel = panel
@@ -33,20 +30,27 @@ import SwiftUI
         }
     }
 
-    /// The pillow at a moment from 0 to 1. `y` counts down from the top.
-    static func pillow(at t: Double, from start: CGPoint, to end: CGPoint) -> Pillow {
-        let e = eased(clamp(t))
+    /// Room for the whole way. The pillow first swings down a little, and turns.
+    static func area(_ size: Double, _ start: CGPoint, _ end: CGPoint) -> CGRect {
+        CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))
+            .insetBy(dx: -size * 0.65, dy: -size * 0.65 - 110)
+    }
+
+    /// The pillow at a moment from 0 to 1. `y` counts down from the top. If it was asleep, it wakes up at once.
+    static func pillow(_ first: Pillow, at t: Double, from start: CGPoint, to end: CGPoint) -> Pillow {
+        let e = eased(clamp(t)), open = clamp(t * 5)
         return Pillow(x: mix(start.x, end.x, e), y: mix(start.y, end.y, e) + 180 * sin(clamp(t) * .pi) * (1 - clamp(t)),
-                      size: mix(Stage.lastSize, 22, e), tilt: 360 * e, left: 1, right: 1, star: Brand.pink)
+                      size: mix(first.size, 22, e), tilt: mix(first.tilt, 360, e), left: mix(first.left, 1, open), right: mix(first.right, 1, open),
+                      star: first.star, look: .init(x: first.look.x * (1 - e), y: first.look.y * (1 - e)))
     }
 
     private struct Pictures: View {
-        let start: CGPoint, end: CGPoint
+        let pillow: Pillow, start: CGPoint, end: CGPoint
         @State private var began = Date.now
         var body: some View {
             TimelineView(.animation) { time in
                 Canvas { context, _ in
-                    Flight.pillow(at: time.date.timeIntervalSince(began) / Flight.time, from: start, to: end).draw(in: context)
+                    Flight.pillow(pillow, at: time.date.timeIntervalSince(began) / Flight.time, from: start, to: end).draw(in: context)
                 }
             }
         }

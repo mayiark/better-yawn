@@ -1,0 +1,69 @@
+import SwiftUI
+
+/// The last page of setup: what Yawn can do now, one line each. `SetupView` writes the lines, and `Stage` draws the small
+/// picture in front of each one. This is what both have to know.
+enum LastPage {
+    enum Row { case mac, phone, menuBar }
+
+    static func rows(phone: Bool) -> [Row] { phone ? [.mac, .phone, .menuBar] : [.mac, .menuBar] }
+
+    static let left = 44.0, top = 58.0, gap = 16.0, indent = 68.0
+    static let title = (size: 50.0, line: 49.0, most: 1.05, gap: 22.0)
+    static let text = (size: 20.0, line: 23.2)
+
+    /// The first line needs two. The others are as tall as their pictures.
+    static func height(_ row: Row, _ textScale: Double) -> Double { row == .mac ? max(42, 2 * text.line * textScale) : 42 }
+
+    /// The middle of each line, from the window's top.
+    static func middles(_ rows: [Row], _ textScale: Double) -> [Double] {
+        var y = top + title.line * min(textScale, title.most) + title.gap
+        return rows.map { row in
+            let height = height(row, textScale)
+            defer { y += height + gap }
+            return y + height / 2
+        }
+    }
+
+    /// Larger words need more room, so the pillow makes some.
+    static func pillow(_ textScale: Double) -> (x: Double, y: Double, size: Double) { textScale > 1.15 ? (554, 416, 405) : (548, 402, 420) }
+
+    /// How long the old pillow needs to drop out of the window, and when each line comes after the page has begun.
+    static let drop = 0.34
+    static func start(_ line: Int) -> Double { 0.8 + 0.3 * Double(line) }
+    static let spring = Animation.spring(response: 0.42, dampingFraction: 0.75)
+
+    // MARK: - The small pictures
+
+    /// All about as tall, on one middle line, and with the same line around them, much thinner than the pillow's.
+    private static let edge = 4.5
+    static let middle = left + 30
+
+    static func laptop(in context: GraphicsContext, open: Double) {
+        let c = context.at(0, -5), height = max(1, 34 * open)
+        c.box(.init(x: -18, y: 7 - height, width: 36, height: height), radius: 4, fill: .white, edge: edge)
+        c.line(base, 2 * edge)
+        c.fill(base, with: .color(.white))
+        c.line(Path(svg: "M-13 16H13"), 3)
+    }
+    private static let base = Path(corners: [(-18, 11.5, 2), (18, 11.5, 2), (24, 20.5, 2), (-24, 20.5, 2)])
+
+    static func phone(in context: GraphicsContext) {
+        let c = context.at(0, 0, turn: 7)
+        c.box(.init(x: -12, y: -18.5, width: 24, height: 37), radius: 6.5, fill: .white, edge: edge)
+        c.line(Path(svg: "M-2.5 -13H2.5"), 3)
+        c.at(0, 2).drawStar(size: 15.5, fill: Brand.pink, line: 5)
+    }
+
+    /// An iPhone that can't wake the Mac. Ten dashes, so they end where they began.
+    static func noPhone(in context: GraphicsContext, ink: Color) {
+        let size = CGSize(width: 28, height: 41), corner = 8.0
+        let around = 2 * (size.width + size.height - 4 * corner) + 2 * .pi * corner
+        context.at(0, 0, turn: 7).line(Path(roundedRect: .init(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height),
+                                            cornerRadius: corner, style: .circular), 4, ink, dash: [5, around / 10 - 5])
+    }
+
+    @MainActor static func menuBar(in context: GraphicsContext) {
+        context.box(.init(x: -22, y: -15, width: 44, height: 30), radius: 7, fill: .white, edge: edge)
+        context.draw(Image(nsImage: MenuBarArt.image(.sleep, height: 26)).renderingMode(.original), at: .init(x: 0, y: -0.5))
+    }
+}

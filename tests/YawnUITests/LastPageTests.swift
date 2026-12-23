@@ -1,0 +1,308 @@
+import AppKit
+import SwiftUI
+import Testing
+import YawnCore
+@testable import YawnUI
+
+/// The end of setup. It must never claim more than is true.
+@MainActor struct LastPageTests {
+    private let quick = SetupFlow.Pace(lookAway: .zero, look: .zero, done: .milliseconds(1), search: .milliseconds(5))
+
+    /// Everything is done, except `steps`. Codex is on this Mac too unless it says otherwise.
+    private func fake(_ steps: [SetupStep: StepState] = [:]) -> FakeController {
+        let done = Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, StepState.done) })
+        let fake = FakeController(steps: done.merging(steps) { $1 })
+        fake.delay = .milliseconds(1)
+        return fake
+    }
+
+    private func wait(_ what: Comment, until done: () -> Bool) async throws {
+        for _ in 0..<1000 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(done(), what)
+    }
+
+    /// What VoiceOver reads, in its order.
+    private func read(_ fake: FakeController, scale: Double = 1) -> [String] {
+        Accessible.elements(SetupView(flow: SetupFlow(controller: fake, page: .finish), settled: true) {}.environment(\.textScale, scale))
+            .map(\.label).filter { !$0.isEmpty }
+    }
+
+    private static let title = "Yawn is ready", menuBar = "Yawn is in your menu bar"
+    private static func awake(_ who: String) -> String { "Your closed Mac stays awake while \(who) is working" }
+    private static let notConnected = "Yawn isn’t connected to Claude Code or Codex yet"
+    private static let sleeps = "Your Mac will sleep when you close the lid, even if an agent is working."
+
+    @Test func namesOnlyConnectedAgents() {
+        let both = [Self.title, Self.awake("Claude Code or Codex"), "Your iPhone can wake it", Self.menuBar, "Done"]
+        #expect(read(fake()) == both && read(fake(), scale: 1.3) == both)
+        #expect(read(fake([.codex: .notNeeded]))[1] == Self.awake("Claude Code"))
+        #expect(read(fake([.claude: .notNeeded]))[1] == Self.awake("Codex"))
+        for state in [StepState.waiting, .needsYou("Allow Yawn."), .failed("No."), .working] {
+            #expect(read(fake([.codex: state]))[1] == Self.awake("Claude Code"), "Codex is there but doesn't tell Yawn anything")
+        }
+        let off = fake()
+        off.settings.enabled = false
+        #expect(read(off)[1] == "Staying awake while agents work is off")
+    }
+
+    @Test func saysOnlyWhatTheIPhoneCanDo() {
+        func phone(_ fake: FakeController) -> [String] { Array(read(fake).dropFirst(2).dropLast(2)) }
+        let not = ["Your iPhone can’t wake it yet", "Set up your iPhone"]
+        #expect(phone(fake([.phone: .notNeeded])).isEmpty)
+        for state in [StepState.waiting, .working, .needsYou(""), .failed("No.")] { #expect(phone(fake([.phone: state])) == not) }
+        let taken = fake(), off = fake(), trouble = fake()
+        taken.phoneIsTaken = true
+        off.settings.wakesFromPhone = false
+        trouble.phoneTrouble = .network
+        #expect(phone(taken) == not && phone(off) == not)
+        #expect(phone(trouble) == ["Your iPhone can’t wake it right now"], "setting it up again wouldn't help")
+    }
+
+    @Test func withoutAnAgentItSaysSo() {
+        let none: [SetupStep: StepState] = [.claude: .notNeeded, .codex: .needsYou("Allow Yawn.")]
+        #expect(read(fake(none.merging([.phone: .notNeeded]) { $1 })) == [Self.notConnected, Self.sleeps, "Go back", "Done"])
+        #expect(read(fake(none.merging([.phone: .waiting]) { $1 }))[1] == Self.sleeps)
+        #expect(read(fake(none))[1] == "Your iPhone can wake your Mac, but it won’t stay awake for an agent.")
+        let trouble = fake(none)
+        trouble.phoneTrouble = .helper
+        #expect(read(trouble)[1] == Self.sleeps)
+        let neither = read(fake(none.merging([.keepAwake: .waiting, .phone: .waiting]) { $1 }))
+        #expect(neither == ["Yawn can’t keep your Mac awake yet", Self.sleeps, "Enter password", "Done"], "the password comes first")
+    }
+
+    /// Someone skipped both the password and the agents, and does both after all.
+    @Test func fromNeitherToReady() async throws {
+        let fake = fake([.keepAwake: .waiting, .claude: .waiting, .codex: .notNeeded, .phone: .waiting])
+        fake.results = [.claude: [.failed("No."), .done], .phone: [.needsYou("")]]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        flow.skip()
+        #expect(flow.page == .agents)
+        try await wait("fails") { flow.problem == "No." }
+        flow.skip()
+        #expect(flow.page == .finish && flow.ending == .notAllowed)
+        flow.enterPassword()
+        try await wait("the iPhone needed the password") { flow.page == .phone }
+        flow.skip()
+        #expect(flow.page == .finish && flow.ending == .notConnected)
+        flow.connectAgents()
+        #expect(flow.page == .agents)
+        try await wait("comes back") { flow.page == .finish }
+        #expect(flow.ending == .ready && flow.connected == [.claude] && flow.phone == .notYet)
+        #expect(fake.ran.filter { $0 == .phone }.count == 1, "a skipped iPhone isn't asked about again")
+    }
+
+    /// The password was just given, and the page about it comes in a moment. Until then the old words stay.
+    @Test func neverFlashesUpAfterThePassword() {
+        let flow = SetupFlow(controller: fake(), page: .finish)
+        flow.showForPicture(looksAway: true)
+        #expect(flow.ending == .notAllowed)
+        flow.showForPicture()
+        #expect(flow.ending == .ready)
+    }
+
+    @Test func goingBackAndSkippingAgainEndsHere() async throws {
+        let fake = fake([.claude: .notNeeded, .codex: .waiting])
+        fake.results[.codex] = [.needsYou("Allow Yawn.")]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("asks") { flow.request != nil }
+        flow.skip()
+        #expect(flow.ending == .notConnected)
+        flow.connectAgents()
+        flow.connectAgents()        // a double click
+        try await wait("asks again") { flow.page == .agents && flow.request != nil }
+        flow.skip()
+        #expect(flow.page == .finish && flow.ending == .notConnected)
+        fake.steps[.codex] = .done      // approved a little later
+        #expect(flow.ending == .ready)
+    }
+
+    @Test func theIPhoneCanBeSetUpFromHere() async throws {
+        let fake = fake([.phone: .waiting])
+        fake.results[.phone] = [.needsYou("")]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("reaches the iPhone") { flow.page == .phone && fake.steps[.phone] == .needsYou("") }
+        flow.skip()
+        #expect(flow.page == .finish && flow.phone == .notYet)
+        flow.setUpPhone()
+        #expect(flow.page == .phone && flow.phonePart == .add)
+        flow.skip()
+        #expect(flow.page == .finish && flow.phone == .notYet, "it can be left again")
+        flow.setUpPhone()
+        try await wait("waits for the press") { fake.ran.count == 3 && fake.steps[.phone] == .needsYou("") }
+        fake.steps[.phone] = .done
+        try await wait("comes back") { flow.page == .finish }
+        #expect(flow.phone == .works && flow.stars.contains(.phone))
+        #expect(fake.newKeys.isEmpty && fake.phoneStepsClosed == 0)
+    }
+
+    /// It was set up once, but its last try failed.
+    @Test func aFailedIPhoneCountsAsNotSetUp() async throws {
+        let fake = fake([.phone: .waiting])
+        fake.results[.phone] = [.failed("No.")]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("fails") { flow.problem == "No." }
+        flow.skip()
+        #expect(flow.phone == .notYet && read(fake)[2] == "Your iPhone can’t wake it yet")
+    }
+
+    /// The step was done before, so only a new press may end it. Otherwise Yawn would say at once that the iPhone reached the Mac.
+    @Test(arguments: [true, false]) func aSwitchedOffIPhoneNeedsANewPress(closes: Bool) async throws {
+        let fake = fake()
+        fake.settings.wakesFromPhone = false
+        fake.results[.phone] = [.needsYou("")]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        #expect(flow.page == .finish && flow.phone == .notYet)
+        flow.setUpPhone()
+        try await wait("waits") { fake.steps[.phone] == .needsYou("") }
+        #expect(flow.page == .phone && !flow.movesOn && fake.newKeys == [false])
+        if closes { flow.close() } else {
+            fake.settings.wakesFromPhone = true
+            fake.steps[.phone] = .done
+            try await wait("comes back") { flow.page == .finish }
+            #expect(flow.phone == .works)
+            flow.close()
+        }
+        #expect(fake.phoneStepsClosed == 1)
+    }
+
+    @Test func theEndShowsWhereYawnIs() {
+        for ending in [SetupFlow.Ending.ready, .notConnected] {
+            #expect(YawnWindows.goodbye(ending, still: false) == .flight && YawnWindows.goodbye(ending, still: true) == .menu)
+        }
+        #expect(YawnWindows.goodbye(.notAllowed, still: false) == .close && YawnWindows.goodbye(.notAllowed, still: true) == .close)
+    }
+
+    /// Return presses the black button, and the other one is there for Tab.
+    @Test func theKeyboardWorks() throws {
+        var closed = 0
+        func press(_ flow: SetupFlow) throws {
+            let host = NSHostingView(rootView: SetupView(flow: flow, settled: true) { closed += 1 })
+            let window = NSWindow(contentRect: .init(origin: .zero, size: SetupView.size), styleMask: [.borderless], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: .now + 0.1)
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            _ = window.performKeyEquivalent(with: key)
+            RunLoop.main.run(until: .now + 0.05)
+        }
+        try press(SetupFlow(controller: fake([.phone: .waiting]), page: .finish))
+        #expect(closed == 1)
+        let flow = SetupFlow(controller: fake([.claude: .waiting, .codex: .notNeeded]), page: .finish)
+        try press(flow)
+        #expect(closed == 1 && flow.page == .agents)
+        flow.close()
+    }
+
+    // MARK: - The picture
+
+    private static let looks = [SetupPicture.ready(phone: true), .ready(phone: false), .ready(phone: nil)]
+
+    /// Whatever was there before, everything is in its place in the end, and nothing is left over.
+    @Test func thePillowComesUpFromBelow() {
+        for before in [SetupPicture.phoneDone, .phone, .allowed, .notAllowed, .notConnected, .agents(claude: true, codex: true, approved: true)] {
+            for ready in Self.looks {
+                let stage = Stage()
+                stage.show(before, atOnce: true)
+                for _ in 0..<30 { stage.advance(by: 1 / 60) }
+                stage.show(ready)
+                var lowest = 0.0, last = stage.pillow.y, wasOut = false
+                for _ in 0..<240 {
+                    let size = stage.pillow.size
+                    stage.advance(by: 1 / 60)
+                    let now = stage.pillow
+                    if now.size != size || now.y < last - 40 { #expect(min(now.y - now.size * 0.42, last - size * 0.42) > 500, "it only jumps where nobody sees it") }
+                    if now.y - now.size * 0.42 > 500 { wasOut = true }
+                    lowest = max(lowest, now.y); last = now.y
+                }
+                let end = Stage.pillow(in: ready, textScale: 1, dark: false)
+                #expect(wasOut && abs(stage.pillow.x - end.x) < 0.5 && abs(stage.pillow.y - end.y) < 0.5 && abs(stage.pillow.size - end.size) < 0.5)
+                #expect(stage.wayLeft < 0.5)
+                stage.show(.phone)
+                for _ in 0..<240 { stage.advance(by: 1 / 60) }
+                #expect(stage.wayLeft < 0.5)
+            }
+        }
+    }
+
+    /// The iPhone may start or stop working while the page is there.
+    @Test func newsAboutTheIPhoneMovesNothing() {
+        let stage = Stage()
+        stage.show(.ready(phone: false), atOnce: true)
+        let before = stage.pillow
+        stage.show(.ready(phone: true))
+        for _ in 0..<60 { stage.advance(by: 1 / 60); #expect(abs(stage.pillow.y - before.y) < 0.01 && stage.pillow.size == before.size) }
+    }
+
+    /// Nothing touches the pillow or its star, not even large words.
+    @Test(arguments: [1, 1.1, 1.15, 1.2, 1.3]) func theLinesStayClearOfThePillow(scale: Double) throws {
+        for fake in [fake(), fake([.phone: .waiting]), fake([.phone: .notNeeded]), fake([.codex: .notNeeded])] {
+            let flow = SetupFlow(controller: fake, page: .finish)
+            let elements = Accessible.elements(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)).filter { !$0.label.isEmpty }
+            let pillow = Stage.pillow(in: .ready(phone: nil), textScale: scale, dark: false), unit = pillow.size / Shapes.box
+            let outline = CGAffineTransform(translationX: pillow.x, y: pillow.y + (433 - 256) * unit).rotated(by: pillow.tilt * .pi / 180)
+                .scaledBy(x: unit, y: unit).translatedBy(x: -256, y: -433)
+            let star = Shapes.star.applying(.init(translationX: Shapes.starPlace.x, y: Shapes.starPlace.y))
+            var shape = Path()
+            for path in [Shapes.pillow, star] { shape.addPath(path); shape.addPath(path.strokedPath(.init(lineWidth: 36, lineJoin: .round))) }
+            let drawn = shape.applying(outline)
+            #expect(elements.count >= 4)
+            for element in elements {
+                let room = element.frame.insetBy(dx: -8, dy: -4)
+                #expect(CGRect(origin: .zero, size: SetupView.size).contains(room), "\(element.label)")
+                for x in stride(from: room.minX, through: room.maxX, by: 3) {
+                    for y in stride(from: room.minY, through: room.maxY, by: 3) where drawn.contains(.init(x: x, y: y)) {
+                        Issue.record("\(element.label) touches the pillow at \(x), \(y)")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each picture is in the middle of its line.
+    @Test(arguments: [1, 1.3]) func thePicturesStandInFrontOfTheirLines(scale: Double) {
+        for phone in [StepState.done, .notNeeded] {
+            let fake = fake([.phone: phone])
+            let flow = SetupFlow(controller: fake, page: .finish)
+            let lines = Accessible.elements(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)).filter { !$0.label.isEmpty }.dropFirst().dropLast()
+            let middles = LastPage.middles(LastPage.rows(phone: phone == .done), scale)
+            #expect(lines.count == middles.count)
+            for (line, middle) in zip(lines, middles) { #expect(abs(line.frame.midY - middle) < 1.5, "\(line.label)") }
+        }
+    }
+
+    /// Set YAWN_LAST_FILM to a folder to see the page come. No window is shown.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["YAWN_LAST_FILM"] != nil)) func film() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAWN_LAST_FILM"]!)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+            let fake = fake([.phone: .waiting])
+            fake.results[.phone] = [.needsYou("")]
+            fake.phoneLink = FakeController.link
+            let flow = SetupFlow(controller: fake)
+            flow.start()
+            let host = NSHostingView(rootView: SetupView(flow: flow) {}.environment(\.moving, true).environment(\.colorScheme, scheme))
+            let window = NSWindow(contentRect: .init(origin: .zero, size: SetupView.size), styleMask: [.borderless], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            try await Task.sleep(for: .seconds(1.2))
+            let begin = ContinuousClock.now
+            for i in 0..<60 {
+                try await Task.sleep(until: begin + .milliseconds(60 * i))
+                if i == 2 { flow.skip() }
+                if i == 52 { flow.setUpPhone() }
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: String(format: "\(name)-%03d.png", i)))
+            }
+            flow.close()
+        }
+    }
+}

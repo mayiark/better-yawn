@@ -67,13 +67,31 @@ public struct YawnKeys: Scene {
         setup?.show()
     }
 
-    /// The pillow goes to its place in the menu bar. The little pop-up comes down there and turns into the menu. Without an icon to fly to, the window just closes.
+    enum Goodbye { case close, menu, flight }
+    /// The end of setup shows where Yawn is from now on.
+    static func goodbye(_ ending: SetupFlow.Ending, still: Bool) -> Goodbye { ending == .notAllowed ? .close : still ? .menu : .flight }
+
+    /// The pillow goes to its place in the menu bar. The little pop-up comes down there and turns into the menu. With Reduce
+    /// Motion only the menu opens. Without an icon to fly to, the window just closes.
     private static func flyOut(_ flow: SetupFlow, _ close: @escaping () -> Void) {
-        guard flow.isDone(.keepAwake), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let window = setup?.window, let icon = YawnPopUp.iconFrame else { return close() }
-        let start = CGPoint(x: window.frame.minX + Flight.start.x, y: window.frame.maxY - Flight.start.y)
-        Flight.fly(from: start, to: .init(x: icon.midX, y: icon.midY)) { YawnPopUp.hello() }
-        close()
+        let icon = YawnPopUp.iconFrame, still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard let window = setup?.window, let icon else { return close() }
+        switch goodbye(flow.ending, still: still) {
+        case .close: close()
+        case .menu:
+            close()
+            // The menu closes when another window or app comes to the front, and that happens as this window goes.
+            Task {
+                try? await Task.sleep(for: .seconds(0.3))
+                YawnPopUp.openMenu()
+            }
+        case .flight:
+            let dark = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let pillow = Stage.pillow(in: flow.ending == .ready ? .ready(phone: nil) : .notConnected, textScale: EnvironmentValues().textScale, dark: dark)
+            let start = CGPoint(x: window.frame.minX + pillow.x, y: window.frame.maxY - pillow.y)
+            Flight.fly(pillow, from: start, to: .init(x: icon.midX, y: icon.midY)) { YawnPopUp.hello() }
+            close()
+        }
     }
 
     public static func showSettings(_ controller: any YawnControlling) {
