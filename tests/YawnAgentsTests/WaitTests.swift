@@ -65,6 +65,13 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(!asleep(agent, until: 9200, events) { _ in [] }.isEmpty)
     }
 
+    /// Codex may start a command before the request that asked for it is reported as done. It is still what the turn waits for.
+    @Test mutating func aCommandMayStartBeforeItsRequestIsDone() {
+        let events = [event("UserPromptSubmit", 0, .codex), event("PreModelRequest", 1, .codex), event("ModelRequestDone", 9, .codex)]
+        #expect(asleep(.codex, until: 10_000, events) { $0 > 5 ? [command(at: 5)] : [] }.isEmpty)
+        #expect(!asleep(.codex, until: 11_000, events) { _ in [command(at: 5)] }.isEmpty)
+    }
+
     /// Yawn was opened again and doesn't know how long the agent has been idle. An agent that works shows it within minutes.
     @Test(arguments: AgentKind.allCases, ["UserPromptSubmit", "ToolRequest"]) mutating func openingYawnDoesNotReviveAnOldTurn(agent: AgentKind, last: String) {
         now = 4000

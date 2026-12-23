@@ -38,6 +38,7 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
     #expect(question([("ToolRequest", 5), ("PostToolBatch", 11)]) == nil)
     #expect(question([("PermissionRequest", 5)], commandAt: 8) == nil, "approved, so it runs")
     #expect(question([("PermissionRequest", 5)], commandAt: 3) == 5, "that one was running before")
+    #expect(question([("PostToolBatch", 1), ("RequestReminder", 11)], commandAt: 3) == 11, "the running command itself asks, for the network")
 }
 
 /// Nothing says when a command is approved, and the lid may be closed right after. An old question matters as much as a new one.
