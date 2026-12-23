@@ -242,7 +242,8 @@ struct SetupView: View {
         let place = flow.problem.flatMap { $0.contains("Applications folder") ? $0 : nil }
         return Screen {
             title(flow.isUpdate ? MenuWords.update : "Yawn can’t keep your Mac awake yet")
-            text(place ?? (flow.isUpdate ? "Until then, the old one keeps your Mac awake while an agent is working."
+            text(place ?? (flow.isUpdate ? flow.controller.settings.enabled ? "Until then, the old one keeps your Mac awake while an agent is working."
+                : "Staying awake while agents work is off."
                 : "Your Mac will sleep when you close the lid, even if an agent is working."))
             buttons {
                 if place == nil { main("Enter password") { flow.enterPassword() } }

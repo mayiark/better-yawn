@@ -150,6 +150,15 @@ import YawnCore
         flow.close()
     }
 
+    @Test(arguments: [true, false]) func anOldHelperIsOnlySaidToWorkIfItDoes(enabled: Bool) {
+        let fake = fake(done: [.claude, .codex, .phone])
+        (fake.helperIsOutdated, fake.settings.enabled) = (true, enabled)
+        let flow = SetupFlow(controller: fake, pace: quick, page: .finish)
+        let words = Accessible.elements(SetupView(flow: flow, settled: true) {}).map(\.label)
+        #expect(words.contains(MenuWords.update))
+        #expect(words.contains { $0.contains("the old one keeps your Mac awake") } == enabled)
+    }
+
     @Test func withoutThePasswordTheIPhoneStaysToDo() async throws {
         let fake = fake(done: [.claude, .codex])
         let flow = SetupFlow(controller: fake, pace: quick)
