@@ -109,7 +109,7 @@ struct SetupView: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if flow.controller.sharesModel != nil {
+            if flow.controller.sharesModel == true {
                 Lines(Self.sharing, 13, 600, line: 17, width: 290).fixedSize().offset(y: 92).modifier(Arriving(3))
             }
         }

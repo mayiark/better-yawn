@@ -43,6 +43,8 @@ import YawnCore
         let fake = fake(), flow = SetupFlow(controller: fake, pace: quick)
         func says() -> Bool { Accessible.elements(SetupView(flow: flow, settled: true) {}).contains { $0.label == SetupView.sharing } }
         #expect(!says(), "nothing is ever sent")
+        fake.sharesModel = false
+        #expect(!says(), "it was switched off")
         fake.sharesModel = true
         #expect(says())
         #expect(!fake.begun)
