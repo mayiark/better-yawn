@@ -12,6 +12,10 @@ const site = fileURLToPath(new URL("..", import.meta.url));
 const wrangler = path.join(site, "../relay/node_modules/.bin/wrangler");
 const finished = fs.readFileSync(path.join(site, "../scripts/install.sh"), "utf8").replace("@VERSION@", "9.9.9").replace("@SHA256@", "a".repeat(64));
 let lab, server, url;
+if (!fs.existsSync(wrangler)) {
+  console.error("These tests need Cloudflare's server. Run `npm ci` in relay/ first.");
+  process.exit(1);
+}
 
 before(async () => {
   lab = fs.mkdtempSync(path.join(os.tmpdir(), "yawn-website-"));

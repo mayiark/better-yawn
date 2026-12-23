@@ -4,11 +4,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
-import { unstable_readConfig as readConfig } from "wrangler";
 import { frame, readFrames } from "../../tests/server-wake/ws.mjs";
 import { macId } from "../src/protocol.js";
 import { check } from "../check.mjs";
+
+if (!fs.existsSync(new URL("../node_modules/wrangler", import.meta.url))) {
+  console.error("These tests need Cloudflare's server. Run `npm ci` in relay/ first.");
+  process.exit(1);
+}
+const { Miniflare, convertV4MiniflareOptions } = await import("miniflare");
+const { unstable_readConfig: readConfig } = await import("wrangler");
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
 const config = (env) => readConfig({ config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)), env }, { hideWarnings: true });
