@@ -9,6 +9,25 @@ import Testing
     for address in ["127.0.0.1", "192.0.2.1", "::1", ""] { #expect(!SleepNetwork.keeps(connectionFrom: address), "\(address)") }
 }
 
+/// The words about a VPN or cable must not show up on Wi-Fi, and nothing is said about an address that is gone.
+@Test func onlyAConnectionOutsideTheWiFiCountsAsOne() throws {
+    #expect(SleepNetwork.isWithoutWiFi(connectionFrom: "127.0.0.1") && SleepNetwork.isWithoutWiFi(connectionFrom: "::1"))
+    for address in ["192.0.2.1", "2001:db8::1", ""] { #expect(!SleepNetwork.isWithoutWiFi(connectionFrom: address), "\(address)") }
+    var first: UnsafeMutablePointer<ifaddrs>?
+    try #require(getifaddrs(&first) == 0)
+    defer { freeifaddrs(first) }
+    for entry in sequence(first: first!, next: { $0.pointee.ifa_next }) {
+        guard let own = entry.pointee.ifa_addr, [AF_INET, AF_INET6].contains(Int32(own.pointee.sa_family)) else { continue }
+        var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        guard getnameinfo(own, socklen_t(own.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+        let address = String(cString: text), name = String(cString: entry.pointee.ifa_name)
+        guard !address.contains("%") else { continue }    // never leads to the internet
+        #expect(SleepNetwork.interfaces(with: address).contains(name))
+        #expect(SleepNetwork.isWithoutWiFi(connectionFrom: address) == !SleepNetwork.wiFi.contains(name), "on \(name)")
+    }
+    #expect(!SleepNetwork.wiFi.contains { $0.hasPrefix("utun") || $0 == "lo0" })
+}
+
 /// The names of the networks whose hardware macOS says can do it, found the other way round.
 @Test func findsTheHardwareThatCanDoIt() throws {
     var all: io_iterator_t = 0

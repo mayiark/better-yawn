@@ -1,11 +1,24 @@
 import Foundation
 import IOKit
+import SystemConfiguration
 
 /// Whether macOS can keep a connection alive while the Mac sleeps. It leaves that to the network hardware, usually the Wi-Fi.
 public enum SleepNetwork {
     /// Goes by the network the connection leaves by, so a VPN only counts if this connection goes through it, and a cable
     /// only if this connection uses it.
     public static func keeps(connectionFrom address: String) -> Bool { interfaces(with: address).contains(where: canKeep) }
+
+    /// True for a VPN and for a cable, also one to an iPhone. False if this Mac doesn't have that address any more.
+    public static func isWithoutWiFi(connectionFrom address: String) -> Bool {
+        let all = interfaces(with: address)
+        return !all.isEmpty && !all.contains(where: wiFi.contains)
+    }
+
+    /// Usually just en0. A VPN over Wi-Fi has an interface of its own and isn't in here.
+    static var wiFi: Set<String> {
+        let all = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []
+        return Set(all.filter { SCNetworkInterfaceGetInterfaceType($0) == kSCNetworkInterfaceTypeIEEE80211 }.compactMap { SCNetworkInterfaceGetBSDName($0) as String? })
+    }
 
     /// What macOS itself looks for before it sleeps. A VPN has no hardware at all, and most network adapters can't do it.
     static func canKeep(_ interface: String) -> Bool {
@@ -30,15 +43,17 @@ public enum SleepNetwork {
         return answer.takeRetainedValue() as? Bool ?? true
     }
 
-    /// The names of the networks, like en0, on which this Mac has this IPv4 address.
+    /// The names of the networks, like en0, on which this Mac has this address.
     static func interfaces(with address: String) -> [String] {
-        var wanted = in_addr(), first: UnsafeMutablePointer<ifaddrs>?
-        guard inet_pton(AF_INET, address, &wanted) == 1, getifaddrs(&first) == 0 else { return [] }
+        var wanted = in_addr(), wanted6 = in6_addr(), first: UnsafeMutablePointer<ifaddrs>?
+        let isIPv4 = inet_pton(AF_INET, address, &wanted) == 1
+        guard isIPv4 || inet_pton(AF_INET6, address, &wanted6) == 1, getifaddrs(&first) == 0 else { return [] }
         defer { freeifaddrs(first) }
         return sequence(first: first) { $0?.pointee.ifa_next }.compactMap { entry in
-            guard let entry = entry?.pointee, let own = entry.ifa_addr, own.pointee.sa_family == AF_INET else { return nil }
-            let number = own.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-            return number == wanted.s_addr ? String(cString: entry.ifa_name) : nil
+            guard let entry = entry?.pointee, let own = entry.ifa_addr, Int32(own.pointee.sa_family) == (isIPv4 ? AF_INET : AF_INET6) else { return nil }
+            let isIt = isIPv4 ? own.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr == wanted.s_addr }
+                : own.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { memcmp(&$0.pointee.sin6_addr, &wanted6, 16) == 0 }
+            return isIt ? String(cString: entry.ifa_name) : nil
         }
     }
 }

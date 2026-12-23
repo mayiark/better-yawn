@@ -91,12 +91,16 @@ extension Pieces {
 }
 
 enum PhoneConnection: Equatable {
-    /// `unusable` is one that macOS can't keep during sleep.
-    case none, unusable, usable(KeptConnection)
+    /// The two in the middle are ones that macOS can't keep during sleep.
+    case none, unusable, vpnOrCable, usable(KeptConnection)
 
-    init(_ live: LiveConnection?, canKeep: (_ address: String) -> Bool = SleepNetwork.keeps) {
+    init(_ live: LiveConnection?, canKeep: (_ address: String) -> Bool = SleepNetwork.keeps,
+         isWithoutWiFi: (_ address: String) -> Bool = SleepNetwork.isWithoutWiFi) {
         guard let live else { self = .none; return }
-        guard let kept = KeptConnection(live), canKeep(live.mac.address) else { self = .unusable; return }
+        guard let kept = KeptConnection(live), canKeep(live.mac.address) else {
+            self = isWithoutWiFi(live.mac.address) ? .vpnOrCable : .unusable
+            return
+        }
         self = .usable(kept)
     }
 }
@@ -117,7 +121,7 @@ where Connections.Element == PhoneConnection {
             await asking?.value
             guard !Task.isCancelled else { return }
             guard case .usable(let usable) = connection else {
-                await tell(connection == .none ? .noServer : .network)
+                await tell(connection == .none ? .noServer : connection == .vpnOrCable ? .vpnOrCable : .network)
                 return _ = try? await keep(nil)
             }
             while !Task.isCancelled {

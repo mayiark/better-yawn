@@ -191,6 +191,8 @@ public enum PhoneTrouble: Sendable {
     case noServer
     /// Connected, but not over IPv4 to port 443. macOS only keeps such a connection during sleep.
     case network
+    /// Connected, but through a VPN or a cable. macOS usually only keeps one over Wi-Fi.
+    case vpnOrCable
     /// Missing, too old or silent.
     case helper
     /// macOS doesn't keep the connection.

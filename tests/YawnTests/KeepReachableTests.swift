@@ -84,6 +84,8 @@ private func until(_ done: () async -> Bool) async -> Bool {
     #expect(await until { await heard.all == [.noServer] })
     input.yield(.unusable)
     #expect(await until { await heard.all == [.noServer, .network] })
+    input.yield(.vpnOrCable)
+    #expect(await until { await heard.all == [.noServer, .network, .vpnOrCable] })
     input.yield(.usable(try connection(50_001)))
     await says(nil, "it works")
     await helper.set(HelperError.noAnswer)
@@ -107,10 +109,16 @@ private func until(_ done: () async -> Bool) async -> Bool {
         LiveConnection(mac: .init(address: mac, port: 50_001), server: .init(address: mac.contains(":") ? "2001:db8::2" : "104.18.0.1", port: port))
     }
     var asked: [String] = []
-    #expect(PhoneConnection(nil) { asked.append($0); return true } == .none)
-    #expect(PhoneConnection(live("2001:db8::1")) { asked.append($0); return true } == .unusable, "IPv6")
+    func made(_ live: LiveConnection?, canKeep: Bool, isWithoutWiFi: Bool) -> PhoneConnection {
+        PhoneConnection(live, canKeep: { asked.append($0); return canKeep }, isWithoutWiFi: { _ in isWithoutWiFi })
+    }
+    #expect(made(nil, canKeep: true, isWithoutWiFi: true) == .none)
+    #expect(made(live("2001:db8::1"), canKeep: true, isWithoutWiFi: false) == .unusable, "only IPv6 on this Wi-Fi")
+    #expect(made(live("2001:db8::1"), canKeep: true, isWithoutWiFi: true) == .vpnOrCable, "IPv6 through a VPN")
     #expect(asked == [])
-    #expect(PhoneConnection(live("10.0.0.2")) { asked.append($0); return true } == .usable(try connection(50_001)))
-    #expect(PhoneConnection(live("10.0.0.2")) { asked.append($0); return false } == .unusable, "through a VPN or a cable")
-    #expect(asked == ["10.0.0.2", "10.0.0.2"])
+    #expect(made(live("10.0.0.2"), canKeep: true, isWithoutWiFi: false) == .usable(try connection(50_001)))
+    #expect(made(live("10.0.0.2"), canKeep: true, isWithoutWiFi: true) == .usable(try connection(50_001)), "a cable that can do it")
+    #expect(made(live("10.0.0.2"), canKeep: false, isWithoutWiFi: true) == .vpnOrCable)
+    #expect(made(live("10.0.0.2"), canKeep: false, isWithoutWiFi: false) == .unusable, "Wi-Fi that can't do it")
+    #expect(asked == Array(repeating: "10.0.0.2", count: 4))
 }
