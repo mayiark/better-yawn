@@ -160,6 +160,15 @@ g:not(.done) > .check, .done > .prompt { display: none }
   .needs { line-height: 1.4 }
 }
 
+/* On a computer that is a small window, or the page enlarged to 200%. The install line has room below both. */
+@media (min-width: 401px) and (max-width: 799px) and (min-aspect-ratio: 1001/1000) and (hover: hover) {
+  body { grid-template-areas: ". ." "words scene" "get get" ". ." }
+  svg { height: calc(46 * var(--u)) }
+  .install { margin-top: max(16px, calc(2.4 * var(--u))) }
+  .links { gap: 24px; margin-top: 16px }
+  .needs { margin-top: 10px }
+}
+
 /* Upright, the picture takes the height that is left, so the whole page is on the screen. */
 @media (max-aspect-ratio: 1/1) {
   body {
@@ -187,7 +196,7 @@ g:not(.done) > .check, .done > .prompt { display: none }
 }
 
 /* On a phone or tablet there is nothing to install, so GitHub is the button. The same where the install line has no room. */
-@media (max-width: 400px), (max-width: 799px) and (min-aspect-ratio: 1001/1000), (hover: none) and (pointer: coarse) {
+@media (max-width: 400px), (hover: none) and (pointer: coarse) {
   .install, .download { display: none }
   .github {
     flex: 1;
