@@ -35,6 +35,33 @@ import YawnCore
         #expect(status.face == .sleep)
     }
 
+    /// Also after Yawn stopped staying awake for it.
+    @Test func winksAsLongAsAnAgentWaits() {
+        let off = "Staying awake while agents work is off.", usual = "Your Mac goes to sleep when you close the lid."
+        let texts: [(Decision, String)] = [
+            (.allowSleep(.agentsDone), usual), (.allowSleep(.turnedOff), off), (.allowSleep(.choseSleep), usual), (.allowSleep(.yawnFailed), usual),
+            (.allowSleep(.batteryFloor), "The battery is low. It’s at 18%, so your Mac goes to sleep even if an agent is working."),
+            (.allowSleep(.heat), "Your Mac is too hot. It goes to sleep even if an agent is working."),
+            (.hold(.agentsWorking), "Your Mac is staying awake."), (.hold(.phoneInUse), "Your Mac is staying awake."),
+            (.hold(.waitingForYou), "Your Mac stays awake for up to 5 minutes so you can reply."),
+        ]
+        for (decision, text) in texts {
+            var status = YawnStatus(decision: decision, mac: .init(onBattery: true, batteryPercent: 18), lastSleep: .batteryFloor)
+            for asks in [[question(.claude)], [question(.claude), question(.codex)]] {
+                status.questions = asks
+                let look = controller(status).menuLook
+                #expect(look.face == .needs && look.words.title == status.waiting && look.words.text == text, "\(look)")
+                let card = MenuCard(controller(status), enterPassword: {}, openSetup: {}, openSettings: {})
+                #expect(card.face == .needs && card.height < PopUpStage.size.height - 35, "\(decision) \(card.height)")
+            }
+            status.questions = []
+            if case .allowSleep = decision { #expect(status.face == .sleep) }
+            status.questions = [question(.claude)]
+            status.problem = "Yawn couldn't save your settings."
+            #expect(status.face == .problem && status.menuWords(.init()).title == "Yawn can’t save your settings")
+        }
+    }
+
     /// The coordinator's own sentences, so a change there that loses its title is noticed.
     @Test func everyProblemHasItsTitle() throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../Sources/YawnCore/Coordinator.swift")

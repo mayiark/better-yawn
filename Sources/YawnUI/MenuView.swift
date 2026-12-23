@@ -168,7 +168,22 @@ struct MenuWords: Equatable {
 extension YawnStatus {
     func menuWords(_ settings: YawnSettings) -> MenuWords {
         if let problem { return Self.words(for: problem) }
-        let early = "Your Mac went to sleep early", awake = "Your Mac is staying awake", usual = "Your Mac goes to sleep when you close the lid."
+        guard case .allowSleep(let reason) = decision, !questions.isEmpty else { return words(settings) }
+        // The title and the wink are about the question, and the rest about the Mac.
+        var words = words(settings)
+        switch reason {
+        case .batteryFloor, .heat: words.text = "\(words.title). \(words.text)"
+        case .turnedOff: break
+        case .agentsDone, .yawnFailed, .choseSleep: words = .init(title: "", text: Self.usual)
+        }
+        words.title = waiting
+        return words
+    }
+
+    private static let usual = "Your Mac goes to sleep when you close the lid."
+
+    private func words(_ settings: YawnSettings) -> MenuWords {
+        let early = "Your Mac went to sleep early", awake = "Your Mac is staying awake"
         switch decision {
         case .hold(.agentsWorking):
             if questions.isEmpty { return .init(title: awake, text: workingAgents.working) }
@@ -187,8 +202,7 @@ extension YawnStatus {
             return .init(title: "Your Mac is too hot", text: "It goes to sleep even if an agent is working.", extra: .heat)
         case .allowSleep(.yawnFailed): return .init(title: early, text: Self.failed)
         case .allowSleep(.choseSleep): return .init(title: "Your Mac was put to sleep", text: "An agent was still working.")
-        case .allowSleep(.agentsDone):
-            if !questions.isEmpty { return .init(title: waiting, text: usual) }     // for longer than Yawn stays awake for it
+        case .allowSleep(.agentsDone): break
         }
         switch lastSleep {
         case .batteryFloor:
@@ -196,7 +210,7 @@ extension YawnStatus {
         case .heat: return .init(title: early, text: "It got too hot.", extra: .heat)
         case .yawnFailed: return .init(title: early, text: Self.failed)
         case .agentsDone, .turnedOff, .choseSleep, nil:
-            return .init(title: "No agents are working", text: usual)
+            return .init(title: "No agents are working", text: Self.usual)
         }
     }
 

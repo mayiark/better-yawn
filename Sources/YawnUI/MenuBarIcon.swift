@@ -5,10 +5,11 @@ import YawnCore
 extension YawnStatus {
     var face: MenuBarArt.Face {
         if problem != nil { return .problem }
-        switch decision {
-        case .allowSleep: return .sleep
-        case .hold(.waitingForYou): return .needs
-        case .hold: return questions.isEmpty ? .work : .needs
+        if !questions.isEmpty { return .needs }
+        return switch decision {
+        case .allowSleep: .sleep
+        case .hold(.waitingForYou): .needs
+        case .hold: .work
         }
     }
 }
@@ -31,7 +32,7 @@ extension YawnStatus {
     }
 }
 
-/// One colour, so macOS can tint it. The eyes tell the state. Open: held awake. Closed: not held awake. A wink: needs you. "!": a problem.
+/// One colour, so macOS can tint it. The eyes tell the state. Open: held awake. Closed: not held awake. A wink: needs you, held awake or not. "!": a problem.
 @MainActor enum MenuBarArt {
     /// The four faces Yawn has in the menu bar and in the menu.
     enum Face {
