@@ -238,13 +238,14 @@ final class Connection: @unchecked Sendable {
         let began = clock.awake()
         let answer = resolver.look(up: host, port: port) { [weak self] in self?.poke() }
         while true {
-            let known = resolver.known
-            if let found = answer.withLock({ $0 }), !found.isEmpty || known.isEmpty {
+            // Looked at only once: what comes between two looks would lose against what was known before.
+            let known = resolver.known, found = answer.withLock { $0 }
+            if let found, !found.isEmpty || known.isEmpty {
                 if found.isEmpty { throw LinkFailure.noAddress }
                 return found
             }
             let patience = known.isEmpty ? limit : min(limit, began + Self.lookUpLimit)
-            if !known.isEmpty, clock.awake() >= patience || answer.withLock({ $0 }) != nil { return known }
+            if !known.isEmpty, clock.awake() >= patience || found != nil { return known }
             _ = try step([], .read, until: patience + 0.01)
             if changed { throw LinkFailure.interrupted }  // a new lookup may be answered at once where this one is stuck
         }
