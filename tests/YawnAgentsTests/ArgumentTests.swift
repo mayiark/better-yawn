@@ -32,6 +32,13 @@ import Testing
         #expect(has("wanted", block(count: 1, [String(repeating: "wante", count: 100_000) + "wanted", "PASSWORD=secret"])), "a long one")
     }
 
+    @Test func theFirstArgument() {
+        func isFirst(_ text: String, _ bytes: [UInt8]) -> Bool { bytes.withUnsafeBytes { ProcessSnapshot.isFirstArgument(text, in: $0) } }
+        #expect(isFirst("rc", block(count: 2, ["claude", "rc"])))
+        for others in [["claude", "--rc"], ["claude", "rc now"], ["claude", "fix", "rc"], ["rc"], ["claude", ""]] { #expect(!isFirst("rc", block(count: Int32(others.count), others))) }
+        #expect(!isFirst("rc", block(count: 1, ["claude", "rc"])), "not an argument")
+    }
+
     @Test func onlyThePathIsRead() {
         func path(_ bytes: [UInt8]) -> String { bytes.withUnsafeBytes { ProcessSnapshot.path(in: $0) } }
         #expect(path(block(count: 1, path: "/x/claude", ["claude", "PASSWORD=secret"])) == "/x/claude")

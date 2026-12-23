@@ -20,7 +20,8 @@ struct AgentProcess: Equatable {
     var commands: [Command] = []
     /// In Terminal, Codex starts a server in the background that does all the work, and the program in the window only shows
     /// it. But a `worker` does its own: Claude Code, the ChatGPT app's Codex, `codex exec` and `codex --no-daemon`.
-    enum Role { case worker, server, window }
+    /// `claude remote-control` is a `doorman`: it waits for the phone and starts a program of its own for each chat.
+    enum Role { case worker, server, window, doorman }
     var role = Role.worker
 }
 
@@ -37,7 +38,7 @@ enum ProcessSnapshot {
             children[parent, default: []].append(pid)
             if let agent = agent(at: path(of: pid)) {
                 agents.append(AgentProcess(agent: agent, pid: pid, parent: parent, started: started, cpu: cpu(of: pid),
-                                           role: agent == .codex ? codexRole(pid) : .worker))
+                                           role: agent == .codex ? codexRole(pid) : claudeRole(pid)))
             }
         }
         let known = Set(agents.map(\.pid)), now = Clock.read().now.awake
@@ -79,6 +80,11 @@ enum ProcessSnapshot {
             if has("app-server") { return has("--listen") ? .server : .worker }
             return ["exec", "review", "mcp-server", "--no-daemon"].contains(where: has) ? .worker : .window
         } ?? .worker
+    }
+
+    /// Claude Code has five names for it. `claude --remote-control` is a normal chat.
+    private static func claudeRole(_ pid: pid_t) -> AgentProcess.Role {
+        withArguments(of: pid) { block in ["remote-control", "rc", "remote", "sync", "bridge"].contains { isFirstArgument($0, in: block) } } ?? false ? .doorman : .worker
     }
 
     /// `withEnded` adds the children it waited for until they ended.
@@ -155,13 +161,22 @@ enum ProcessSnapshot {
     /// The block has the number of arguments, the program's path, zeros up to a multiple of 8, the arguments, and then the
     /// environment, which this never gets to. Each text ends with a zero.
     static func hasArgument(_ text: String, in block: UnsafeRawBufferPointer) -> Bool {
+        // Much faster than Swift's `contains`. A command can be very long.
+        hasArgument(in: block) { memmem($1.baseAddress!, $1.count, text, text.utf8.count) != nil }
+    }
+
+    /// Whether `text` is all of what comes right after the program's name.
+    static func isFirstArgument(_ text: String, in block: UnsafeRawBufferPointer) -> Bool {
+        hasArgument(in: block) { $0 == 1 && $1.elementsEqual(text.utf8) }
+    }
+
+    private static func hasArgument(in block: UnsafeRawBufferPointer, _ isIt: (_ number: Int, UnsafeRawBufferPointer) -> Bool) -> Bool {
         guard block.count > 4, let path = block[4...].firstIndex(of: 0) else { return false }
-        var next = 4 + ((path - 4) / 8 + 1) * 8, left = block.loadUnaligned(as: Int32.self)
+        var next = 4 + ((path - 4) / 8 + 1) * 8, left = block.loadUnaligned(as: Int32.self), number = 0
         guard next < block.count, block[path..<next].allSatisfy({ $0 == 0 }) else { return false }
         while left > 0, let end = block[next...].firstIndex(of: 0) {
-            // Much faster than Swift's `contains`. A command can be very long.
-            if memmem(block.baseAddress! + next, end - next, text, text.utf8.count) != nil { return true }
-            next = end + 1; left -= 1
+            if isIt(number, UnsafeRawBufferPointer(rebasing: block[next..<end])) { return true }
+            next = end + 1; left -= 1; number += 1
         }
         return false
     }

@@ -168,7 +168,8 @@ struct SessionTracker {
         }
         for agent in AgentKind.allCases {
             // Also when hooks are installed: they may be blocked, or the agent may use another settings folder.
-            let unknown = processes.filter { $0.agent == agent && !covered.contains($0.pid) && !covered.contains($0.parent) }
+            // A doorman is never at work, and asking for news every 2 seconds is enough to look like it.
+            let unknown = processes.filter { $0.agent == agent && $0.role != .doorman && !covered.contains($0.pid) && !covered.contains($0.parent) }
             // If Codex's server tells what it does, its windows are only busy with drawing that and what the user types. Not one
             // from before Yawn was connected, whose chat may tell nothing.
             let told = processes.contains { $0.agent == agent && $0.role == .server && covered.contains($0.pid) }
