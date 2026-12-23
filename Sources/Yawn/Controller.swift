@@ -57,6 +57,7 @@ protocol PhonePairing: PhoneLinking {
     func pairIfNeeded(replacing: Bool, newKey: Bool) async throws
     /// Answers whether the iPhone button was this Mac's until now, or nil if nobody knows.
     func unpair() async throws -> Bool?
+    func owner() async -> ButtonOwner
 }
 
 struct PhoneIsTaken: Error {}
@@ -86,7 +87,7 @@ struct NoPhone: PhoneLinking {
     private(set) var phoneLink: URL?
     private(set) var phoneIsPaired = false
     private(set) var phoneIsTaken = false
-    var phoneTrouble: PhoneTrouble? { phoneIsPaired && settings.wakesFromPhone ? lastingTrouble : nil }
+    var phoneTrouble: PhoneTrouble? { phoneIsPaired && !phoneIsTaken && settings.wakesFromPhone ? lastingTrouble : nil }
     private var lastingTrouble: PhoneTrouble?
     var status: YawnStatus { coordinator.status }
     var settings: YawnSettings {
@@ -144,6 +145,8 @@ struct NoPhone: PhoneLinking {
     /// Nil if the iPhone can wake this Mac, or nobody knows yet.
     @ObservationIgnored private var trouble: PhoneTrouble?
     @ObservationIgnored private var troubleLasts: Task<Void, Never>?
+    @ObservationIgnored private var phoneCheck: Task<Void, Never>?
+    @ObservationIgnored private var afterWake: Task<Void, Never>?
     /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var refreshed = false
@@ -299,6 +302,30 @@ struct NoPhone: PhoneLinking {
     func cameToFront() {
         readLoginItem()
         if removal == .no { Task { await checkSteps() } }     // also finds an agent that was installed later
+        checkPhone()
+    }
+
+    /// A window may have been open all along. iCloud Drive needs a moment for what changed meanwhile.
+    func wokeUp() {
+        afterWake?.cancel()
+        afterWake = Task {
+            do { try await pieces.clock.sleep(60) } catch { return }
+            checkPhone()
+        }
+    }
+
+    /// Looks whether another Mac took over the iPhone. Never for someone who hasn't set one up, because macOS may ask the
+    /// user about iCloud Drive then.
+    private func checkPhone() {
+        guard let link = pieces.phone?.link, link.isPaired, phoneCheck == nil, removal == .no,
+              running[.phone, default: 0] == 0, !phoneStepIsOpen else { return }
+        phoneCheck = Task {
+            let owner = await link.owner()
+            if Task.isCancelled { return }      // the user is setting it up now
+            phoneCheck = nil
+            if phoneIsTaken, case .needsYou = steps[.phone] { return }      // the question about the other Mac is open
+            if owner != .unknown { phoneIsTaken = owner == .anotherMac }
+        }
     }
 
     /// Notices what the user finishes just after leaving a step. It gives up after ten minutes, so a skipped step
@@ -320,6 +347,7 @@ struct NoPhone: PhoneLinking {
         helperCheck?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()
+        afterWake?.cancel()
         updating?.cancel()
         sharing?.cancel()
         popUps?.stop()
@@ -601,6 +629,8 @@ struct NoPhone: PhoneLinking {
     private func setUpPhone() async throws {
         guard let phone = pieces.phone else { return show(.notNeeded, for: .phone) }
         try Task.checkCancellation()        // what the user asked for is meant for the next one
+        phoneCheck?.cancel()
+        phoneCheck = nil
         var since: Date?        // only a press after this counts
         do {
             let replacing = mayReplacePhone, newKey = makesNewKey
@@ -681,6 +711,7 @@ struct NoPhone: PhoneLinking {
         helperCheck?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()
+        afterWake?.cancel()
         sharing?.cancel()
         pieces.updates?.forget()
         do { if pieces.login.state != .off { try pieces.login.turnOff() } } catch {

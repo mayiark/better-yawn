@@ -99,6 +99,14 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     }
     var unpairFails = false, wasOurs: Bool? = true
     func unpair() throws -> Bool? { if unpairFails { throw Failure() }; isPaired = false; return wasOurs }
+    /// What the pairing file says, and how often Yawn looked at it. `holdsLooks` keeps the answers back.
+    var owns = ButtonOwner.unknown, looks = 0, holdsLooks = false
+    func owner() async -> ButtonOwner {
+        looks += 1
+        let answer = owns
+        if holdsLooks { await withCheckedContinuation { go in held.withLock { $0.append(go) } } }
+        return answer
+    }
     func press() { input.yield(.wake(Date())) }
     func events() -> AsyncStream<PhoneEvent> { stream }
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async { isConnected = true }
@@ -571,6 +579,126 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         let again = Task { await w.app.run(.phone) }
         #expect(await w.until { phone.isConnected && w.app.settings.wakesFromPhone })
         again.cancel(); await again.value
+        await w.end()
+    }
+
+    /// Another Mac took over the iPhone after this one was set up.
+    @Test func noticesWhenAnotherMacTookTheIPhone() async {
+        let (w, phone) = await withPhone()
+        func look() async {
+            let before = phone.looks
+            w.app.cameToFront()
+            #expect(await w.until { phone.looks == before + 1 })
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        phone.owns = .thisMac
+        await look()
+        #expect(!w.app.phoneIsTaken)
+        phone.owns = .unknown
+        await look()
+        #expect(!w.app.phoneIsTaken, "not being able to tell is no reason to say so")
+        phone.owns = .anotherMac
+        await look()
+        #expect(w.app.phoneIsTaken && w.app.phoneIsPaired && w.app.steps[.phone] == .done)
+        phone.owns = .unknown
+        await look()
+        #expect(w.app.phoneIsTaken, "nor to take it back")
+        phone.owns = .thisMac
+        await look()
+        #expect(!w.app.phoneIsTaken)
+
+        // The user takes it back here.
+        phone.owns = .anotherMac
+        await look()
+        w.app.setUpPhoneAgain(newKey: false)
+        w.app.replaceOtherMac()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) && !w.app.phoneIsTaken })
+        let before = phone.looks
+        w.app.cameToFront()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(phone.looks == before, "not while it is being set up")
+        phone.press()
+        await run.value
+        #expect(phone.takenOver == 1 && w.app.steps[.phone] == .done)
+        await w.end()
+    }
+
+    /// macOS would ask them about iCloud Drive.
+    @Test func neverLooksForSomeoneWithoutAnIPhone() async {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        phone.owns = .anotherMac
+        await w.app.start()
+        w.app.cameToFront()
+        w.app.wokeUp()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(phone.looks == 0 && !w.app.phoneIsTaken)
+        await w.end()
+    }
+
+    @Test func looksAgainAMinuteAfterWaking() async {
+        let w = World(), phone = Phone(), clock = StoppedClock()
+        (w.phone, w.clock) = (phone, clock)
+        (phone.isPaired, phone.owns) = (true, .anotherMac)
+        await w.app.start()
+        w.app.wokeUp()
+        w.app.wokeUp()
+        #expect(await w.until { clock.waiting(60) == 1 })
+        #expect(phone.looks == 0)
+        clock.end(60, asleep: 0)
+        #expect(await w.until { w.app.phoneIsTaken })
+        #expect(phone.looks == 1)
+        await w.end()
+    }
+
+    /// The file was read just before the user took the iPhone back.
+    @Test func anOldLookSaysNothingAboutTheNewSetup() async {
+        let (w, phone) = await withPhone()
+        (phone.owns, phone.holdsLooks) = (.anotherMac, true)
+        w.app.cameToFront()
+        #expect(await w.until { phone.held.withLock { $0.count } == 1 })
+        w.app.replaceOtherMac()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { phone.takenOver == 1 && w.needsYou(.phone) })
+        phone.press()
+        await run.value
+        phone.held.withLock { $0 }.forEach { $0.resume() }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(phone.takenOver == 1 && !w.app.phoneIsTaken)
+        phone.holdsLooks = false
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneIsTaken }, "and it goes on looking")
+        await w.end()
+    }
+
+    /// Setup asks whether to use this Mac instead. That page must not turn into a code nobody waits for.
+    @Test func theOpenQuestionStays() async {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        await w.app.start()
+        await w.app.run(.phone)
+        #expect(w.app.phoneIsTaken && w.needsYou(.phone))
+        (phone.isPaired, phone.owns) = (true, .thisMac)
+        w.app.cameToFront()
+        #expect(await w.until { phone.looks == 1 })
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(w.app.phoneIsTaken && w.needsYou(.phone))
+        await w.end()
+    }
+
+    @Test func aTakenIPhoneHasNoOtherTrouble() async {
+        let w = World(), phone = Phone(), clock = StoppedClock()
+        (w.phone, w.clock) = (phone, clock)
+        phone.isPaired = true
+        await w.app.start()
+        w.phoneNews.continuation.yield(.noServer)
+        for _ in 0..<3 { #expect(await w.until { clock.waiting(15) == 1 }); clock.end(15, asleep: 0) }
+        #expect(await w.until { w.app.phoneTrouble == .noServer })
+        phone.owns = .anotherMac
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneIsTaken })
+        #expect(w.app.phoneTrouble == nil)
         await w.end()
     }
 

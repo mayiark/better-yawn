@@ -8,6 +8,8 @@ struct SettingsView: View {
     /// The helper stops at 10% whatever the charger does.
     static let limits = "The battery limit counts when unplugged. At 10%, your Mac may sleep even on the charger."
 
+    static let taken = "Your iPhone already wakes another Mac."
+
     /// The question before removing Yawn is open. From then on `controller.removal` says how far it is.
     @State var asking = false
     /// Asked for once, or the sentence would go away in the middle of it.
@@ -24,7 +26,8 @@ struct SettingsView: View {
     private var column: Double { 430 * u }
     private var on: Bool { controller.settings.enabled }
     /// The limits count for a press on the iPhone too.
-    var limitsCount: Bool { on || controller.phoneIsPaired && controller.settings.wakesFromPhone }
+    var limitsCount: Bool { on || phoneIsOurs && controller.settings.wakesFromPhone }
+    private var phoneIsOurs: Bool { controller.phoneIsPaired && !controller.phoneIsTaken }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -86,13 +89,14 @@ struct SettingsView: View {
             choice("After an agent stops, stay awake for", \.graceMinutes, [0, 5, 10, 15, 30], minutes)
                 .modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
-            if controller.phoneIsPaired { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
+            if phoneIsOurs { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
             if let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
+            if controller.phoneIsPaired, controller.phoneIsTaken { Lines(Self.taken, 13, 600, line: 17, width: column) }
             if controller.steps[.phone] != .notNeeded {
                 HStack(spacing: 10) {
                     RowTitle("iPhone").frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
-                    PillButton(words: controller.phoneIsPaired ? "Set up again" : "Set up") { YawnWindows.showSetup(controller, phoneAgain: true) }
-                        .accessibilityLabel(controller.phoneIsPaired ? "Set up iPhone again" : "Set up iPhone")
+                    PillButton(words: phoneIsOurs ? "Set up again" : "Set up") { YawnWindows.showSetup(controller, phoneAgain: true) }
+                        .accessibilityLabel(phoneIsOurs ? "Set up iPhone again" : "Set up iPhone")
                 }
             }
             switched("Open Yawn when your Mac starts", Binding { controller.opensAtLogin } set: { controller.opensAtLogin = $0 })

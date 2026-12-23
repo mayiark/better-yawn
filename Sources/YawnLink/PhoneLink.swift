@@ -169,6 +169,22 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
+    /// Another Mac may have taken over the iPhone button since this one was paired. `unknown` if there is no telling: the file
+    /// is missing, damaged or not downloaded yet, or this Mac's own new secrets still wait for it. Changes nothing.
+    public func owner() async -> ButtonOwner { await owner(isLoaded: PairingFile.isLoaded) }
+
+    func owner(isLoaded: @escaping @Sendable (URL) -> Bool) async -> ButtonOwner {
+        (try? await inOrder { [self] in
+            // Without secrets of its own, this Mac leaves iCloud Drive alone. See `unpair`.
+            guard let ours = try store.load()?.key, try next.load() == nil else { return .unknown }
+            guard isLoaded(folder) else {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: folder.appending(path: PairingFile.name))   // for the next look
+                return .unknown
+            }
+            return try PairingFile.key(in: folder).map { $0 == ours ? .thisMac : .anotherMac } ?? .unknown
+        }) ?? .unknown
+    }
+
     /// Runs one change at a time, away from the caller's thread: iCloud Drive can be slow.
     private func inOrder<Answer: Sendable>(_ work: @escaping @Sendable () throws -> Answer) async throws -> Answer {
         try await withCheckedThrowingContinuation { done in

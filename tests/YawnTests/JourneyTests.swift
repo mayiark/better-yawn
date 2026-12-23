@@ -55,6 +55,7 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     var isPaired = false
     func pairIfNeeded(replacing: Bool, newKey: Bool) { isPaired = true }
     func unpair() -> Bool? { nil }
+    func owner() -> ButtonOwner { .unknown }
     func events() -> AsyncStream<PhoneEvent> { AsyncStream { _ in } }
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {}
     func stop() async {}

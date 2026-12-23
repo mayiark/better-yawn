@@ -188,6 +188,9 @@ public enum Removal: Equatable, Sendable {
     case left([String])
 }
 
+/// Which Mac the iPhone button wakes, as far as this one can see.
+public enum ButtonOwner: Sendable { case thisMac, anotherMac, unknown }
+
 /// Why the iPhone couldn't wake this Mac if it slept now.
 public enum PhoneTrouble: Sendable {
     case noServer
@@ -223,7 +226,7 @@ public enum PhoneTrouble: Sendable {
     /// Only while the iPhone may wake this Mac, and only once it has lasted a while.
     var phoneTrouble: PhoneTrouble? { get }
     /// The iPhone button belongs to another Mac, or to an earlier setup of this one. The phone step stops there until
-    /// the user agrees to replace that.
+    /// the user agrees to replace that. With `phoneIsPaired`, it was this Mac's before.
     var phoneIsTaken: Bool { get }
     /// The user agreed. Run the phone step again after this.
     func replaceOtherMac()

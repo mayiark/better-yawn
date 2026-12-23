@@ -78,6 +78,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification] {
             center.addObserver(self, selector: #selector(cameToFront), name: name, object: nil)
         }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wokeUp), name: NSWorkspace.didWakeNotification, object: nil)
         Task { await start(quietly: quietly) }
     }
 
@@ -90,6 +91,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
     }
 
     @objc private func cameToFront() { if started { controller.cameToFront() } }
+    @objc private func wokeUp() { if started { controller.wokeUp() } }
 
     /// macOS marks the "open" event it sends to login items.
     static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {

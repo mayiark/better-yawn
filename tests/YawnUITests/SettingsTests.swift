@@ -4,6 +4,20 @@ import YawnCore
 @testable import YawnUI
 
 @MainActor struct SettingsTests {
+    /// Another Mac took over the iPhone that was set up here.
+    @Test(arguments: [true, false]) func saysWhenTheIPhoneWakesAnotherMac(wasOurs: Bool) {
+        let fake = FakeController()
+        fake.phoneIsPaired = wasOurs
+        func read() -> [String] { Accessible.elements(SettingsView(controller: fake)).map(\.label) }
+        let wakes = "Let my iPhone wake this Mac", again = "Set up iPhone again", first = "Set up iPhone"
+        #expect(read().contains(wakes) == wasOurs && read().contains(wasOurs ? again : first) && !read().contains(SettingsView.taken))
+        fake.phoneIsTaken = true
+        #expect(read().contains(SettingsView.taken) == wasOurs, "without that it may also be an earlier Yawn on this Mac")
+        #expect(!read().contains(wakes) && read().contains(first) && !read().contains(again))
+        fake.settings.enabled = false
+        #expect(!SettingsView(controller: fake).limitsCount)
+    }
+
     @Test func theIPhoneSwitchShowsOnlyOncePaired() throws {
         let fake = FakeController()
         let without = try Shots.render(SettingsView(controller: fake), .light).height

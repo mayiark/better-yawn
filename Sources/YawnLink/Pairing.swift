@@ -28,6 +28,13 @@ struct PairingFile: Codable, Equatable {
         } catch CocoaError.fileReadNoSuchFile { return nil } catch CocoaError.fileReadNoPermission { throw PhoneLinkError.folderNotAllowed }
     }
 
+    /// Whether there is a file whose contents are on this Mac. iCloud Drive may only know its name so far, and reading it
+    /// would wait for the download.
+    static func isLoaded(in folder: URL) -> Bool {
+        var info = stat()
+        return stat(folder.appending(path: name).path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) == 0
+    }
+
     func write(to folder: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
