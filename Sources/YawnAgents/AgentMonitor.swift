@@ -12,17 +12,21 @@ public struct AgentMonitor: AgentMonitoring {
         var idle = 60.0
         /// The longest without a report, so whoever listens knows that this isn't stuck. A little under a minute.
         var report = 55.0
+        /// Between two calls of `hourly`.
+        var hour = 3600.0
     }
 
-    private let paths: AgentPaths
-    private let pace: Pace
-    private let hooksWork: @Sendable (AgentKind) -> Bool
-    private let processes: @Sendable () -> [AgentProcess]
+    fileprivate let paths: AgentPaths
+    fileprivate let pace: Pace
+    fileprivate let processes: @Sendable () -> [AgentProcess]
+    /// Whether an agent's hooks can be relied on. If not, its processes are watched instead.
+    fileprivate let hooksWork: @Sendable (AgentKind) -> Bool
+    /// Called once an hour, the first time after an hour.
+    var hourly: @Sendable () -> Void = {}
 
-    /// `hooksWork` says whether an agent's hooks can be relied on. If not, its processes are watched instead.
-    /// `interval` is how often to look while an agent is working. It looks far less often when none is.
-    public init(paths: AgentPaths = .standard(), interval: Duration = .seconds(2), hooksWork: @escaping @Sendable (AgentKind) -> Bool) {
-        self.init(paths: paths, pace: Pace(working: interval / .seconds(1)), hooksWork: hooksWork, processes: ProcessSnapshot.now)
+    public init(hooks: HookInstaller) {
+        self.init(paths: hooks.paths, pace: Pace(), hooksWork: { hooks.status(of: $0) == .installed }, processes: ProcessSnapshot.now)
+        hourly = hooks.followClaudeCode
     }
 
     init(paths: AgentPaths, pace: Pace, hooksWork: @escaping @Sendable (AgentKind) -> Bool, processes: @escaping @Sendable () -> [AgentProcess]) {
@@ -32,7 +36,7 @@ public struct AgentMonitor: AgentMonitoring {
     /// Gives the current list at once, then again each time it changes, and once a minute in between.
     public func sessions() -> AsyncStream<[AgentSession]> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            let watch = Watch(paths: paths, pace: pace, hooksWork: hooksWork, processes: processes) { continuation.yield($0) }
+            let watch = Watch(self) { continuation.yield($0) }
             continuation.onTermination = { _ in watch.stop() }
             watch.start()
         }
@@ -41,20 +45,20 @@ public struct AgentMonitor: AgentMonitoring {
 
 /// Looks when the events folder changes, and now and then in between. Everything runs on `queue`.
 private final class Watch: @unchecked Sendable {
-    private let paths: AgentPaths, pace: AgentMonitor.Pace
-    private let hooksWork: @Sendable (AgentKind) -> Bool, processes: @Sendable () -> [AgentProcess]
+    private let monitor: AgentMonitor
+    private var paths: AgentPaths { monitor.paths }
+    private var pace: AgentMonitor.Pace { monitor.pace }
     private let report: @Sendable ([AgentSession]) -> Void
 
     private let queue = DispatchQueue(label: "yawn.agents", qos: .utility)
     private let timer: DispatchSourceTimer
     private var folders: [URL: (source: DispatchSourceFileSystemObject, inode: UInt64)] = [:]
     private var tracker = SessionTracker(), previous: [AgentSession]?, reported = 0.0
-    private var hooked: Set<AgentKind> = [], checkedHooks = -Double.infinity
+    private var hooked: Set<AgentKind> = [], checkedHooks = -Double.infinity, lastHour: Double?
     private var changed = false, lastLook = DispatchTime(uptimeNanoseconds: 0), stopped = false
 
-    init(paths: AgentPaths, pace: AgentMonitor.Pace, hooksWork: @escaping @Sendable (AgentKind) -> Bool,
-         processes: @escaping @Sendable () -> [AgentProcess], report: @escaping @Sendable ([AgentSession]) -> Void) {
-        self.paths = paths; self.pace = pace; self.hooksWork = hooksWork; self.processes = processes; self.report = report
+    init(_ monitor: AgentMonitor, report: @escaping @Sendable ([AgentSession]) -> Void) {
+        self.monitor = monitor; self.report = report
         timer = DispatchSource.makeTimerSource(queue: queue)
     }
 
@@ -83,14 +87,16 @@ private final class Watch: @unchecked Sendable {
         // Before reading, so nothing written in between is missed. Yawn's own folder shows when `events` appears.
         follow(paths.yawn); follow(paths.events)
         let clock = Clock.read()
+        if clock.now.total - (lastHour ?? clock.now.total) >= pace.hour { monitor.hourly(); lastHour = nil }
+        lastHour = lastHour ?? clock.now.total
         // An event from an agent whose hooks didn't work may mean that they do now.
         if clock.now.total - checkedHooks > 30 || (changed && hooked.count < AgentKind.allCases.count) {
-            hooked = Set(AgentKind.allCases.filter(hooksWork)); checkedHooks = clock.now.total
+            hooked = Set(AgentKind.allCases.filter(monitor.hooksWork)); checkedHooks = clock.now.total
         }
         changed = false
         // Processes first: an agent seen without its newest event would look like one without hooks.
         // The other way round, a new agent is only seen at the next look, which its event causes at once.
-        let running = processes()
+        let running = monitor.processes()
         let current = tracker.sessions(events: AgentEvent.readAndTidy(paths.events, clock, running), processes: running, hooked: hooked, clock: clock)
         if current != previous || clock.now.awake - reported >= pace.report {
             report(current); previous = current; reported = clock.now.awake

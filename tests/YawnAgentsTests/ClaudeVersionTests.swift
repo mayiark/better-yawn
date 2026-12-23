@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import YawnCore
 @testable import YawnAgents
@@ -132,6 +133,33 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "StopFailu
         let text = place.settings
         updated.refresh()
         #expect(place.settings == text)
+    }
+
+    /// Claude Code updates itself while Yawn runs.
+    @Test func theMonitorLooksForUpdates() async throws {
+        let place = Place(); defer { place.remove() }
+        try place.installer(AgentVersion(2, 1, 334)).install(for: .claude)
+        let updated = try place.installer(AgentVersion(2, 1, 357))
+        let atFirst = OSAllocatedUnfairLock<Set<String>?>(initialState: nil)
+        var monitor = AgentMonitor(paths: place.paths, pace: .init(idle: 0.02, report: 0.05, hour: 0.3), hooksWork: { _ in true },
+                                   processes: { atFirst.withLock { $0 = $0 ?? place.events }; return [] })
+        monitor.hourly = updated.followClaudeCode
+        var updates = monitor.sessions().makeAsyncIterator()
+        for _ in 0..<500 where !place.events.contains("Interrupt") { _ = await updates.next() }
+        #expect(place.events == all)
+        #expect(atFirst.withLock { $0 }?.contains("Interrupt") == false, "not at once: the app already does that when it starts")
+    }
+
+    @Test func nothingIsAddedToSettingsWithoutYawn() throws {
+        let place = Place(); defer { place.remove() }
+        let hooks = try place.installer(AgentVersion(2, 1, 357))
+        try place.add("claude/settings.json", "{}")
+        hooks.followClaudeCode()
+        #expect(place.settings == "{}")
+        try hooks.install(for: .claude)
+        try place.add("claude/settings.json", "{}")
+        try place.installer(nil).followClaudeCode()
+        #expect(place.settings == "{}")
     }
 
     @Test func anUpdatePutsNothingBackThatTheUserRemoved() throws {

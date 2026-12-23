@@ -26,7 +26,6 @@ public enum HookError: LocalizedError, Equatable {
     }
 }
 
-/// Pair it with the monitor: `AgentMonitor(hooksWork: { installer.status(of: $0) == .installed })`.
 public struct HookInstaller: HookInstalling {
     private struct Entry: Hashable, Codable { var event: String, matcher: String?, command: String, timeout: Int }
 
@@ -60,7 +59,7 @@ public struct HookInstaller: HookInstalling {
     /// How many Codex asks the user to trust.
     public static let codexCount = codexEvents.count
 
-    private let paths: AgentPaths
+    let paths: AgentPaths
     private let program: URL
     private let codex: @Sendable ([String]) throws -> Void
     /// Lets a test save the file at the worst possible moment.
@@ -146,7 +145,14 @@ public struct HookInstaller: HookInstalling {
         let found = ours(in: text, .claude).map(\.entry)
         if found.isEmpty { return }
         try? installProgram()
-        if !same(found, claudeEntries(claudeCode())), let record = record(.claude), same(found, record.entries) { try? install(for: .claude) }
+        followClaudeCode()
+    }
+
+    /// Call now and then: Claude Code may have been updated and know more, or an older one may have been added.
+    public func followClaudeCode() {
+        guard let record = record(.claude), !same(record.entries, claudeEntries(claudeCode())),
+              let text = try? read(.claude), same(ours(in: text, .claude).map(\.entry), record.entries) else { return }
+        try? install(for: .claude)
     }
 
     public func uninstall(for agent: AgentKind) throws {

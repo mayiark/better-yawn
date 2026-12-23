@@ -32,7 +32,7 @@ extension Pieces {
         }
         let hooks = HookInstaller(program: Bundle.main.bundleURL.appending(path: "Contents/MacOS/YawnHook"))
         return Pieces(
-            agents: AgentMonitor(hooksWork: { hooks.status(of: $0) == .installed }),
+            agents: AgentMonitor(hooks: hooks),
             hooks: hooks,
             installedAgents: {
                 Dictionary(AgentFinder().installed().map { ($0.agent, $0.app == nil ? .command : .app) }, uniquingKeysWith: { $1 })
