@@ -201,7 +201,7 @@ import YawnCore
         listening?.cancel()
         phonePart = part
         hearsNothing = false
-        announce([words, PhoneWords.long(part), PhoneWords.detail(part)].compactMap { $0 }.joined(separator: " "))
+        announce(([words, PhoneWords.long(part)].compactMap { $0 } + PhoneWords.details(part)).joined(separator: " "))
         guard part == .press else { return }
         listening = Task { [weak self, pace] in
             try? await Task.sleep(for: pace.listen)

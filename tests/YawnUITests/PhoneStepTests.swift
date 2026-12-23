@@ -35,6 +35,21 @@ import YawnCore
         }
     }
 
+    /// iPhones before iOS 27 have no Automation switch. Their owners must not get stuck here.
+    @Test(arguments: [1, 1.3]) func withoutTheSwitchThePageGoesOn(scale: Double) async throws {
+        let (flow, _) = try await start(quick)
+        flow.show(.automate)
+        let page = Accessible.elements(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale))
+        let row = try #require(page.first { $0.label.hasPrefix("2.") }), next = try #require(page.first { $0.label == "Next" })
+        #expect(row.label.hasSuffix("No switch? It needs iOS 27. Wake Mac works without it."))
+        let press = try #require(page.first { $0.label.hasPrefix("3.") })
+        #expect(row.frame.maxY <= press.frame.minY && press.frame.maxY <= next.frame.minY && next.frame.maxY < SetupView.size.height - 40)
+        flow.close()
+        let again = Accessible.elements(Self.view(.automate, again: true, scale: scale)), key = try #require(again.first { $0.label == "Make a new key" })
+        let nextAgain = try #require(again.first { $0.label == "Next" })
+        #expect(nextAgain.frame.maxY + 2 <= key.frame.minY && key.frame.maxY < SetupView.size.height - 10)
+    }
+
     /// Yawn isn't connected itself, so the iPhone's Apple Account isn't to blame. Whatever only counts during sleep doesn't explain it.
     @Test(arguments: [PhoneTrouble.noServer, .network, .vpnOrCable, .helper, .macOS, .noKey, nil]) func doesNotBlameTheIPhoneForYawnsConnection(trouble: PhoneTrouble?) async throws {
         let (flow, fake) = try await start(quick), said = trouble == .noServer ? PhoneTrouble.noServer.text : PhoneWords.nothing
@@ -61,7 +76,7 @@ import YawnCore
         flow.show(.press)
         try await wait { flow.hearsNothing }
         let parts = [SetupFlow.PhonePart.automate, .press].map { part in
-            [PhoneWords.long(part), PhoneWords.detail(part)].compactMap { $0 }.joined(separator: " ")
+            ([PhoneWords.long(part)] + PhoneWords.details(part)).joined(separator: " ")
         }
         #expect(said == parts + [PhoneWords.nothing], "VoiceOver hears every step")
         let before = fake.ran.count

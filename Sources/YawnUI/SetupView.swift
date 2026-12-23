@@ -185,12 +185,12 @@ struct SetupView: View {
         } else {
             Screen {
                 title("Wake your Mac from your iPhone")
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: phonePart == .automate ? 8 : 14) {     // it has the most to say
                     ForEach(SetupFlow.PhonePart.allCases, id: \.self) { part in
                         PhonePartRow(part: part, now: phonePart, works: flow.movesOn, silence: flow.hearsNothing ? flow.silence : nil) { flow.show(part) }
                     }
                 }
-                .padding(.top, 20)
+                .padding(.top, 16)
                 .modifier(Arriving(1))
                 HStack(spacing: 16) {
                     if flow.hearsNothing {
@@ -204,13 +204,13 @@ struct SetupView: View {
                 .opacity(flow.movesOn ? 0 : 1)
                 .accessibilityHidden(flow.movesOn)
                 .frame(height: 50, alignment: .leading)
-                .padding(.top, 18)
+                .padding(.top, 14)
                 .modifier(Arriving(2))
             }
             // Always as tall as its tallest part, so the title stays where it is.
-            .frame(height: 382, alignment: .top)
-            .padding(.bottom, flow.mayMakeNewKey ? 50 : 0)
-            .overlay(alignment: .bottomLeading) { if flow.mayMakeNewKey { newKey } }
+            .frame(height: 402, alignment: .top)
+            .padding(.bottom, flow.mayMakeNewKey ? 30 : 0)
+            .overlay(alignment: .bottomLeading) { if flow.mayMakeNewKey { newKey.offset(y: 12) } }
             .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: phonePart)
             .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.hearsNothing)
             .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.movesOn)
@@ -389,8 +389,9 @@ enum PhoneWords {
         }
     }
 
-    static func detail(_ part: SetupFlow.PhonePart) -> String? {
-        part == .automate ? "Don’t want that for a while? Turn the same switch off. Wake Mac still works." : nil
+    static func details(_ part: SetupFlow.PhonePart) -> [String] {
+        part == .automate ? ["Don’t want that for a while? Turn the same switch off. Wake Mac still works.",
+                             "No switch? It needs iOS 27. Wake Mac works without it."] : []
     }
 }
 
@@ -411,9 +412,9 @@ private struct PhonePartRow: View {
         guard isNow else { return PhoneWords.short(part) }
         return done ? PhoneWords.works : PhoneWords.long(part)
     }
-    private var detail: String? {
-        guard isNow, !works else { return nil }
-        return part == .press ? silence : PhoneWords.detail(part)
+    private var details: [String] {
+        guard isNow, !works else { return [] }
+        return part == .press ? [silence].compactMap { $0 } : PhoneWords.details(part)
     }
 
     var body: some View {
@@ -428,11 +429,11 @@ private struct PhonePartRow: View {
                     Text("\(part.rawValue + 1)").font(.fat(18, 900)).foregroundStyle(sky.back).opacity(done ? 0 : 1)
                 }
                 .frame(width: 34, height: 34)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     Lines(text, 17, 700, line: 21.4, width: width, most: 1.06)
-                    if let detail { Lines(detail, 14, 600, line: 18, width: width, most: 1.12) }
+                    ForEach(details, id: \.self) { Lines($0, 14, 600, line: 18, width: width, most: details.count > 1 ? 1.06 : 1.12) }
                 }
-                .id(text + (detail ?? ""))
+                .id([text] + details)
                 .transition(.opacity)
                 .fixedSize()
                 .frame(minHeight: 34)
@@ -444,7 +445,7 @@ private struct PhonePartRow: View {
         .allowsHitTesting(!isNow && !works)
         .focusable(!isNow && !works)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(part.rawValue + 1). \([text, detail].compactMap { $0 }.joined(separator: " "))")
+        .accessibilityLabel("\(part.rawValue + 1). \(([text] + details).joined(separator: " "))")
         .accessibilityAddTraits(isNow ? .isSelected : .isButton)
         .accessibilityAction { if !isNow, !works { show() } }
     }
