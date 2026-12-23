@@ -3,6 +3,7 @@ import Testing
 import YawnCore
 import YawnPower
 @testable import Yawn
+@testable import YawnLink
 
 /// A minute takes thirty milliseconds.
 private final class FastClock: TimeKeeping, @unchecked Sendable {
@@ -92,4 +93,18 @@ private func until(_ done: () async -> Bool) async -> Bool {
     await says(nil, "another user is on screen, which says nothing about waking")
     task.cancel()
     await task.value
+}
+
+/// The iPhone page and the settings never say it works when macOS can't keep the connection, but ordinary Wi-Fi isn't refused.
+@Test func onlyAConnectionThatMacOSCanKeepCounts() throws {
+    func live(_ mac: String, port: UInt16 = 443) -> LiveConnection {
+        LiveConnection(mac: .init(address: mac, port: 50_001), server: .init(address: mac.contains(":") ? "2001:db8::2" : "104.18.0.1", port: port))
+    }
+    var asked: [String] = []
+    #expect(PhoneConnection(nil) { asked.append($0); return true } == .none)
+    #expect(PhoneConnection(live("2001:db8::1")) { asked.append($0); return true } == .unusable, "IPv6")
+    #expect(asked == [])
+    #expect(PhoneConnection(live("10.0.0.2")) { asked.append($0); return true } == .usable(try connection(50_001)))
+    #expect(PhoneConnection(live("10.0.0.2")) { asked.append($0); return false } == .unusable, "through a VPN or a cable")
+    #expect(asked == ["10.0.0.2", "10.0.0.2"])
 }

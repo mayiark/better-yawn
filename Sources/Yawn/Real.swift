@@ -25,7 +25,7 @@ extension Pieces {
         var reachable: Pieces.KeepReachable?
         if let link = phone?.link {
             reachable = { tell in
-                await keepReachable(link.liveConnections().map(PhoneConnection.init), tell: tell) { connection in
+                await keepReachable(link.liveConnections().map { PhoneConnection($0) }, tell: tell) { connection in
                     do { try await helper.keep(connection) } catch { macOSLog("helper: \(error)"); throw error }
                 }
             }
@@ -94,9 +94,10 @@ enum PhoneConnection: Equatable {
     /// `unusable` is one that macOS can't keep during sleep.
     case none, unusable, usable(KeptConnection)
 
-    init(_ live: LiveConnection?) {
+    init(_ live: LiveConnection?, canKeep: (_ address: String) -> Bool = SleepNetwork.keeps) {
         guard let live else { self = .none; return }
-        self = KeptConnection(live).map(Self.usable) ?? .unusable
+        guard let kept = KeptConnection(live), canKeep(live.mac.address) else { self = .unusable; return }
+        self = .usable(kept)
     }
 }
 

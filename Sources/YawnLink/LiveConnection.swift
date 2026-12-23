@@ -8,7 +8,9 @@ public struct LiveConnection: Equatable, Sendable {
         public let port: UInt16
     }
     public let mac: End, server: End
+}
 
+extension LiveConnection {
     init(socket fd: Int32) throws {
         mac = try Self.end(of: fd, getsockname)
         server = try Self.end(of: fd, getpeername)
