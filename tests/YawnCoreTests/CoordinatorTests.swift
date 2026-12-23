@@ -1222,6 +1222,25 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.problem == nil)
     }
 
+    /// The menu asked for the password because of this, and the new helper may not mind what the old one did.
+    @Test func whatTheOldBlockerRefusedIsOverWithANewOne() async {
+        let w = await World()
+        w.blocker.state = .outdated; w.blocker.refuses = true
+        await w.agent(.working)
+        await w.agent(nil)
+        await w.wait(600)
+        #expect(w.yawn.status.problem?.contains("can't check") == true)
+        w.yawn.recheck()
+        await w.wait(600)
+        #expect(w.yawn.status.problem?.contains("can't check") == true, "nothing is new")
+        w.blocker.state = .ready
+        w.yawn.recheck(blockerWorks: true)
+        #expect(w.yawn.status.problem == nil)
+        // If the new one says no too, it is back.
+        await w.agent(.working)
+        #expect(w.yawn.status.problem?.contains("can't check") == true)
+    }
+
     /// No answer about it makes the problem go away and come back while an agent works.
     @Test func aProblemDoesNotFlickerWhileTheBlockerIsNeeded() async {
         let w = await World()

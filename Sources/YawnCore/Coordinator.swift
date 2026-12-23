@@ -236,10 +236,11 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
-    /// Checks everything again, for example after the user approved the helper. `blockerWorks` if it has just answered.
-    /// While something needs it, only holding the Mac proves that.
+    /// Checks everything again, for example after the user approved the helper. `blockerWorks` if it was just set up and
+    /// answered. While something needs it, only holding the Mac proves that.
     public func recheck(blockerWorks: Bool = false) {
         gaveUp = false
+        if blockerWorks { refusedSince = nil }      // it was the one before that said no
         if blockerWorks, holdProblemMayBeOver { problems[.hold] = nil }
         act()
     }
