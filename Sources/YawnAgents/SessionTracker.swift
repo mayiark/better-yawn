@@ -171,7 +171,7 @@ struct SessionTracker {
         var questions: [String: Moment] = [:]
         /// Who asked for an MCP tool. Nothing says when one is approved, so it may well be running.
         var tools: Set<String> = []
-        /// When each subagent that is still there last finished a step, and the chat itself.
+        /// When each subagent that is still there started or last finished a step, and when the chat itself did.
         var steps: [String: TimeInterval] = [:]
 
         var question: (by: String, asked: Moment)? { questions.min { $0.value.awake < $1.value.awake }.map { ($0.key, $0.value) } }
@@ -199,7 +199,7 @@ struct SessionTracker {
             switch e.event {
             case "UserPromptSubmit" where e.by == nil:
                 set(true, e); turnOver = false; answered()
-            case "PostToolBatch", "PreModelRequest", "UserPromptSubmit":
+            case "PostToolBatch", "PreModelRequest", "UserPromptSubmit", "SubagentStart":
                 if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
                 if e.by == nil, e.event == "PostToolBatch" { turnOver = false }     // it was sent back to work, see `reply`
                 answered(); now.steps[by] = e.awake

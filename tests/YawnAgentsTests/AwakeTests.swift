@@ -131,4 +131,16 @@ private struct Mac {
         mac.run(until: 9000) { t in [Mac.process(.codex, cpu: min(max(0, t - 4000), 300) * 0.01)] }
         #expect(stride(from: 4702.0, through: 9000, by: 2).allSatisfy(mac.slept.contains))
     }
+
+    /// The chat asks while a subagent runs its first command, which isn't the one that was asked for.
+    @Test func aQuestionWhileASubagentRunsItsFirstCommand() {
+        var mac = Mac()
+        mac.events = [Mac.event("UserPromptSubmit", 1), Mac.event("SubagentStart", 5, by: "one"), Mac.event("PermissionRequest", 10)]
+        mac.run(from: 2, until: 200) { t in [Mac.process(commands: t > 16 ? [Mac.command(at: 15, cpu: t * 0.5)] : [])] }
+        #expect(mac.last.first?.question != nil)
+        // The subagent is done, so the next command is the approved one.
+        mac.events.append(Mac.event("SubagentStop", 201, by: "one"))
+        mac.run(from: 202, until: 220) { t in [Mac.process(commands: t > 210 ? [Mac.command(10, at: 209, cpu: t * 0.5)] : [])] }
+        #expect(mac.last.first.map { $0.question == nil && $0.runningCommands == 1 } == true)
+    }
 }

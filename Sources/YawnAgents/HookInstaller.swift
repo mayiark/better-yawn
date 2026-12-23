@@ -49,7 +49,7 @@ public struct HookInstaller: HookInstalling {
     private static let claudeEvents: [(event: String, matcher: String?, since: AgentVersion?)] = [
         ("UserPromptSubmit", nil, nil), (afterTools, nil, AgentVersion(2, 1, 152)), ("PermissionRequest", nil, AgentVersion(2, 0, 45)),
         ("Notification", "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog", nil),
-        ("Stop", nil, nil), ("StopFailure", nil, AgentVersion(2, 1, 78)), ("SubagentStop", nil, nil),
+        ("Stop", nil, nil), ("StopFailure", nil, AgentVersion(2, 1, 78)), ("SubagentStart", nil, AgentVersion(2, 0, 43)), ("SubagentStop", nil, nil),
         ("Interrupt", nil, AgentVersion(2, 1, 335)), ("SessionEnd", nil, nil),
     ]
     /// Its version was never announced. It is in Claude Code's guide since April 2026, so one from the end of May has it.
