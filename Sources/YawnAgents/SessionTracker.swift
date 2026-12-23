@@ -84,7 +84,7 @@ struct SessionTracker {
         var sessions: [AgentSession] = [], counting: [String: [AgentProcess.Command]] = [:]
         defer { counted = counting; ended = ended.filter { id, _ in live.contains { $0.session.id == id } } }
         for item in live {
-            var session = item.session, silent = clock.age(of: item.last.moment)
+            var session = item.session, silent = clock.age(of: item.last.moment), last = item.last.moment
             var running: Int?
             if let process = item.process {
                 // The turn that waits for it may also be one of the others here.
@@ -103,20 +103,23 @@ struct SessionTracker {
             if running ?? 0 == 0, let ended = ended[session.id] {
                 if item.state.over {        // Claude goes on by itself then, or the user looks at the result
                     if ended.at.awake > item.state.since.awake { session.since = clock.date(of: ended.at); silent = min(silent, clock.age(of: ended.at)) }
-                } else if ended.after == item.asked, ended.times <= 30, clock.age(of: ended.at) < 10 {
-                    // The agent waited for it or hears of it, and its next event is about to come.
-                    session.state = .working; session.since = clock.date(of: ended.at)
-                    sessions.append(session)
-                    continue
+                } else if ended.after == item.asked, ended.times <= 30 {
+                    if clock.age(of: ended.at) < 10 {
+                        // The agent waited for it or hears of it, and its next event is about to come.
+                        session.state = .working; session.since = clock.date(of: ended.at)
+                        sessions.append(session)
+                        continue
+                    }
+                    last = ended.at
                 }
             }
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
             if running ?? 0 == 0, item.process.map({ newest[$0.pid] != session.id || quietTime($0.pid, busyAgent) > 3600 }) ?? true {
-                if silent > 2 * 3600 { continue }
+                if min(silent, clock.age(of: last)) > 2 * 3600 { continue }
                 // No event ever came to say the turn ended: Claude has none for some cases, and hooks can fail.
                 if silent > 3600 {
                     session.runningCommands = 0
-                    if session.state == .working { session.state = .waitingForUser; session.since = clock.date(of: item.last.moment) }
+                    if session.state == .working { session.state = .waitingForUser; session.since = clock.date(of: last) }
                 }
             }
             sessions.append(session)

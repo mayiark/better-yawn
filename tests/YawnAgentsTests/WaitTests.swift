@@ -42,6 +42,12 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(slept.count > 300, "and only once")
     }
 
+    /// The same if nothing said that the turn ended, however long ago that was.
+    @Test(arguments: AgentKind.allCases, [5000.0, 9000]) mutating func startsWhenTheLastCommandOfAForgottenTurnEnds(agent: AgentKind, end: Double) {
+        let slept = asleep(agent, until: end + 1000, [event("UserPromptSubmit", 0, agent)]) { $0 < end ? [command(at: 1, cpu: $0 * 0.1)] : [] }
+        #expect(slept.first.map { abs($0 - end - Self.grace) <= 4 } ?? false && slept.count > 300)
+    }
+
     /// Yawn gave up on it, so its end is no news either.
     @Test(arguments: AgentKind.allCases, [false, true]) mutating func notWhenAForgottenCommandEnds(agent: AgentKind, listens: Bool) {
         let events = [event("UserPromptSubmit", 0, agent), event("Stop", 3, agent, shells: 1)]
@@ -62,7 +68,7 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
     @Test(arguments: AgentKind.allCases, ["UserPromptSubmit", "PermissionRequest"]) mutating func notBetweenACommandAndTheNextEvent(agent: AgentKind, last: String) {
         let events = [event("UserPromptSubmit", 0, agent), event(last, 1, agent)]
         #expect(asleep(agent, until: 9008, events) { t in t < 4500 ? [command(at: 2, cpu: t)] : t > 4504 && t < 9000 ? [command(10, at: 4503, cpu: t)] : [] }.isEmpty)
-        #expect(!asleep(agent, until: 9200, events) { _ in [] }.isEmpty)
+        #expect(!asleep(agent, until: 9400, events) { _ in [] }.isEmpty)
     }
 
     /// Codex may start a command before the request that asked for it is reported as done. It is still what the turn waits for.
