@@ -39,11 +39,13 @@ begin() {
     echo true > "$lab/draft"
     touch "$lab/changed"        # what changed in the helper
     echo 3 > "$lab/old-helper"
+    cp "$lab/scripts/app.conf" "$lab/old-conf"      # of the last release
     stub bin/git "case \"\$*\" in
         *' rev-parse --verify --quiet v$VERSION^{commit}') cat '$lab/tag' 2>/dev/null ;;
         *' show v$VERSION:scripts/install.sh') cat '$lab/install.sh' ;;
         *' diff --name-only v0.0.1 v$VERSION -- Sources/YawnHelper') cat '$lab/changed' ;;
         *' show v$VERSION:Sources/YawnHelper/Wire.swift') echo '    static let version: UInt64 = 4' ;;
+        *' show v0.0.1:scripts/app.conf') cat '$lab/old-conf' ;;
         *' show v0.0.1:Sources/YawnHelper/Wire.swift') echo \"    static let version: UInt64 = \$(cat '$lab/old-helper')\" ;;
         *) echo \"unexpected: git \$*\"; exit 9 ;;
     esac"
@@ -91,6 +93,9 @@ begin; sed -i '' 's/^UPDATE_KEY=.*/UPDATE_KEY=/' "$lab/scripts/app.conf"; stops 
 begin; stub scripts/check-app.sh 'echo "  FAIL  pretend"; exit 1'; stops "check-app.sh finds something" "the app isn't right"
 begin; stub scripts/check-app.sh 'echo "  note  no macOS 14 SDK here, so the needs of Yawn weren'"'"'t compared with it"'; stops "nobody compared it with macOS 14" "macOS 14 SDK"
 begin; echo x.swift > "$lab/changed"; echo 4 > "$lab/old-helper"; stops "a changed helper with the same version" "its version is still 4"
+begin; sed -i '' 's/^UPDATE_KEY=.*/UPDATE_KEY=older+key/' "$lab/old-conf"; stops "the last release has another key" "UPDATE_KEY in app.conf isn't the one of v0.0.1"
+begin; sed -i '' 's/^BUNDLE_ID=.*/BUNDLE_ID=sh.starlit.other/' "$lab/old-conf"; stops "the last release was another app" "BUNDLE_ID in app.conf isn't the one of v0.0.1"
+begin; sed -i '' 's/^VERSION=.*/VERSION=0.0.1/; s|^UPDATE_FEED=.*|UPDATE_FEED=https://example.invalid/feed.xml|' "$lab/old-conf"; signs "a release with another version and address for updates"
 begin; { printf 'A%.0s' {1..43}; echo =; } > "$lab/a note.txt"; stops "the secret key lies in the folder" "looks like the secret key"
 begin; touch "$lab/yawn-update-key.txt"; stops "a file with the name of its backup" "looks like the secret key"
 

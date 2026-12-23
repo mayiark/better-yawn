@@ -40,10 +40,16 @@ done
 git -C "$root" show "$tag:scripts/install.sh" | sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(shasum -a 256 < "$work/$zip" | cut -d ' ' -f 1)/" \
     | cmp -s - "$work/install.sh" || stop "install.sh in the draft isn't the one that belongs to this zip."
 
-echo "3. Checking the helper's version"
-# Yawn only replaces the installed helper if the new one has a higher version.
+echo "3. Comparing it with the last release"
 last=$(gh release list --repo "$repo" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')
 if [ -n "$last" ]; then
+    # Every Yawn out there only takes updates that its own key signed and that are for its own app. With another key here,
+    # none of them would ever update again, and nothing would say so.
+    was() { git -C "$root" show "$last:scripts/app.conf" | sed -n "s/^$1=//p"; }
+    for name in UPDATE_KEY BUNDLE_ID; do
+        [ "$(was $name)" = "${!name}" ] || stop "$name in app.conf isn't the one of $last, so no installed Yawn would take this update. A new key has to come in an update signed with the old one, see make-feed.sh."
+    done
+    # Yawn only replaces the installed helper if the new one has a higher version.
     helper() { git -C "$root" show "$1:Sources/YawnHelper/Wire.swift" | sed -n 's/.*static let version: UInt64 = //p'; }
     changed=$(git -C "$root" diff --name-only "$last" "$tag" -- Sources/YawnHelper)
     new=$(helper "$tag") old=$(helper "$last")
