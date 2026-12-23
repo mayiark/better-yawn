@@ -102,7 +102,8 @@ struct MenuCardView: View, @preconcurrency Equatable {
         VStack(alignment: .leading, spacing: 0) {
             Lines(card.words.title, MenuCard.title.size, 900, line: MenuCard.title.line, width: MenuCard.room)
                 .accessibilityAddTraits(.isHeader)
-            Lines(card.words.text, MenuCard.text.size, 650, line: MenuCard.text.line, width: MenuCard.room).padding(.top, MenuCard.gap)
+            Lines(card.words.text, MenuCard.text.size, 650, line: MenuCard.text.line, width: MenuCard.room, keepsNames: false)     // clear of the pillow
+                .padding(.top, MenuCard.gap)
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: MenuCard.between) {
                 if card.main != nil || card.later != nil {

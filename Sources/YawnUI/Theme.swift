@@ -136,19 +136,20 @@ struct QuietButton: ButtonStyle {
 struct Lines: View {
     private let text: String, size: Double, weight: Int, line: Double, tracking: Double, width: Double, alignment: HorizontalAlignment
     @Environment(\.textScale) private var textScale
-    private let most: Double
+    private let most: Double, keepsNames: Bool
 
     /// `width` is all the room there is. `tracking` comes on top of the usual one, and `most` stops it from growing further.
+    /// `keepsNames` can make the longest line a little longer.
     init(_ text: String, _ size: Double, _ weight: Int, line: Double, tracking: Double = 0, width: Double,
-         alignment: HorizontalAlignment = .leading, most: Double = 1.3) {
+         alignment: HorizontalAlignment = .leading, most: Double = 1.3, keepsNames: Bool = true) {
         self.text = text; self.size = size; self.weight = weight; self.line = line; self.tracking = tracking; self.width = width
-        self.alignment = alignment; self.most = most
+        self.alignment = alignment; self.most = most; self.keepsNames = keepsNames
     }
 
     var body: some View {
         let scale = min(textScale, most), font = NSFont.fat(size * scale, weight), space = NSFont.fatTracking(size) + tracking
         VStack(alignment: alignment, spacing: 0) {
-            ForEach(Array(Self.lines(text, font, space, width).enumerated()), id: \.offset) { _, words in
+            ForEach(Array(Self.lines(text, font, space, width, keepingNames: keepsNames).enumerated()), id: \.offset) { _, words in
                 Text(words).font(Font(font)).tracking(space).lineLimit(1).fixedSize().frame(height: line * scale)
             }
         }
@@ -157,8 +158,21 @@ struct Lines: View {
         .accessibilityAddTraits(.isStaticText)
     }
 
-    static func lines(_ text: String, _ font: NSFont, _ tracking: Double, _ width: Double) -> [String] {
-        if text.contains("\n") { return text.split(separator: "\n").flatMap { lines(String($0), font, tracking, width) } }
+    static func lines(_ text: String, _ font: NSFont, _ tracking: Double, _ width: Double, keepingNames: Bool = false) -> [String] {
+        if text.contains("\n") { return text.split(separator: "\n").flatMap { lines(String($0), font, tracking, width, keepingNames: keepingNames) } }
+        let usual = broken(text, font, tracking, width)
+        guard keepingNames else { return usual }
+        // What people look for or press stays on one line, if that needs no line more.
+        let whole = names.reduce(text) { $0.replacing($1, with: $1.replacing(" ", with: "\u{A0}")) }
+        guard usual.count > 1, whole != text else { return usual }
+        let better = broken(whole, font, tracking, width)
+        let fits = better.allSatisfy { ($0 as NSString).size(withAttributes: [.font: font, .tracking: tracking]).width <= width }
+        return fits && better.count == usual.count ? better.map { $0.replacing("\u{A0}", with: " ") } : usual
+    }
+
+    private static let names = ["Claude Code", "Wake Mac", "Add Shortcut", "Always Allow"]
+
+    private static func broken(_ text: String, _ font: NSFont, _ tracking: Double, _ width: Double) -> [String] {
         let words = text.split(separator: " ").map(String.init)
         func measure(_ text: String) -> Double { (text as NSString).size(withAttributes: [.font: font, .tracking: tracking]).width }
         func fill(_ width: Double) -> [String] {

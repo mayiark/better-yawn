@@ -116,7 +116,7 @@ struct SetupView: View {
         Screen {
             title("Vibe code anywhere, anytime", 50, line: 49, tracking: -1)
             // The pillow is bigger here than on the other pages, and a fourth line would push the last one out of the window.
-            text("Yawn keeps your Mac awake with the lid closed while Claude Code or Codex is working.", most: 1.2)
+            text("Yawn keeps your Mac awake with the lid closed while Claude Code or Codex is working.", most: 1.2, keepsNames: false)
             buttons {
                 main("Set up Yawn") { flow.begin() }.onHover { peek = $0 }
             }
@@ -346,8 +346,8 @@ struct SetupView: View {
             .modifier(Arriving(0))
     }
 
-    private func text(_ words: String, most: Double = 1.3) -> some View {
-        Lines(words, 17, 600, line: 23.1, width: Self.column, most: most)
+    private func text(_ words: String, most: Double = 1.3, keepsNames: Bool = true) -> some View {
+        Lines(words, 17, 600, line: 23.1, width: Self.column, most: most, keepsNames: keepsNames)
             .padding(.top, 14)
             .modifier(Arriving(1))
     }

@@ -16,4 +16,15 @@ import YawnCore
         #expect(agents(.failed("No."), .notNeeded) == .agents(claude: false, codex: nil))
         #expect(agents(.done, .done) == .agents(claude: true, codex: true) && agents(.notNeeded, .notNeeded) == .noAgents)
     }
+
+    @Test func namesStayOnOneLine() {
+        func lines(_ text: String, _ width: Double, _ size: Double = 34) -> [String] {
+            Lines.lines(text, .fat(size, 900), NSFont.fatTracking(size) - 0.4, width, keepingNames: true)
+        }
+        #expect(lines("Click Add Shortcut", 296) == ["Click", "Add Shortcut"])
+        #expect(lines("Install Claude Code or Codex", 318) == ["Install Claude Code", "or Codex"])
+        #expect(lines("Yawn found Claude Code and Codex", 318).count == 2, "but not if that needs a line more")
+        #expect(lines("Add Shortcut", 120) == ["Add", "Shortcut"], "or doesn't fit")
+        #expect(lines("Click Add Shortcut", 296).allSatisfy { !$0.contains("\u{A0}") })
+    }
 }
