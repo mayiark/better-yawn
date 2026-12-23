@@ -50,4 +50,4 @@ Each says at the top what it does. Their own `*.test.mjs` files run without any 
 
 ## Pull requests
 
-Keep them small, one change each, with a test if it can be tested. Leave your own logs, server address and pairing file out.
+Keep them small, one change each, with a test if it can be tested. Leave your own logs, server address, Wake Mac shortcut and pairing file out.
