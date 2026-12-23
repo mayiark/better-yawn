@@ -1,7 +1,7 @@
 // Counts Macs that use Yawn: how many messages came per day, model and version, and how many of them were the first from
 // an installation. Only the day is kept, not the time. There is no way to read the numbers from outside.
 import { DurableObject } from "cloudflare:workers";
-import { limitKey } from "../../relay/src/protocol.js";
+import { limitKey, networkKey } from "../../relay/src/protocol.js";
 
 // The only message there is, to the letter. So nobody can leave other text here. Yawn says "first" once
 // per installation: after removing and installing it again, or for a second user, the same Mac says it once more.
@@ -19,8 +19,9 @@ export default {
     if (request.method === "GET") return new Response("Counts how many Macs use Yawn. See https://github.com/starlit-sh/yawn\n");
     if (request.method !== "POST") return answer(405);
     // The address is only used for this limit. Yawn never stores or logs it.
-    const { success } = await env.PER_ADDRESS.limit({ key: limitKey(request.headers.get("CF-Connecting-IP")) });
-    if (!success) return answer(429);
+    const address = request.headers.get("CF-Connecting-IP"), network = networkKey(address);
+    if (!(await env.PER_ADDRESS.limit({ key: limitKey(address) })).success) return answer(429);
+    if (network && !(await env.PER_NETWORK.limit({ key: network })).success) return answer(429);
     const length = Number(request.headers.get("Content-Length"));
     if (!(length > 0 && length <= LONGEST)) return answer(400);
     const message = MESSAGE.exec(await request.text());

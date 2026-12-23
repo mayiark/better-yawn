@@ -1,6 +1,6 @@
 // The Cloudflare side: checks the pass, finds that Mac's object and hands the work to RelayCore.
 import { DurableObject } from "cloudflare:workers";
-import { LANE, REGIONS, REPLY_WAIT, limitKey, macId, parseRequest } from "./protocol.js";
+import { LANE, REGIONS, REPLY_WAIT, limitKey, macId, networkKey, parseRequest } from "./protocol.js";
 import { RelayCore } from "./core.js";
 
 const json = (status, body) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -56,7 +56,8 @@ export default {
     const tooMany = async (limiter, key) => !(await limiter.limit({ key })).success;
     // The address is only used for this limit. Yawn never stores or logs it.
     const perAddress = url.pathname === "/send" ? env.PRESSES_PER_ADDRESS : env.PER_ADDRESS;
-    if (await tooMany(perAddress, limitKey(request.headers.get("CF-Connecting-IP")))) return json(429, { ok: false, error: "rate_limited" });
+    const address = request.headers.get("CF-Connecting-IP"), network = networkKey(address);
+    if (await tooMany(perAddress, limitKey(address)) || network && await tooMany(env.PER_NETWORK, network)) return json(429, { ok: false, error: "rate_limited" });
     const id = await macId(request.headers.get("Authorization"));
     if (!id) return json(401, { ok: false, error: "unauthorized" });
     if (await tooMany(env.PER_MAC, id)) return json(429, { ok: false, error: "rate_limited" });

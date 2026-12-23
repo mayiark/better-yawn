@@ -228,6 +228,14 @@ test("many Macs that connect again don't use up an office's presses", async () =
   while (presses <= 120 && (await ask("/send", 2000 + presses, "POST")) === 400) presses++;
   assert.ok(presses >= 60 && presses <= 120, `${presses} presses`);
 });
+test("one customer with very many IPv6 addresses can't ask as often as they like", async () => {
+  const { url } = await start("public");
+  const send = async (i, ip) => (await fetch(new URL("/send", url), { method: "POST", headers: { authorization: pass(i), "CF-Connecting-IP": ip }, body: "{}" })).status;
+  let through = 0;
+  for (let i = 0; i < 1500; i++) if (await send(3000 + i, `2001:db8:1:${i.toString(16)}::1`) === 400) through++;
+  assert.ok(through >= 600 && through <= 1200, `${through} went through`);
+  assert.equal(await send(1, "2001:db8:2::1"), 400);
+});
 test("the object learns nothing about the sender", async () => {
   const spy = `import worker from "./worker.js"; export default worker;
     import { DurableObject } from "cloudflare:workers";

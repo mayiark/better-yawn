@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { limitKey, macAccepts, macId, parseRequest, proof, replyText, requestText } from "../src/protocol.js";
+import { limitKey, macAccepts, macId, networkKey, parseRequest, proof, replyText, requestText } from "../src/protocol.js";
 import { RelayCore } from "../src/core.js";
 import { waitingRoom } from "../../tests/server-wake/waiting-room.mjs";
 
@@ -165,6 +165,9 @@ test("one IPv6 home counts as one address", () => {
   assert.notEqual(limitKey("2001:db8:1:2::1"), limitKey("2001:db8:1:3::1"));
   assert.equal(limitKey("2001:db8::1"), "2001:db8:0:0");
   assert.equal(limitKey(null), "local");
+  assert.equal(networkKey("2001:db8:1:2::1"), networkKey("2001:0DB8:1:ffff::1"));
+  assert.notEqual(networkKey("2001:db8:1::1"), networkKey("2001:db8:2::1"));
+  assert.deepEqual([networkKey("203.0.113.7"), networkKey(null)], [null, null]);
 });
 
 // A connection that is dead without the relay knowing: messages are sent and nothing comes back.

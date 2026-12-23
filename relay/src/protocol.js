@@ -55,6 +55,10 @@ export function limitKey(ip) {
   return all.slice(0, 4).map((x) => parseInt(x || "0", 16).toString(16)).join(":");
 }
 
+// Many providers give one customer up to 65,536 such /64, a whole /48. So those together have a limit too, a higher one.
+// Null for IPv4.
+export const networkKey = (ip) => ip?.includes(":") ? limitKey(ip).split(":").slice(0, 3).join(":") : null;
+
 // The Mac's own check. `state` is { newest, seen: Map of nonce -> ts } and must survive a restart.
 // `forwarded` comes from the relay, so it may be a lie: `newest` stops old messages being used again.
 export async function macAccepts(m, key, state, now, forwarded) {

@@ -18,13 +18,13 @@ const config = readConfig({ config: root + "counter/wrangler.jsonc" }, { hideWar
 const running = [];
 after(() => Promise.all(running.map((mf) => mf.dispose())));
 
-// A fresh counter. `limit` stands in for the one in wrangler.jsonc.
-async function start(limit = 100_000) {
+// A fresh counter. `limits` stands in for the ones in wrangler.jsonc.
+async function start(limits = config.ratelimits.map((l) => ({ ...l, simple: { limit: 100_000, period: 60 } }))) {
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: "counter", host: "127.0.0.1", cf: false, compatibilityDate: config.compatibility_date, modulesRoot: root,
     modules: ["counter/src/worker.js", "relay/src/protocol.js"].map((path) => ({ type: "ESModule", path: root + path, contents: fs.readFileSync(root + path, "utf8") })),
     durableObjects: { COUNTS: { className: "Counts", useSQLite: true } }, unsafeInspectDurableObjects: true,
-    ratelimits: { PER_ADDRESS: { namespace_id: "1", simple: { limit, period: 60 } } },
+    ratelimits: Object.fromEntries(limits.map(({ name, ...rest }) => [name, rest])),
   }));
   running.push(mf);
   const url = await mf.ready;
@@ -103,12 +103,19 @@ test("made-up models can't fill the storage, and every message still counts", as
   assert.deepEqual(await c.sql("SELECT messages FROM counts WHERE model = 'Mac16,1'"), [{ messages: 2 }]);
 });
 test("one address can't send on and on", async () => {
-  const c = await start(config.ratelimits[0].simple.limit);
+  const c = await start(config.ratelimits);
   let n = 0;
   while (n < 20 && (await c.send(message())) === 204) n++;
   assert.ok(n >= 5 && n <= 10, `${n} went through`);     // the minute can end once in between
   const [{ messages }] = await c.sql("SELECT messages FROM counts");
   assert.equal(messages, n);
+});
+test("one customer with very many IPv6 addresses can't either", async () => {
+  const c = await start(config.ratelimits);
+  let through = 0;
+  for (let i = 0; i < 200; i++) if (await c.send(message(), { headers: { "CF-Connecting-IP": `2001:db8:1:${i.toString(16)}::1` } }) === 204) through++;
+  assert.ok(through >= 50 && through <= 100, `${through} went through`);
+  assert.equal(await c.send(message(), { headers: { "CF-Connecting-IP": "2001:db8:2::1" } }), 204);
 });
 test("the settings: apart from the wake server, no logs, no second address", () => {
   const relayConfigs = [undefined, "public"].map((env) => readConfig({ config: root + "relay/wrangler.jsonc", env }, { hideWarnings: true }));
@@ -117,6 +124,6 @@ test("the settings: apart from the wake server, no logs, no second address", () 
   assert.equal(config.observability.enabled, false);
   for (const other of relayConfigs) {
     assert.notEqual(config.name, other.name);
-    for (const limit of other.ratelimits) assert.notEqual(config.ratelimits[0].namespace_id, limit.namespace_id);
+    for (const theirs of other.ratelimits) for (const ours of config.ratelimits) assert.notEqual(ours.namespace_id, theirs.namespace_id);
   }
 });
