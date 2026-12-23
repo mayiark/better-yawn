@@ -391,7 +391,11 @@ public struct SystemClock: TimeKeeping {
         if clock.timeAsleep - asleepAtLastCheck > 1 {
             problems[.sleep] = nil
             if lastCheck > -.infinity { lastSlept = lastCheck }
-            if midHold { sleptAnyway = lastCheck; midHold = false }
+            if midHold {
+                // At the blocker's own limit it had let go already, and nobody chose that sleep.
+                if whyHoldingFailed() == nil { sleptAnyway = lastCheck }
+                midHold = false
+            }
             // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
             else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision { saved.lastSleep = whySleep(reason, at: clock.now + lastCheck - clock.steady) }
         }
@@ -554,6 +558,7 @@ public struct SystemClock: TimeKeeping {
                 if clock.steady - since >= Self.longestOutage { gaveUp = true }
             }
             guard gaveUp else { return }
+            midHold = false     // the Mac may sleep from here on
             lastTry = clock.steady; asleepAtLastTry = clock.timeAsleep
             await letGo()
         }

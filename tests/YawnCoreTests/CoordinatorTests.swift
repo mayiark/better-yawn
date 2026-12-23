@@ -1167,6 +1167,28 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.calls == [.block] && w.yawn.status.problem == nil)
     }
 
+    /// The blocker lets go by itself at its own limit, and puts a closed Mac to sleep 10 s later. Yawn may still be testing the
+    /// connection then, or not even have heard. Nobody chose that sleep, so the work goes on once the battery has charged.
+    @Test(arguments: [true, false]) func aSleepAtTheBlockersLimitIsNotAChosenOne(heard: Bool) async {
+        let w = await World()
+        w.phone.input.yield(.connected(true))
+        w.change { $0.batteryPercent = 11 }
+        await w.workWithLidClosed()
+        #expect(w.yawn.status.decision == .hold(.agentsWorking))
+        w.blocker.refuses = true
+        w.change { $0.batteryPercent = 10 }
+        await w.settle()
+        if heard { while w.phone.checks == 0 { await w.wait(1) } }
+        w.clock.nap(1800)
+        await w.settle()
+        #expect(w.yawn.status.decision == .allowSleep(.yawnFailed) && w.yawn.status.lastSleep != .choseSleep, "\(w.yawn.status.decision)")
+        w.clock.nap(1800)
+        w.blocker.refuses = false
+        w.change { $0.batteryPercent = 40 }
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.blocker.calls.last == .block, "\(w.yawn.status.decision)")
+    }
+
     /// Nothing works any more, so nothing is tried. The menu must not blame the battery all the same.
     @Test func aChargedBatteryIsNoLongerTooLow() async {
         let w = await World()
