@@ -163,7 +163,11 @@ public struct SystemClock: TimeKeeping {
                 for await event in phone.events() { heard(event) }
             },
         ]
-        if settings.wakesFromPhone { switchPhone() }
+        if settings.wakesFromPhone {
+            // Quitting right after a press must not cut off whoever is about to connect. A turned back clock says nothing.
+            if let pressed = saved.pressed, pressed <= clock.now { phoneSeen = clock.steady - clock.now.timeIntervalSince(pressed) }
+            switchPhone()
+        }
         await phoneSwitch?.value
     }
 
@@ -171,7 +175,7 @@ public struct SystemClock: TimeKeeping {
     private func switchPhone() {
         guard !listeners.isEmpty, !quitting else { return }
         let isOn = settings.wakesFromPhone
-        if !isOn { phoneSeen = nil; wasOnline = false; offlineSince = nil }
+        if !isOn { phoneSeen = nil; saved.pressed = nil; wasOnline = false; offlineSince = nil }
         let answer: @Sendable (PhoneEvent) async -> PhoneReply = { [weak self] event in
             await self?.reply(to: event) ?? PhoneReply(battery: 0, charging: false, agents: [], lastSleep: nil)
         }
@@ -248,6 +252,7 @@ public struct SystemClock: TimeKeeping {
         let age = max(0, clock.now.timeIntervalSince(date)), seen = clock.steady - age
         phoneSeen = max(seen, phoneSeen ?? seen)
         saved.heardFromPhone = true
+        saved.pressed = min(date, clock.now)
         lastPress = date
         noticeSleep()
         // Once the Mac was let go, using the iPhone may start a new hold, even after a limit.
@@ -521,6 +526,8 @@ public struct SystemClock: TimeKeeping {
         var settings = YawnSettings()
         var lastSleep: SleepReason?
         var heardFromPhone = false
+        /// When the iPhone was last used.
+        var pressed: Date?
         var loginItemWasSet = false
         var setupWasFinished = false
         var stepsThatWorked: Set<String> = []
@@ -532,6 +539,7 @@ public struct SystemClock: TimeKeeping {
             settings = (try? saved.decode(YawnSettings.self, forKey: .settings)) ?? YawnSettings()
             lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
+            pressed = try? saved.decode(Date.self, forKey: .pressed)
             setupWasFinished = (try? saved.decode(Bool.self, forKey: .setupWasFinished)) ?? false
             stepsThatWorked = (try? saved.decode(Set<String>.self, forKey: .stepsThatWorked)) ?? []
             loginItemWasSet = (try? saved.decode(Bool.self, forKey: .loginItemWasSet)) ?? false

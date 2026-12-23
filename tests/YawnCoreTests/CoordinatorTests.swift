@@ -111,12 +111,13 @@ private struct FakeSensors: MacSensing {
 
 /// A Mac to play with. Starts awake, lid open, plugged in, with nothing running.
 @MainActor private final class World {
-    let clock = FakeClock(), blocker = FakeBlocker(), agents = FakeAgents(), sensors = FakeSensors(), phone = FakePhone()
+    let clock: FakeClock, blocker = FakeBlocker(), agents = FakeAgents(), sensors = FakeSensors(), phone = FakePhone()
     let file: URL
     let yawn: Coordinator
     var mac = MacState()
 
-    init(file: URL? = nil) async {
+    init(file: URL? = nil, clock: FakeClock = FakeClock()) async {
+        self.clock = clock
         self.file = file ?? FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json")
         blocker.fallsAsleep = { [clock] in clock.nap(100) }
         yawn = Coordinator(agents: agents, phone: phone, sensors: sensors, blocker: blocker, clock: clock, file: self.file)
@@ -559,6 +560,40 @@ private struct FakeSensors: MacSensing {
         await w.settle()
         let again = await World(file: w.file)
         #expect(again.phone.starts == 0 && again.phone.ask == nil)
+        withExtendedLifetime(w) {}
+    }
+
+    @Test func aPressCountsAfterReopening() async {
+        let w = await World()
+        await w.pressWake()
+        await w.wait(60)
+        await w.yawn.stop()
+        let again = await World(file: w.file, clock: w.clock)
+        #expect(again.yawn.status.decision == .hold(.phoneInUse) && again.blocker.calls == [.block])
+        await again.wait(230)
+        #expect(again.blocker.count(.release) == 0)
+        await again.wait(20)
+        #expect(again.yawn.status.decision == .allowSleep(.agentsDone) && again.blocker.calls.last == .release)
+        await again.yawn.stop()
+        let later = await World(file: w.file, clock: w.clock)
+        #expect(later.blocker.calls.isEmpty)
+        withExtendedLifetime((w, again)) {}
+    }
+
+    @Test(arguments: [true, false]) func aPressIsForgotten(clockTurnedBack: Bool) async {
+        let w = await World()
+        await w.pressWake()
+        if clockTurnedBack { w.clock.correct(-3600) } else {
+            w.yawn.settings.wakesFromPhone = false
+            w.yawn.settings.wakesFromPhone = true
+        }
+        await w.settle()
+        await w.yawn.stop()
+        let again = await World(file: w.file, clock: w.clock)
+        // Not even when the clock gets there.
+        await again.hours(1)
+        await again.lid(closed: true)
+        #expect(again.blocker.calls.isEmpty)
         withExtendedLifetime(w) {}
     }
 
