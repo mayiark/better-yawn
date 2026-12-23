@@ -6,16 +6,22 @@ The single source of truth for the iPhone, the relay and the Mac. Change this fi
 
 | Name | Who has it | What it does |
 |---|---|---|
-| `K`, wake key | iPhone and Mac, and whoever can read the pairing file | Proves a message is genuine. Never sent to the relay. |
+| `K`, wake key | iPhone and Mac, and whoever can read the shortcut or the pairing file | Proves a message is genuine. Never sent to the relay. |
 | `R`, relay pass | the same, and the relay | Lets the relay drop junk before it can wake the Mac. |
 
 Both are 32 random bytes, written as 64 lowercase hex characters and always used as that text.
 Each Mac makes its own `K` and `R`. One relay serves many Macs: it turns `R` into a private name, `sha256hex("yawn-id\n" + R)`, and each name gets its own object. `R` itself is never stored, and there is no sign-up.
 Nobody can reach another Mac's object without its `R`.
 
+## How the iPhone gets them
+
+Normally the Mac app makes Wake Mac itself, with the server's address, `K` and `R` inside, and opens it in Shortcuts on the Mac. The user adds it there, and iCloud brings it to every device with the same Apple Account. macOS signs it with `shortcuts sign --mode people-who-know-me`, which works on the Mac alone; the other mode, `anyone`, sends the shortcut to Apple. The file is deleted as soon as the shortcut was added or setup ends. Whoever the user shares this shortcut with has both secrets. Another server or new secrets need a new shortcut.
+
+If that doesn't work, setup shows a code for a shared Wake Mac without any secrets, and that one reads the pairing file.
+
 ## Pairing file
 
-The Mac app writes `yawn-pairing.json` to the Shortcuts folder in iCloud Drive, and the iPhone shortcut reads it from there:
+Only for the shared Wake Mac. The Mac app writes `yawn-pairing.json` to the Shortcuts folder in iCloud Drive, and the shortcut reads it from there:
 
     {"v":1,"url":"https://<relay>","key":"<K>","pass":"<R>","region":"","lane":"main"}
 
@@ -97,7 +103,7 @@ A `wake` keeps the Mac awake for the usual time, or starts that time again if it
 
 ## What a stranger could do
 
-- With both secrets, which are in the pairing file in iCloud Drive: wake the Mac, keep it awake by pressing again and again (on battery down to the limit), and read its answers. They can also pose as the Mac, so that real presses don't arrive and the iPhone gets a false answer. No message runs, opens, reads or unlocks anything. New secrets shut out somebody with an old copy, but not somebody who can still open that iCloud Drive. Whoever can change the file can also send the iPhone to another server.
+- With both secrets, which are in the shortcut or in the pairing file in iCloud Drive: wake the Mac, keep it awake by pressing again and again (on battery down to the limit), and read its answers. They can also pose as the Mac, so that real presses don't arrive and the iPhone gets a false answer. No message runs, opens, reads or unlocks anything. New secrets shut out somebody with an old copy, but not somebody who can still open that Apple Account's shortcuts and iCloud Drive. Whoever can change the shortcut or the file can also send the iPhone to another server.
 - With only the pass: pose as the Mac and catch a `wake`, use up the limits so that real ones are refused, or briefly disturb the Mac's sleep with junk and by taking over its connection. The limits above and the Mac's own break slow this down, and new secrets end it.
 - As a dishonest relay: the same without limits, and read the answers.
 - Neither can make a `wake` up or change one, because each needs its own proof made with `K`. An old one works again only if somebody also sets the Mac's clock back by more than an hour.

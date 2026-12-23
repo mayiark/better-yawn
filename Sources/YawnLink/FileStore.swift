@@ -4,9 +4,13 @@ import IOKit
 /// The secrets in a file that only this user can read.
 ///
 /// Not in the keychain: an app without a paid signature counts as a new app after every update, so macOS could ask for a
-/// password then. Little is lost, because the pairing file in iCloud Drive holds the same key, and it can only wake this Mac.
+/// password then. Little is lost, because the shortcut or the pairing file holds the same key, and it can only wake this Mac.
 struct FileStore: SecretStore {
-    private struct Saved: Codable { let key, pass, mac: String }
+    private struct Saved: Codable {
+        let key, pass, mac: String
+        /// False if there is no pairing file. Versions before that existed always had one, and said nothing.
+        var file: Bool?
+    }
     static let name = "iphone.json"
     static let nextName = "iphone-next.json"
 
@@ -24,11 +28,11 @@ struct FileStore: SecretStore {
         }
         let data = try FileHandle(fileDescriptor: file, closeOnDealloc: true).readToEnd() ?? Data()
         guard let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.mac == (try mark(saved.key)) else { return nil }
-        return Secrets(key: saved.key, pass: saved.pass)
+        return Secrets(key: saved.key, pass: saved.pass, hasFile: saved.file ?? true)
     }
 
     func save(_ secrets: Secrets) throws {
-        let data = try JSONEncoder().encode(Saved(key: secrets.key, pass: secrets.pass, mac: mark(secrets.key)))
+        let data = try JSONEncoder().encode(Saved(key: secrets.key, pass: secrets.pass, mac: mark(secrets.key), file: secrets.hasFile ? nil : false))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard let folder = try openFolder() else { throw PhoneLinkError.cannotSave(ENOENT) }
         defer { close(folder) }

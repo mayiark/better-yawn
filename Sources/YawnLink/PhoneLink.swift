@@ -111,21 +111,80 @@ public final class PhoneLink: PhoneLinking {
         try await inOrder { [self] in
             let old = try current()
             if !takingOver, let key = try PairingFile.key(in: folder), key != old?.key { throw PhoneLinkError.pairedWithAnotherMac }
-            let secrets = try replacing ? .random() : old ?? .random(), isNew = secrets != old
+            var secrets = try replacing ? .random() : old ?? .random()
+            let isNew = secrets.key != old?.key
+            secrets.hasFile = true
             let base = relay.absoluteString.trimmingCharacters(in: ["/"])
             let file = PairingFile(url: base, key: secrets.key, pass: secrets.pass, region: region ?? "", lane: Self.lane)
             if isNew { state.withLock { disconnect(&$0) } }
             do {
-                if isNew { try next.save(secrets) }
+                if isNew { try next.save(secrets) } else if secrets != old { try store.save(secrets) }
                 try file.write(to: folder)
                 if isNew { _ = try current() }
             } catch {
+                if !isNew, let old, secrets != old { try? store.save(old) }     // there still is no file
                 if isNew { connect() }      // with whichever secrets the file has now
                 throw error
             }
             // `current` may just have found that newer secrets count than the ones it connected with.
-            let isConnecting = state.withLock { $0.isPaired = true; return $0.connection != nil && $0.key == secrets.key }
-            if !isConnecting { connect() }
+            connect(for: secrets)
+        }
+    }
+
+    /// Makes the secrets if there are none, for a shortcut that has them inside. It writes no pairing file.
+    /// `replacing` makes new ones. If this Mac has written a file before, that gets them too. Answers whether there is one.
+    @discardableResult public func makeKeys(replacing: Bool = false) async throws -> Bool {
+        let hasFile = try await inOrder { [self] in
+            guard let old = try current(), old.hasFile else { return false }
+            return switch PairingFile.presence(in: folder) {
+            case .here: (try? PairingFile.key(in: folder)) == old.key       // or another Mac took it over
+            case .missing: false
+            case .notDownloaded, .unknown: true
+            }
+        }
+        if hasFile, replacing {
+            try await pair(replacing: true)
+            return true
+        }
+        try await inOrder { [self] in
+            let old = try current()
+            var secrets = try replacing ? .random() : old ?? .random()
+            let isNew = secrets.key != old?.key
+            secrets.hasFile = hasFile
+            if isNew { state.withLock { disconnect(&$0) } }
+            if secrets != old {
+                do { try store.save(secrets) } catch {
+                    if isNew { connect() }
+                    throw error
+                }
+                try next.delete()
+            }
+            if isNew { forgetMessages() }
+            connect(for: secrets)
+        }
+        return hasFile
+    }
+
+    /// Only used inside `inOrder`.
+    private func connect(for secrets: Secrets) {
+        let isConnecting = state.withLock { $0.isPaired = true; return $0.connection != nil && $0.key == secrets.key }
+        if !isConnecting { connect() }
+    }
+
+    /// What goes into a shortcut that needs no pairing file.
+    func inside() async throws -> (address: String, key: String, pass: String) {
+        try await inOrder { [self] in
+            guard let secrets = try current() else { throw PhoneLinkError.cannotSave(ENOENT) }
+            return (relay.absoluteString.trimmingCharacters(in: ["/"]), secrets.key, secrets.pass)
+        }
+    }
+
+    /// What was accepted with other secrets says nothing about these.
+    private func forgetMessages() {
+        state.withLock { state in
+            state.check = MessageCheck(now: clock.now())
+            state.answered = []
+            save(state.check)
         }
     }
 
@@ -138,11 +197,7 @@ public final class PhoneLink: PhoneLinking {
             guard let key = try PairingFile.key(in: folder) else { return try store.load() }
             if key == new.key {
                 try store.save(new)
-                state.withLock { state in
-                    state.check = MessageCheck(now: clock.now())
-                    state.answered = []
-                    save(state.check)
-                }
+                forgetMessages()
             }
             try next.delete()
         }
@@ -177,8 +232,9 @@ public final class PhoneLink: PhoneLinking {
     @discardableResult private func removePairing() throws -> Bool? {
         // The file goes first: without the key there is no telling whose it is. Without one, iCloud Drive is left alone,
         // because macOS may ask the user about that.
-        let ours = try current()?.key, now = try ours.flatMap { _ in try PairingFile.key(in: folder) }
-        if let now, now == ours {
+        let secrets = try current(), ours = secrets?.key, hasFile = secrets?.hasFile == true
+        let now = try hasFile ? PairingFile.key(in: folder) : ours
+        if hasFile, let now, now == ours {
             try FileManager.default.removeItem(at: folder.appending(path: PairingFile.name))
             PairingFile.removeUnfinished(in: folder)
         }
@@ -197,7 +253,9 @@ public final class PhoneLink: PhoneLinking {
     func owner(presence: @escaping @Sendable (URL) -> PairingFile.Presence) async -> ButtonOwner {
         (try? await inOrder { [self] in
             // Without secrets of its own, this Mac leaves iCloud Drive alone. See `unpair`.
-            guard let ours = try store.load()?.key, try next.load() == nil else { return .unknown }
+            guard let secrets = try store.load(), try next.load() == nil else { return .unknown }
+            guard secrets.hasFile else { return .thisMac }
+            let ours = secrets.key
             switch presence(folder) {
             case .here: return try PairingFile.key(in: folder).map { $0 == ours ? .thisMac : .anotherMac } ?? .missing
             case .missing: return .missing

@@ -7,13 +7,16 @@ struct Secrets: Codable, Equatable, Sendable {
     let key: String
     /// R, the relay pass.
     let pass: String
+    /// Whether the iPhone reads them from the pairing file in iCloud Drive. If not, its shortcut has them inside, and Yawn
+    /// leaves iCloud Drive alone.
+    var hasFile = true
 
     static func random() throws -> Secrets {
         Secrets(key: try randomBytes(32).hex, pass: try randomBytes(32).hex)
     }
 }
 
-/// What the iPhone shortcut reads from the Shortcuts folder in iCloud Drive.
+/// What the shared Wake Mac reads from the Shortcuts folder in iCloud Drive. The one that Yawn makes doesn't need it.
 struct PairingFile: Codable, Equatable {
     static let name = "yawn-pairing.json"
     var v = 1
