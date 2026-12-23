@@ -1,0 +1,33 @@
+# Security
+
+## Report a problem
+
+Please don't open a public issue. Use "Report a vulnerability" in this repository's Security tab, so it stays private.
+
+Say which versions of Yawn and macOS you have, and how to make it happen. Leave out your key: don't attach Wake Mac, a screenshot of its steps, or `yawn-pairing.json`.
+
+What counts: anything that lets somebody else wake or control your Mac, get your key, misuse the part of Yawn that runs as root, or get a changed Yawn installed. Only the newest version gets fixes.
+
+## Don't share Wake Mac
+
+The key to your Mac is inside the shortcut. Whoever gets the shortcut, a link to it or a picture of the key can:
+
+- wake your Mac and keep it awake, on battery down to your limit
+- see the battery, whether it's charging, which agents work and why it last slept
+- answer in your Mac's place, so that your own presses don't arrive
+
+They can't unlock your Mac, open or run anything on it, or read your files or chats.
+
+If somebody could have it: in Yawn's Settings, click "Set up again" beside iPhone, then "Make a new key". The old Wake Mac stops working right away. Delete it and add the new one. If you lost the iPhone, remove it from your Apple Account first.
+
+If setup showed you a QR code instead, the key isn't in the shortcut but in `yawn-pairing.json` in iCloud Drive > Shortcuts. Don't share that file either. After "Make a new key" the new one is in there by itself.
+
+## What the server sees
+
+Only waking from the iPhone uses it. It never gets the key, so it can't make up a wake.
+
+- It sees your internet address, when your Mac is connected, when you wake it, and your Mac's answer: whether it stays awake, the battery, whether it's charging, which agents work and why it last slept.
+- It stores when the last wakes came and their random numbers, and deletes them an hour after the last one. Cloudflare, where it runs, can bring such data back for up to 30 days.
+- A hacked server could hold a wake back, deliver it later, or disturb your Mac's sleep.
+
+It never gets your chats, code or passwords. The details are in [docs/relay-protocol.md](docs/relay-protocol.md).
