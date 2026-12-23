@@ -4,7 +4,8 @@
 # Makes .build/package/Yawn-<version>.zip, a .sha256 file beside it, and install.sh for that exact zip.
 # All three belong in a GitHub release tagged v<version>.
 # With --test the app may lack the key for updates and the addresses in Config. Never publish such a zip.
-# The same source and Xcode give the same zip, in any folder.
+# The same source and the same Xcode at the same path give the same zip, in any folder. Xcode's path leaves a trace in the
+# programs, so for GitHub's zip it has to be the DEVELOPER_DIR from release.yml.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
