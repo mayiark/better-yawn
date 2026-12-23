@@ -123,6 +123,7 @@ import YawnCore
     @ObservationIgnored var isAdmin = Account.isAdmin
 
     func isDone(_ step: SetupStep) -> Bool { controller.steps[step] == .done }
+    func hasFailed(_ step: SetupStep) -> Bool { if case .failed = controller.steps[step] { true } else { false } }
 
     /// The agents on this Mac.
     var agents: [SetupStep] { wanted.filter { controller.steps[$0] != .notNeeded } }

@@ -8,8 +8,8 @@ enum SetupPicture: Hashable {
     case allowed, wrongPassword, notAllowed
     /// Something else keeps the Mac awake, also with the lid closed.
     case noSleep
-    /// The agents this Mac has. Codex is only plugged in once it's approved.
-    case agents(claude: Bool, codex: Bool, approved: Bool)
+    /// Whether each agent is plugged in. Nil if this Mac doesn't have it. Codex is only plugged in once it's approved.
+    case agents(claude: Bool?, codex: Bool?)
     case noAgents
     /// The laptop, with the code on it once there is a link.
     case phone, phoneDone
@@ -226,7 +226,7 @@ struct SetupScene: View {
         case .wrongPassword: [.x: 554, .y: 228, .size: 288, .tilt: 3, .right: 1, .boxY: 394, .lookX: -0.4, .lookY: 1]
         case .notAllowed: [.x: 554, .y: 228, .size: 288, .tilt: -2, .boxY: 394]
         case .noSleep: [.x: 516, .y: 250, .size: 288, .tilt: 3, .left: 1, .right: 1, .laptop: 424, .lid: 0.15, .code: 0, .lookX: -0.5, .lookY: 0.6]
-        case .agents(let claude, let codex, let approved): agents(claude ? true : nil, codex ? approved : nil)
+        case .agents(let claude, let codex): agents(claude, codex)
         case .noAgents: agents(nil, nil)
         case .phone: [.x: 512, .y: 113, .size: 236, .tilt: 2, .laptop: 436, .lid: 1, .phoneY: 366]
         case .phoneDone: [.x: 512, .y: 105, .size: 236, .tilt: -3, .left: 1, .right: 1, .laptop: 436, .lid: 1, .phoneY: 366,
@@ -257,7 +257,8 @@ struct SetupScene: View {
         let cords: [Part: Double] = [.x: 552, .y: 142, .size: 268, .right: 1, .claudeCord: claude == true ? 1 : 0, .codexCord: codex == true ? 1 : 0]
         let more: [Part: Double] = switch (claude, codex) {
         case (nil, nil): [.y: 158, .tilt: 2, .claudeY: 380, .codexY: 392, .lookX: -0.3, .lookY: 1]
-        case (let on?, nil): [.tilt: 2, .left: on ? 1 : 0, .claudeX: 552, .claudeY: 392, .lookY: 0.6]
+        case (true?, nil): [.tilt: 2, .left: 1, .claudeX: 552, .claudeY: 392, .lookY: 0.6]
+        case (false?, nil): [.y: 128, .size: 260, .tilt: 2, .claudeX: 558, .claudeY: 394, .lookX: -0.9, .lookY: 0.9]
         case (nil, true?): [.tilt: -2, .left: 1, .codexX: 552, .codexY: 392, .lookY: 0.6]
         case (nil, false?): [.y: 128, .size: 260, .tilt: 2, .codexX: 546, .codexY: 394, .lookX: 0.9, .lookY: 0.9]
         case (true?, true?): [.tilt: -2, .left: 1, .claudeY: 386, .codexY: 396]
@@ -495,7 +496,7 @@ struct SetupScene: View {
     private func drawCords(in c: GraphicsContext, _ x: Double, _ y: Double, _ t: Double, _ ink: Color) {
         var alone = false
         if scene == .noAgents || scene == .notConnected { return }
-        if case .agents(let claude, let codex, _) = scene { alone = !claude || !codex }
+        if case .agents(let claude, let codex) = scene { alone = claude == nil || codex == nil }
         func cord(_ part: Part, card: CGPoint, loose: CGPoint, plugged: CGPoint, _ bend: (CGVector, CGVector), later: Double) {
             guard card.y < 600 else { return }
             let on = self[part]
@@ -503,8 +504,10 @@ struct SetupScene: View {
                 .draw(in: c, ink: ink, beads: on > 0.9 && !still ? t + later : nil)
         }
         let a = CGPoint(x: self[.claudeX], y: self[.claudeY]), b = CGPoint(x: self[.codexX], y: self[.codexY]), on = self[.codexCord]
-        cord(.claudeCord, card: a, loose: .init(x: a.x - 46, y: a.y - 150), plugged: .init(x: x - (alone ? 0 : 46), y: y + 40),
-             alone ? (.init(dx: 70, dy: -60), .init(dx: 40, dy: 70)) : (.init(dx: -14, dy: -90), .init(dx: -4, dy: 70)), later: 0)
+        let claude = self[.claudeCord]
+        cord(.claudeCord, card: a, loose: .init(x: a.x - (alone ? 70 : 46), y: a.y - (alone ? 100 : 150)), plugged: .init(x: x - (alone ? 0 : 46), y: y + 40),
+             alone ? (.init(dx: mix(34, 70, claude), dy: mix(-74, -60, claude)), .init(dx: mix(34, 40, claude), dy: mix(-34, 70, claude)))
+                 : (.init(dx: -14, dy: -90), .init(dx: -4, dy: 70)), later: 0)
         cord(.codexCord, card: b, loose: .init(x: b.x + (alone ? 70 : 46), y: b.y - (alone ? 100 : 116)),
              plugged: .init(x: x + (alone ? 0 : 48), y: y + 40),
              (.init(dx: mix(-34, alone ? 70 : 14, on), dy: mix(-74, alone ? -60 : -74, on)),

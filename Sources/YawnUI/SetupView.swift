@@ -58,13 +58,15 @@ struct SetupView: View {
     private var hasClaude: Bool { flow.agents.contains(.claude) }
     private var hasCodex: Bool { flow.agents.contains(.codex) }
 
-    private var picture: SetupPicture {
+    var picture: SetupPicture {
         if flow.looksAway { return .asking }
         switch flow.page {
         case .welcome: return .welcome
         case .password: return flow.movesOn ? .allowed : flow.problem == nil ? .password : .wrongPassword
         case .sleep: return .noSleep
-        case .agents: return flow.agents.isEmpty ? .noAgents : .agents(claude: hasClaude, codex: hasCodex, approved: flow.agentsAreDone)
+        case .agents:
+            // Claude Code needs no approval, so it's plugged in from the start, unless that didn't work.
+            return flow.agents.isEmpty ? .noAgents : .agents(claude: hasClaude ? !flow.hasFailed(.claude) : nil, codex: hasCodex ? flow.isDone(.codex) : nil)
         case .phone:
             if isAboutSwitch { return flow.phonePart == .edit ? .edit : flow.movesOn ? .automated(app: flow.phoneApp) : .automation(app: flow.phoneApp) }
             if flow.movesOn { return .phoneDone }

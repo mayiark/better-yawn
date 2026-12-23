@@ -243,7 +243,7 @@ import YawnCore
 
     /// Whatever was there before, everything is in its place in the end, and nothing is left over.
     @Test func thePillowComesUpFromBelow() {
-        for before in [SetupPicture.phoneDone, .phone, .allowed, .notAllowed, .notConnected, .agents(claude: true, codex: true, approved: true)] {
+        for before in [SetupPicture.phoneDone, .phone, .allowed, .notAllowed, .notConnected, .agents(claude: true, codex: true)] {
             for ready in Self.looks {
                 let stage = Stage()
                 stage.show(before, atOnce: true)
