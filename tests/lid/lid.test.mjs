@@ -85,6 +85,7 @@ test("the macOS sleep log", () => {
     "2027-01-15 08:04:00 +0000 Wake                \tWake from Deep Idle [CDNVA] : due to smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty/HID Activity Using BATT (Charge:50%)"].join("\n");
   const from = Date.parse("2027-01-15T07:59:00Z"), found = readSleepLog(log, from, from + 600 * S);
   assert.deepEqual(found.map((e) => [e.kind, plainReason(e.reason)]), [["Sleep", "the lid closing"], ["DarkWake", "Wi-Fi or Bluetooth"], ["Wake", "the lid"]]);
+  assert.deepEqual(found.map((e) => (e.t - from) / S), [60, 240, 300]);
   assert.equal(readSleepLog(log, from + 200 * S, from + 250 * S).length, 1);
 });
 test("nothing private reaches a log", () => {
