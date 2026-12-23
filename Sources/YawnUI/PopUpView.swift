@@ -88,7 +88,8 @@ import YawnCore
     private var look = CGPoint(x: -0.35, y: 0.15)
     private(set) var isOpen = false
     private(set) var isUnderPointer = false
-    /// Not right after the words changed, or a click meant for the old ones would open the wrong app.
+    /// Not right after the words changed, or a click meant for the old ones would open the wrong app. In the menu, the second
+    /// click of someone who clicks twice would hit the button that is there now.
     private(set) var takesPresses = true
     private(set) var opacity = 1.0
 
@@ -194,7 +195,7 @@ import YawnCore
 
     /// Faster than the pop-up, because someone is waiting for it. It still drops, stretches and swings.
     private func show(_ card: MenuCard, isFresh: Bool) {
-        let isNews = isMenu, was = selected.flatMap { self.card?.choices[$0] }
+        let isNews = isMenu, was = selected.flatMap { self.card?.choices[$0] }, hadTheSame = self.card?.choices == card.choices
         if isFresh { springs = Springs(); opacity = isCalm ? 0 : 1 }
         else if !isNews { let old = springs; springs = Springs(); keepPlaces(of: old) }
         content = .menu(card)
@@ -202,6 +203,8 @@ import YawnCore
         ask = nil
         isOpen = true
         selected = was.flatMap { card.choices.firstIndex(of: $0) }      // the same button, wherever it is now
+        takesPresses = !isNews || takesPresses && hadTheSame
+        if !takesPresses { after(0.5) { [self] in takesPresses = true } }
         aim(at: .menu(card), now: isFresh)
         springs.pull([\.height, \.width, \.side, \.size], 300, 27)
         springs.height.target = card.height
@@ -483,7 +486,7 @@ struct PopUpView: View {
             .mask(alignment: .topLeading) {
                 Rectangle().frame(width: shape.frame.width, height: max(0, shape.frame.height)).offset(x: shape.frame.minX)
             }
-            .allowsHitTesting(stage.isMenu)
+            .allowsHitTesting(stage.isMenu && stage.takesPresses)
     }
 
     private func words(_ ask: PopUpStage.Ask) -> some View {

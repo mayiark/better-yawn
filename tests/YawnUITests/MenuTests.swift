@@ -151,6 +151,30 @@ import YawnCore
         #expect(show() == "Settings", "and went again")
     }
 
+    /// After "Turn it on", Settings is where that button was.
+    @Test(arguments: [false, true]) func theSecondClickHitsNothingElse(calm: Bool) {
+        let fake = controller(.init(decision: .allowSleep(.turnedOff)))
+        fake.settings.enabled = false
+        let stage = PopUpStage()
+        stage.isCalm = calm
+        func show() { stage.show(.menu(MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}))) }
+        show()
+        #expect(stage.takesPresses)
+        fake.settings.enabled = true
+        fake.status.decision = .hold(.waitingForYou)
+        show()
+        #expect(!stage.takesPresses)
+        PopUpTests.run(stage, 0.3)
+        fake.status.decision = .hold(.agentsWorking)
+        show()
+        #expect(!stage.takesPresses, "still")
+        PopUpTests.run(stage, 0.6)
+        #expect(stage.takesPresses)
+        fake.status.decision = .hold(.waitingForYou)
+        show()
+        #expect(stage.takesPresses, "only the words changed")
+    }
+
     /// The old helper still works, so only the last sentence is about it.
     @Test func anUpdateOfTheHelperIsNoProblem() {
         for step in [StepState.waiting, .needsYou("")] {
