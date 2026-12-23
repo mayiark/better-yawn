@@ -7,9 +7,7 @@
 //   node run.mjs long  --url https://<server>    about 5 hours.
 //   node run.mjs clock --url https://<server>    the backup way, about 45 minutes: the Mac also wakes itself
 //                                                for a moment every few minutes to renew the connections
-//   options: --every 180    seconds between the Wi-Fi chip's checks (60 to 900). Some routers forget a quiet
-//                           connection after about 5 minutes. The chip repeats a lost check every 30 s, so
-//                           180 leaves room for three more tries. It is 20 small packets an hour.
+//   options: --every 180    seconds between the Wi-Fi chip's checks (60 to 900)
 //            --clock 270    seconds between clock wakes (60 to 600). Also the longest a press can wait if only
 //                           the clock wakes the Mac.
 //   Self-test: node --test

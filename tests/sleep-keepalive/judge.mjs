@@ -3,7 +3,7 @@ import { analyse } from "../server-wake/analyse.mjs";
 import { readSleepLog } from "../battery/sleep-log.mjs";
 
 export const LIMIT = 5;        // seconds from "server sends" to "the Mac has answered"
-export const ROUTER = 5;       // minutes; some routers forget a quiet connection soon after that
+export const ROUTER = 5;       // minutes
 export const QUIET = 10;       // minutes; so a message after this long proves that the chip kept it alive
 export const LOW = 20;         // percent; the test uses one or two, and this keeps well away from nearly empty
 export const CLOCK_WAKES = 10; // in the backup test
