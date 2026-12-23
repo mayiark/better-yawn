@@ -94,6 +94,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
                 if error == .noLock { InstanceLock.showProblem(folder: SavedFiles.folder) }
                 return NSApp.terminate(nil)
             }
+            if !MoveToApplications.isNeeded(bundlePath: Bundle.main.bundlePath) { Task { await OpenAgain().start() } }
         }
         started = true
         controller.popUps?.showSetup = { [controller] in YawnWindows.showSetup(controller) }
@@ -122,6 +123,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         let macOSAsked = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: quitReason) != nil
         if controller.updateCameTooLate(macOSAsked: macOSAsked) { return .terminateCancel }
         quitting = true
+        OpenAgain.stop()
         Task { await controller.stop(macIsShuttingDown: macOSAsked); answer() }
         // The helper lets go by itself as soon as Yawn is gone, so a stuck release must not block quitting.
         // The installer waits 10 seconds.

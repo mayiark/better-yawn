@@ -16,8 +16,9 @@ let package = Package(
         .target(name: "YawnLink", dependencies: ["YawnCore"]),       // connection to the relay, pairing with the iPhone
         .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, battery and heat
         .executableTarget(name: "YawnHelper"),                       // root helper, installed with the user's password
+        .target(name: "YawnCrash"),                                  // tells a waiting shell when Yawn crashes
         .target(name: "YawnUI", dependencies: ["YawnCore"]),         // menu bar, setup and settings
-        .executableTarget(name: "Yawn", dependencies: ["YawnCore", "YawnAgents", "YawnPower", "YawnUI", "YawnLink", "YawnMac"] + (updates ? ["Sparkle"] : []),
+        .executableTarget(name: "Yawn", dependencies: ["YawnCore", "YawnAgents", "YawnPower", "YawnUI", "YawnLink", "YawnMac", "YawnCrash"] + (updates ? ["Sparkle"] : []),
                           swiftSettings: updates ? [.define("UPDATES")] : []),
         .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
         .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),

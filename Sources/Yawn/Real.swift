@@ -37,7 +37,10 @@ extension Pieces {
             folder: SavedFiles.folder,
             sleepIsOff: { MacSensor.sleepIsOff() },
             open: { open($0) },
-            forgetPreferences: { UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID) },
+            forgetPreferences: {
+                OpenAgain.stop()        // the end of removing Yawn
+                UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID)
+            },
             trashYawn: { try Trash.move(Bundle.main.bundleURL) },
             quit: quitYawn, surroundings: MacSurroundings())
     }
