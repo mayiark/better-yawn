@@ -42,6 +42,8 @@ func canReplace(_ app: URL) -> Bool {
     private var waiting: (() -> Void)?
     /// A version waits that nobody wants any more.
     private var isUnwanted = false
+    private var again: Task<Void, Never>?
+    var lookAgainAfter = Duration.seconds(600)
 
     init?(_ bundle: Bundle) {
         guard let key = bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String, !key.isEmpty else { return nil }
@@ -111,6 +113,25 @@ func canReplace(_ app: URL) -> Bool {
             updater.checkForUpdatesInBackground()
         } else {
             UserDefaults.standard.removeObject(forKey: "SUSkippedVersion")
+            if let error, Self.hadNoInternet(error) { lookAgain() }
+        }
+    }
+
+    /// Sparkle would wait another day. It often looks right when the Mac wakes up, before the Wi-Fi is back.
+    /// Only the time the Mac is awake counts, or the next look would come right when it wakes up again.
+    private func lookAgain() {
+        again?.cancel()
+        again = Task { [weak self, wait = lookAgainAfter] in
+            guard (try? await Task.sleep(for: wait, clock: .suspending)) != nil, let self, isOn, !updater.sessionInProgress else { return }
+            updater.checkForUpdatesInBackground()
+        }
+    }
+
+    /// GitHub wasn't reached, or the connection broke. If it said no, or the disk is full, tomorrow is soon enough.
+    private static func hadNoInternet(_ error: any Error) -> Bool {
+        sequence(first: error as NSError) { $0.userInfo[NSUnderlyingErrorKey] as? NSError }.contains {
+            $0.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
+                                              NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut].contains($0.code)
         }
     }
 }
