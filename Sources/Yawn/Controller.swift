@@ -174,6 +174,9 @@ struct NoPhone: PhoneLinking {
     private(set) var sleepTrouble: SleepTrouble?
     @ObservationIgnored private var isTurningSleepOn = false
     @ObservationIgnored private var sleepWatch: Task<Void, Never>?
+    @ObservationIgnored private var sleepLook: Task<Void, Never>?
+    /// It was already off ten minutes ago.
+    @ObservationIgnored private var sleepStaysOff = false
     @ObservationIgnored private var removing: Task<Void, Never>?
     /// The user can't change their mind any more.
     @ObservationIgnored private var removed = false
@@ -206,6 +209,7 @@ struct NoPhone: PhoneLinking {
             updatePopUp()
         }
         watching = Task { await watchAgents() }
+        sleepLook = Task { await watchSleep() }
         popUps?.needWasSeen = { [weak self] in self?.wasSeen($0) }
         readLoginItem()
         forgetUnusedKeys()
@@ -242,7 +246,9 @@ struct NoPhone: PhoneLinking {
         guard refreshed else { return update }
         if stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex) { return .setup }
         let gone = Self.agents.filter { steps[$0] == .waiting && lost.contains($0) && isLost($0, $1) }.map(\.1)
-        return gone.isEmpty ? update : .connection(gone)
+        if !gone.isEmpty { return .connection(gone) }
+        if case .allowSleep = status.decision, status.problem == nil, sleepStaysOff, sleepIsOffElsewhere, !knowsSleepIsOff { return update ?? .sleep }
+        return update
     }
 
     /// An agent that was uninstalled is `.notNeeded`.
@@ -288,11 +294,24 @@ struct NoPhone: PhoneLinking {
         }
     }
 
+    /// Looks now and then, because macOS tells nobody. Twice in a row, because an app may only do it for a moment.
+    private func watchSleep() async {
+        var before = false
+        while !Task.isCancelled {
+            let now = sleepIsOffElsewhere
+            sleepStaysOff = now && before
+            before = now
+            if sleepStaysOff { updatePopUp() }
+            do { try await pieces.clock.sleep(600) } catch { return }
+        }
+    }
+
     /// "Finish setup" is about every loss. The other pop-up names the agents, and one lost since then still gets its own.
     private func wasSeen(_ need: YawnNeed) {
         var told: Set<SetupStep> = [], silent: [SetupStep] = []
         switch need {
         case .password: helperWasTold = true
+        case .sleep: knowsSleepIsOff = true     // the menu still says so
         case .setup: (told, silent) = (lost, Self.agents.filter { isSilent($1) }.map(\.0))
         case .connection(let agents): told = lost.intersection(Self.agents.filter { agents.contains($0.1) }.map(\.0))
         }
@@ -370,6 +389,7 @@ struct NoPhone: PhoneLinking {
         watching?.cancel()
         helperCheck?.cancel()
         sleepWatch?.cancel()
+        sleepLook?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()
         afterWake?.cancel()
@@ -816,6 +836,7 @@ struct NoPhone: PhoneLinking {
         watching?.cancel()
         helperCheck?.cancel()
         sleepWatch?.cancel()
+        sleepLook?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()
         afterWake?.cancel()

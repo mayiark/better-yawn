@@ -31,6 +31,8 @@ public enum YawnNeed: Equatable, Sendable {
     case password, setup
     /// Yawn's entries are gone from the settings of these agents.
     case connection([AgentKind])
+    /// Something else turned sleep off, and it stayed off.
+    case sleep
 }
 
 public enum PopUp: Equatable, Sendable {

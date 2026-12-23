@@ -4,6 +4,8 @@ import YawnCore
 // goes to sleep. It may be meant that way, so Yawn asks once, and changes nothing by itself.
 
 extension MenuWords {
+    static let sleepStaysOff = "Sleep is turned off on this Mac, so it stays awake."
+
     static func sleepIsOff(_ trouble: SleepTrouble?) -> MenuWords {
         let text = switch trouble {
         case nil: "It stays awake with the lid closed."
@@ -29,7 +31,7 @@ extension YawnControlling {
     var wordsWhileSleepIsOff: MenuWords? {
         guard sleepIsOffNow, case .allowSleep(let reason) = status.decision else { return nil }
         if asksAboutSleep { return .sleepIsOff(sleepTrouble) }
-        let short = "Sleep is turned off on this Mac, so it stays awake."
+        let short = MenuWords.sleepStaysOff
         guard status.questions.isEmpty else { return .init(title: status.waiting, text: short) }
         switch reason {
         case .turnedOff: return .init(title: "Staying awake for agents is off", text: short)

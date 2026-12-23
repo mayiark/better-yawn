@@ -79,11 +79,15 @@ private final class Installer: HelperInstalling, @unchecked Sendable {
     func leftovers() -> Bool { isThere }
 }
 
-private struct Senses: AgentMonitoring, MacSensing {
+private struct Senses: AgentMonitoring, MacSensing, Surroundings {
     let feed = AsyncStream<[AgentSession]>.makeStream()
     func sessions() -> AsyncStream<[AgentSession]> { feed.stream }
     func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
     func lidIsClosed() async -> Bool { false }
+    func frontApps() -> AsyncStream<pid_t?> { AsyncStream { $0.yield(50) } }
+    func screenVisible() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
+    func app(of question: AgentQuestion) -> HostApp? { nil }
+    func open(_ app: HostApp) {}
 }
 
 private struct Hooks: HookInstalling {
@@ -107,13 +111,21 @@ private struct QuickClock: TimeKeeping {
     func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds >= 8 ? 50 : 10)) }
 }
 
+/// 500 times as fast as real time. Ten minutes take 1.2 seconds.
+private struct FastClock: TimeKeeping {
+    var now: Date { Date() }
+    var steady: Double { ProcessInfo.processInfo.systemUptime * 500 }
+    var timeAsleep: Double { 0 }
+    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds * 2)) }
+}
+
 @MainActor private final class Around {
     let mac = PretendMac(), senses = Senses(), helper: PretendHelper, installer: Installer, folder: URL
     /// What macOS says instead, in the order it is asked. The last one stays.
     var says: [Bool?] = []
     let app: Controller
 
-    init(_ folder: URL = FileManager.default.temporaryDirectory.appending(path: "yawn-sleep-off-test-\(UUID())")) {
+    init(_ folder: URL = FileManager.default.temporaryDirectory.appending(path: "yawn-sleep-off-test-\(UUID())"), popsUp: Bool = false) {
         self.folder = folder
         helper = PretendHelper(mac)
         installer = Installer(helper)
@@ -121,10 +133,11 @@ private struct QuickClock: TimeKeeping {
         nonisolated(unsafe) weak var me: Around?
         app = Controller(Pieces(
             agents: senses, hooks: Hooks(), installedAgents: { [:] }, sensors: senses, blocker: RealBlocker(helper: real), phone: nil, login: Login(),
-            clock: QuickClock(), folder: folder,
+            clock: popsUp ? FastClock() : QuickClock(), folder: folder,
             sleepIsOff: { if let me, !me.says.isEmpty { me.says.count > 1 ? me.says.removeFirst() : me.says[0] } else { mac.disabled } },
             sleepIsOffForYawn: { mac.hasMarker() }, allowSleep: { try await real.allowSleep() },
-            open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}))
+            open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: popsUp ? senses : nil))
+        app.popUps?.staysOpen(true)     // until the test closes it
         me = self
     }
 
@@ -303,6 +316,43 @@ private struct QuickClock: TimeKeeping {
         #expect(await around.helper.asked == 0)
         #expect(around.mac.disabled && app.sleepTrouble == nil)
         #expect(!FileManager.default.fileExists(atPath: around.folder.appending(path: "state.json").path))
+        await around.end()
+    }
+
+    // MARK: The pop-up
+
+    @Test(arguments: [true, false]) func aPopUpSaysItOnce(leavesIt: Bool) async {
+        let around = Around(popsUp: true), app = around.app
+        await around.start()
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(app.popUps?.popUp == nil, "five minutes aren't enough")
+        #expect(await around.until { app.popUps?.popUp == .yawn(.sleep) })
+        app.popUps?.close()
+        if !leavesIt { await app.turnSleepBackOn() }
+        #expect(app.knowsSleepIsOff == leavesIt && around.mac.disabled == leavesIt)
+        for works in [true, false] { around.agent(works: works); try? await Task.sleep(for: .milliseconds(1000)) }
+        #expect(app.popUps?.popUp == nil, "never again")
+        await around.end()
+    }
+
+    /// Another app did it for a moment, or the user wants it, or an agent is working and nothing would sleep anyway.
+    @Test(arguments: 0..<3) func noPopUpWithoutAReason(why: Int) async {
+        let around = Around(popsUp: true), app = around.app
+        await around.start()
+        switch why {
+        case 0: around.mac.disabled = false; try? await Task.sleep(for: .milliseconds(1800)); around.mac.disabled = true
+        case 1: app.knowsSleepIsOff = true
+        default: break
+        }
+        for _ in 0..<(why == 0 ? 11 : 18) {
+            if why == 2 { around.agent(works: true) }       // the real watcher repeats itself too
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(app.popUps?.popUp == nil)
+        if why == 2 {
+            around.agent(works: false)
+            #expect(await around.until { app.popUps?.popUp == .yawn(.sleep) }, "but afterwards")
+        }
         await around.end()
     }
 

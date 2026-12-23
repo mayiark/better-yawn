@@ -52,7 +52,7 @@ import YawnCore
 }
 
 @MainActor struct FollowTests {
-    nonisolated private static let needs: [YawnNeed] = [.password, .setup, .connection([.claude])]
+    nonisolated private static let needs: [YawnNeed] = [.password, .setup, .connection([.claude]), .sleep]
 
     @Test(arguments: needs) func showsItAndTakesItAway(need: YawnNeed) async throws {
         let place = try await Place(need)

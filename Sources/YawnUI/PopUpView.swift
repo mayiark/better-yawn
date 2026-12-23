@@ -43,6 +43,11 @@ import YawnCore
             self.init(text: "Yawn is no longer connected to \(agents.map(\.name).joined(separator: " and "))",
                       buttons: [.init(title: "Connect again", press: connect)], width: agents == [.codex] ? 318 : 416)
         }
+
+        init(turnSleepOn: @escaping () -> Void, leaveIt: @escaping () -> Void) {
+            self.init(text: MenuWords.sleepStaysOff,
+                      buttons: [.init(title: MenuCard.sleepOn, press: turnSleepOn), .init(title: MenuCard.leaveIt, press: leaveIt)], width: 396)
+        }
     }
 
     enum Content: Equatable { case ask(Ask), menu(MenuCard), shut, hello }

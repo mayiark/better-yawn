@@ -16,6 +16,7 @@ private extension PopUp {
             return "\(names.first ?? "An agent") needs \(askers.count > 1 ? "\(askers.count) answers" : "an answer")"
         case .yawn(.password): return "Yawn needs your password again"
         case .yawn(.setup): return "Yawn isn't fully set up"
+        case .yawn(.sleep): return "Sleep is turned off"
         case .yawn(.connection(let agents)): return "Yawn lost \(agents.map(\.name).joined(separator: " and "))"
         }
     }
@@ -26,6 +27,7 @@ private extension PopUp {
         case .agents(let askers): askers.first?.app.map { "Open \($0.name)" }
         case .yawn(.password): "Continue"
         case .yawn(.setup): "Finish Setup"
+        case .yawn(.sleep): "Turn it on"
         case .yawn(.connection): "Connect Again"
         }
     }

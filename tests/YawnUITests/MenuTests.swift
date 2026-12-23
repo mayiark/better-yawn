@@ -321,6 +321,16 @@ import YawnCore
         #expect(ask.buttons.map(\.title) == ["Connect again"] && pressed == 1)
     }
 
+    static let sleepOff = PopUpStage.Ask(turnSleepOn: {}, leaveIt: {})
+
+    @Test func aPopUpAboutSleepAsksLikeTheMenu() {
+        var pressed: [String] = []
+        let ask = PopUpStage.Ask { pressed.append("on") } leaveIt: { pressed.append("leave") }
+        ask.buttons.forEach { $0.press() }
+        #expect(ask.text == "Sleep is turned off on this Mac, so it stays awake." && ask.buttons.map(\.title) == ["Turn sleep back on", "Leave it"])
+        #expect(pressed == ["on", "leave"])
+    }
+
     static func run(_ stage: PopUpStage, _ seconds: Double, mouse: CGPoint? = nil) {
         for _ in 0..<Int((seconds * 120).rounded()) { stage.tick(1 / 120, mouse: mouse) }
     }
@@ -447,7 +457,7 @@ import YawnCore
         }
         let password = PopUpStage.Ask(text: Account.popUp(isAdmin: false), buttons: [.init(title: "Enter password") {}], width: 424)
         for (name, ask, mouse) in [("one", Self.claude, nil), ("no admin", password, nil), ("two", Self.both, nil), ("long names", Self.long, nil), ("pointer", Self.claude, CGPoint(x: 400, y: 50)),
-                                  ("lost Claude Code", Self.lost[0], nil), ("lost Codex", Self.lost[1], nil), ("lost both", Self.lost[2], nil)] {
+                                  ("lost Claude Code", Self.lost[0], nil), ("lost Codex", Self.lost[1], nil), ("lost both", Self.lost[2], nil), ("sleep is off", Self.sleepOff, nil)] {
             let stage = PopUpStage()
             stage.show(.ask(ask))
             Self.run(stage, 3, mouse: mouse)

@@ -205,15 +205,17 @@ extension PopUpKeeper {
             self?.closeMenu()
             self?.openSettings()
         }, turnSleepOn: { [weak self] in
-            guard controller.steps[.keepAwake] != .done else { return _ = Task { await controller.turnSleepBackOn() } }
-            self?.letGo()
-            Task {
-                await YawnPopUp.whileLookingAway(worked: { $0 }) {
-                    await controller.turnSleepBackOn()
-                    return controller.steps[.keepAwake] == .done
-                }
-            }
+            if controller.steps[.keepAwake] != .done { self?.letGo() }
+            Task { await self?.turnSleepBackOn(controller) }
         })
+    }
+
+    private func turnSleepBackOn(_ controller: any YawnControlling) async {
+        guard controller.steps[.keepAwake] != .done else { return await controller.turnSleepBackOn() }
+        await YawnPopUp.whileLookingAway(worked: { $0 }) {
+            await controller.turnSleepBackOn()
+            return controller.steps[.keepAwake] == .done
+        }
     }
 
     private func iconPressed() {
@@ -327,6 +329,15 @@ extension PopUpKeeper {
                 guard let self, let controller else { return }
                 Task { await YawnPopUp.askForPassword(controller) }
             }], width: isUpdate ? 318 : Account.isAdmin ? 396 : 424)
+        case .yawn(.sleep):
+            return .init(turnSleepOn: { [weak self] in
+                guard let self, let controller else { return }
+                keeper?.close()
+                Task {
+                    await self.turnSleepBackOn(controller)
+                    if controller.sleepTrouble != nil { self.openMenu() }       // it says why
+                }
+            }, leaveIt: { [weak self] in self?.keeper?.close() })
         case .yawn(.setup):
             return .init(text: "Yawn isn’t fully set up", buttons: [.init(title: "Finish setup") { [weak self] in self?.keeper?.open() }], width: 318)
         }
