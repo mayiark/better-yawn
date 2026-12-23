@@ -1014,6 +1014,38 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// Setup can be gone through without the password, and from another folder than Applications it has to be. Whoever then
+    /// opens Yawn by hand sees setup again.
+    @Test func openingYawnShowsSetupUntilItHadThePassword() async {
+        let first = World()
+        await first.app.start()
+        #expect(first.app.neverHadPassword)
+        await first.app.run(.claude)
+        first.app.finishSetup()
+        await first.app.stop()
+        let moved = World(folder: first.folder)
+        moved.hooks.states[.claude] = .installed
+        await moved.app.start()
+        #expect(moved.app.hasBegunSetup && moved.app.neverHadPassword)
+        await moved.app.run(.keepAwake)
+        #expect(!moved.app.neverHadPassword)
+        await moved.app.stop()
+        // Everything worked before. A new helper, or one that doesn't answer, is for the menu and the pop-up.
+        for status in [BlockerStatus.outdated, .notInstalled] {
+            let later = World(folder: first.folder)
+            await later.blocker.set(status)
+            await later.app.start()
+            #expect(!later.app.neverHadPassword)
+            await later.app.stop()
+        }
+        // Yawn's own file is gone, but the older helper is there.
+        let forgetful = World()
+        await forgetful.blocker.set(.outdated)
+        await forgetful.app.start()
+        #expect(!forgetful.app.neverHadPassword)
+        await forgetful.end(); await first.end()
+    }
+
     @Test func aFailedHookSaysWhy() async {
         let w = World()
         w.hooks.fails = true

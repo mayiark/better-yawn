@@ -135,6 +135,8 @@ struct NoPhone: PhoneLinking {
     var removingNeedsPassword: Bool { pieces.blocker.asksBeforeUninstall }
     /// Someone who did a step once doesn't need the welcome again, even if something stopped working.
     var hasBegunSetup: Bool { !coordinator.stepsThatWorked.isEmpty }
+    /// Yawn could never keep this Mac awake, because nobody gave the password. An older helper had it.
+    var neverHadPassword: Bool { !coordinator.stepsThatWorked.contains(SetupStep.keepAwake.rawValue) && !helperIsOutdated }
     var isSetUp: Bool { steps.values.allSatisfy { $0 == .done || $0 == .notNeeded } }
 
     @ObservationIgnored private let pieces: Pieces
@@ -430,10 +432,10 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    /// Nothing is going on that a restart of Yawn would disturb. Without any setup yet, the new version would open setup
+    /// Nothing is going on that a restart of Yawn would disturb. Without the password, the new version would open setup
     /// by itself. `hold` includes the minutes after an agent stopped or the iPhone woke the Mac.
     private var mayUpdate: Bool {
-        pieces.updates?.isOn == true && removal == .no && refreshed && hasBegunSetup
+        pieces.updates?.isOn == true && removal == .no && refreshed && !neverHadPassword
             && running.values.allSatisfy { $0 == 0 } && !pieces.isInUse()
             && [.allowSleep(.agentsDone), .allowSleep(.turnedOff)].contains(status.decision)
             && status.questions.isEmpty && status.mac.lidClosedSince == nil

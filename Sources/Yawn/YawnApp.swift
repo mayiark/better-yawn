@@ -122,9 +122,9 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             try? await Task.sleep(for: .seconds(0.5))       // the pretend iPhone needs a moment
             return YawnWindows.showLastPage(controller)
         }
-        // Later visits to setup go straight to the next step, which may ask for a password. So those only open from the
-        // menu, where the user asks for it.
-        if !quietly, !controller.hasBegunSetup { YawnWindows.showSetup(controller) }
+        // Without the password Yawn can't do its job, and perhaps it was only moved to Applications, as setup says. Setup
+        // asks for nothing before a click. If something stops working later, the menu and a pop-up say so.
+        if !quietly, controller.neverHadPassword { YawnWindows.showSetup(controller) }
     }
 
     /// Opening Yawn again while it runs, for people who can't find the menu bar icon.

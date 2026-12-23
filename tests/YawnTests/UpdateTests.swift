@@ -122,7 +122,7 @@ private final class Login: LoginItem {
         await w.end()
     }
 
-    enum Busy: CaseIterable { case agentWorks, agentHasNoPower, question, lidClosed, window, setupStep, neverSetUp, switchedOff }
+    enum Busy: CaseIterable { case agentWorks, agentHasNoPower, question, lidClosed, window, setupStep, noPassword, switchedOff }
 
     @Test(arguments: Busy.allCases) func itWaitsWhile(_ busy: Busy) async {
         let w = World()
@@ -135,7 +135,7 @@ private final class Login: LoginItem {
         case .lidClosed: w.around.mac = MacState(lidClosedSince: w.clock.now)
         case .window: w.inUse = true
         case .setupStep: await w.helper.set(.notInstalled)
-        case .neverSetUp: await w.helper.set(.notInstalled); w.hooks.state = .notInstalled
+        case .noPassword: await w.helper.set(.notInstalled)     // the new version would open setup
         case .switchedOff: w.app.updatesItself = false
         }
         if busy == .setupStep { step = Task { await w.app.run(.keepAwake) }; await Task.yield() }
@@ -147,7 +147,7 @@ private final class Login: LoginItem {
         w.app.updatesItself = true
         await w.helper.answer()
         await step?.value
-        if busy == .neverSetUp { w.app.cameToFront() }
+        if busy == .noPassword { await w.helper.set(.ready); w.app.cameToFront() }
         #expect(await w.installs(), "and goes in afterwards")
         await w.end()
     }
