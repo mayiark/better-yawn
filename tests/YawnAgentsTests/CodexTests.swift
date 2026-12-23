@@ -163,3 +163,17 @@ private struct Mac {
         #expect(subagent.asking.first == 10, "whoever else asks")
     }
 }
+
+/// The newer models ask and go on. The answer is a prompt, also in the middle of the turn.
+@Suite struct CodexOpenQuestionTests {
+    @Test(arguments: [true, false]) func staysUntilThePrompt(turnEnds: Bool) throws {
+        let events = [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("OpenQuestion", 10), event("PreModelRequest", 11)]
+            + (turnEnds ? [event("ModelRequestDone", 60), event("Stop", 60)] : [])
+        var mac = Mac()
+        let asking = mac.run(until: 100, events)
+        #expect(asking.first?.state == (turnEnds ? .waitingForUser : .working))
+        #expect(mac.asking.first.map { $0 <= 12 } ?? false && mac.asking.last == 100)
+        let answered = mac.run(until: 200, events + [event("UserPromptSubmit", 101, turn: turnEnds ? "2" : "1")])
+        #expect(answered.first?.state == .working && mac.asking.last == 100)
+    }
+}

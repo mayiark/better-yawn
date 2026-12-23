@@ -57,11 +57,11 @@ public struct HookInstaller: HookInstalling {
 
     /// The turn starts, carries on, waits, stops, fails, is interrupted, or the session ends.
     /// Codex runs no Stop hook when a request to the model fails, hence its two model request hooks,
-    /// and no PermissionRequest hook when it asks the user a question, hence PreToolUse for that one tool.
+    /// and no PermissionRequest hook when it asks the user a question, hence PreToolUse for those two tools.
     /// Codex skips the ones it doesn't know. All of these are there since `CodexPlugin.oldest`.
     private static let codexEvents: [(event: String, matcher: String?)] = [
         ("UserPromptSubmit", nil), ("PreModelRequest", nil), ("PostModelRequest", nil), ("PermissionRequest", nil),
-        ("PreToolUse", "^request_user_input$"), ("Stop", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil),
+        ("PreToolUse", "^request_user_input(_async)?$"), ("Stop", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil),
     ]
 
     /// Claude Code shows a warning at every start if its settings name an event it doesn't know, and before 2.1.101 it

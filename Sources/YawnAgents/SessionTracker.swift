@@ -45,7 +45,7 @@ struct SessionTracker {
             /// The last event that comes before the commands it leads to. The others may come while one runs.
             var asked: TimeInterval
         }
-        let late: Set = ["ModelRequestDone", "ReviewRequestDone", "CompactionDone", "SubagentStop", "RequestReminder"]
+        let late: Set = ["ModelRequestDone", "ReviewRequestDone", "CompactionDone", "SubagentStop", "RequestReminder", "OpenQuestion"]
         var live: [Live] = [], finished: [AgentSession] = [], covered: Set<pid_t> = []
         let usable = events.filter { hooked.contains($0.agent) && $0.boot == clock.boot }
         for (id, group) in Dictionary(grouping: usable, by: { "\($0.agent.rawValue)-\($0.session)" }) {
@@ -126,6 +126,9 @@ struct SessionTracker {
             if let asked = item.state.open(clock).values.min(by: { $0.awake < $1.awake }), !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
             }
+            if session.question == nil, let asked = item.state.later {
+                session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
+            }
             if running ?? 0 == 0, let ended = ended[session.id] {
                 if item.state.over {        // Claude goes on by itself then, or the user looks at the result
                     if ended.at.awake > item.state.since.awake { session.since = clock.date(of: ended.at); silent = min(silent, clock.age(of: ended.at)) }
@@ -171,6 +174,8 @@ struct SessionTracker {
         var reply: TimeInterval?
         /// Open questions by who asks: a subagent's id, or "" for the chat itself.
         var questions: [String: Moment] = [:]
+        /// A question that Codex doesn't wait for. Only a prompt answers it.
+        var later: Moment?
         /// Who asked for an MCP tool. Nothing says when one is approved, so it may well be running.
         var tools: Set<String> = []
         /// Whose question Codex may answer itself. It asks another model first, and doesn't say who has to decide.
@@ -211,7 +216,9 @@ struct SessionTracker {
             func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by); now.unsure.remove(by) }
             switch e.event {
             case "UserPromptSubmit" where e.by == nil:
-                set(true, e); turnOver = false; answered(); prompted = e.turn
+                set(true, e); turnOver = false; answered(); prompted = e.turn; now.later = nil
+            case "OpenQuestion":
+                now.later = e.moment; if working == nil { set(true, e) }
             case "PostToolBatch", "PreModelRequest", "UserPromptSubmit", "SubagentStart":
                 // With `/goal`, Codex starts the next turn itself, without a prompt.
                 if e.by == nil, let turn = e.turn, let ended, turn != ended { turnOver = false }
@@ -223,6 +230,7 @@ struct SessionTracker {
                 set(true, e); turnOver = true; answered()
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
                 set(false, e); turnOver = true; now.reply = e.awake; answered(); isAnswering = false; ended = e.turn
+                if e.event == "Interrupt" { now.later = nil }
                 if e.event == "Interrupt" || e.tasks == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
             case "PermissionRequest", "PreToolUse":
@@ -256,7 +264,7 @@ struct SessionTracker {
                 if e.by == nil, e.event == "ModelRequestDone" { isAnswering = true }
                 if turnOver, working == true { set(false, e) }
             case "SessionEnd":
-                set(nil, e); now.questions = [:]; now.tools = []; now.steps = [:]
+                set(nil, e); now.later = nil; now.questions = [:]; now.tools = []; now.steps = [:]
             default: break
             }
         }

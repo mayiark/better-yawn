@@ -104,6 +104,8 @@ if event == "PostModelRequest" {
 }
 // Once approved, a command shows up as a process. An MCP tool doesn't, so Yawn must know it may be running.
 if event == "PermissionRequest", (hook["tool_name"] as? String)?.hasPrefix("mcp__") == true { event = "ToolRequest" }
+// Codex goes on while this one is open, and the answer comes as a prompt.
+if event == "PreToolUse", hook["tool_name"] as? String == "request_user_input_async" { event = "OpenQuestion" }
 if event == "PostToolUse" { event = "PostToolBatch" }    // only from a Claude Code too old for the second
 if event == "Notification", hook["notification_type"] as? String == "permission_prompt" { event = "RequestReminder" }
 

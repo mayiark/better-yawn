@@ -697,7 +697,7 @@ extension SessionTracker {
         let folder = box.paths.codex.appending(path: "plugins/cache/yawn/yawn/1.0.0")
         let text = try ["hooks/hooks.json", ".codex-plugin/plugin.json"].map { try String(contentsOf: folder.appending(path: $0), encoding: .utf8) }
             .joined().replacing(box.root.path, with: "")
-        #expect(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() == "332257f5a776c2f2d9b0ffed9f40cd79adaf16edbc860d9bf39753eba619d26f")
+        #expect(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() == "6aacdd421ea950f2f0512695da51be30391a4bf5697bd46815449abfe264b8cb")
     }
 
     @Test func codexThatCannotOrMayNot() throws {
