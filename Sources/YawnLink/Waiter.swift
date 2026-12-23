@@ -31,9 +31,10 @@ final class Waiter {
     /// Ends the current or next wait. Safe from any thread.
     func poke() { change(1, EVFILT_USER, 0, UInt32(NOTE_TRIGGER)) }
 
-    /// `seconds` counts only time awake; nil waits for as long as it takes.
-    func wait(for sockets: [Int32] = [], _ readiness: Readiness = .read, seconds: Double? = nil) -> Event {
+    /// `seconds` counts only time awake; nil waits for as long as it takes. News on `other` ends the wait too.
+    func wait(for sockets: [Int32] = [], _ readiness: Readiness = .read, other: Int32? = nil, seconds: Double? = nil) -> Event {
         for fd in sockets { change(fd, readiness == .read ? EVFILT_READ : EVFILT_WRITE, EV_ADD | EV_ONESHOT) }
+        if let other { change(other, EVFILT_READ, EV_ADD | EV_ONESHOT) }
         var limit = timespec()
         if let seconds = seconds.map({ max(0, $0) }) {
             limit = timespec(tv_sec: Int(seconds), tv_nsec: Int(seconds.truncatingRemainder(dividingBy: 1) * 1e9))

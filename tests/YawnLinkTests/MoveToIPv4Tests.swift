@@ -4,7 +4,7 @@ import Testing
 @testable import YawnLink
 
 /// A port on this Mac that is taken but not listened on. macOS gives no answer there, and refuses once it is closed.
-private final class SilentPort {
+final class SilentPort {
     private let door = socket(AF_INET, SOCK_STREAM, 0)
     let port: Int
     init() throws {

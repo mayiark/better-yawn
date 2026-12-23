@@ -752,25 +752,6 @@ private final class Setup {
         try await s.events.expect(states: [false, true])
     }
 
-    /// The Mac falls asleep again before the answer came, so the first ping no longer counts.
-    @Test func sleepingAgainAsksAgain() async throws {
-        let s = try Setup()
-        try await s.connect()
-        s.relay.stall()
-        try await s.pretendSleep()
-        try await until("a ping") { s.relay.pings == 1 }
-        try await s.pretendAwake(Connection.pingLimit - 1)
-        try await s.pretendSleep()
-        try await until("another ping") { s.relay.pings == 2 }
-        try await s.pretendAwake(Connection.pingLimit - 0.1)
-        try await s.events.expect(states: [false, true])  // though the first ping is too old by now
-        s.relay.unstall()
-        try await until("the answers") { s.relay.pongsSent == 2 }
-        try await s.pretendAwake(Connection.pingLimit)
-        #expect(s.relay.pings == 2)
-        try await s.events.expect(states: [false, true])
-    }
-
     @Test func quietConnectionStaysUp() async throws {
         let s = try Setup()
         try await s.connect()

@@ -64,8 +64,10 @@ final class Connection: @unchecked Sendable {
     /// When something useless arrived, in the last hour and on any connection.
     private var junk: [Double] = []
     private typealias Ready = (channel: any Channel, fd: Int32, early: [UInt8])
-    /// Over IPv4, up already, and next in place of one over IPv6.
+    /// Up already, and next in place of the one that is up now.
     private var better: Ready?
+    /// The connection to keep if anything arrives on it while a better one is being made.
+    private var watched: Int32?
     /// The last attempt got as far as the relay. If it was given up after that, the relay may still have let it replace the
     /// connection that is up.
     private var reachedRelay = false, replacedItself = false
@@ -161,7 +163,7 @@ final class Connection: @unchecked Sendable {
     /// Every wait goes through here, so no sleep or network change is missed.
     @discardableResult
     private func pause(for sockets: [Int32] = [], _ readiness: Waiter.Readiness = .read, seconds: Double?) -> (ready: [Int32], slept: Bool, newNetwork: Bool, asked: Bool) {
-        let event = waiter.wait(for: sockets, readiness, seconds: seconds)
+        let event = waiter.wait(for: sockets, readiness, other: watched, seconds: seconds)
         let asleep = clock.asleep(), slept = asleep - lastAsleep > 1
         lastAsleep = asleep
         let asked = shared.withLock { state in defer { state.check = false }; return state.check }
@@ -175,7 +177,7 @@ final class Connection: @unchecked Sendable {
         guard left > 0 else { throw LinkFailure.timeout }
         let result = pause(for: sockets, readiness, seconds: left)
         if isStopped { throw LinkFailure.stopped }
-        if result.slept { throw LinkFailure.interrupted }
+        if result.slept || watched.map(result.ready.contains) == true { throw LinkFailure.interrupted }
         return result.ready
     }
 
@@ -200,6 +202,7 @@ final class Connection: @unchecked Sendable {
         let key = Data(try randomBytes(16)).base64EncodedString()
         try send(WebSocket.upgradeRequest(url: address.url, lane: address.lane, region: address.region, pass: address.pass, key: key), channel, fd)
         reachedRelay = true
+        watched = nil   // the relay is about to hang up on it
         var bytes: [UInt8] = []
         let blank = Array("\r\n\r\n".utf8)
         while true {
@@ -290,6 +293,8 @@ final class Connection: @unchecked Sendable {
         var reader = WebSocket.Reader()
         reader.buffer = early
         var pongLimit: Double?, unanswered = 0, woken = false
+        /// `clock.asleep` when the first ping was sent that nothing has come after.
+        var doubtedSince: Double?
         lastSent = clock.awake()
         while true {
             while let frame = try reader.next() {
@@ -314,6 +319,7 @@ final class Connection: @unchecked Sendable {
             for text in shared.withLock({ state in defer { state.outbox = [] }; return state.outbox }) where mayTalk() {
                 try send(WebSocket.frame(.text, Array(text.utf8)), channel, fd)
             }
+            var askAgain = false
             if clock.awake() - lastSent >= Self.quietLimit { changed = true }
             if changed, pongLimit != nil || mayTalk(leaving: 6) {  // otherwise tried again at the next tick
                 changed = false
@@ -321,19 +327,22 @@ final class Connection: @unchecked Sendable {
                     try send(WebSocket.frame(.text, Array("yawn-ping".utf8)), channel, fd)
                     pongLimit = clock.awake() + Self.pingLimit
                     unanswered += 1
-                    if !isIPv4 {
-                        try moveToIPv4()
-                        if changed { pongLimit = nil }  // the Mac slept or the network changed meanwhile, so ask again
-                    }
+                    // Many wakes are shorter than `pingLimit`, so on a dead connection it may never run out.
+                    let sleptWithoutAnswer = doubtedSince.map { lastAsleep - $0 > 1 } ?? false
+                    doubtedSince = doubtedSince ?? lastAsleep
+                    if sleptWithoutAnswer { try replace(fd) } else if !isIPv4 { try moveToIPv4() }
+                    // The Mac slept or the network changed meanwhile, so ask again, after a look at what has arrived.
+                    if changed { pongLimit = nil; askAgain = true }
                 }
             }
             if let pongLimit, clock.awake() >= pongLimit { throw LinkFailure.timeout }
-            let next = pongLimit ?? (changed ? nil : lastSent + Self.quietLimit)
+            let next = pongLimit ?? (askAgain ? clock.awake() : changed ? nil : lastSent + Self.quietLimit)
             let news = pause(for: [fd], seconds: next.map { $0 - clock.awake() })
             let bytes = try channel.read()
             woken = !news.ready.isEmpty
             // Anything at all shows it works. After a sleep or on a new network the last ping says nothing, so ask again.
             if !bytes.isEmpty || news.slept || news.newNetwork { pongLimit = nil }
+            if !bytes.isEmpty { doubtedSince = nil }
             reader.buffer += bytes
         }
     }
@@ -341,9 +350,19 @@ final class Connection: @unchecked Sendable {
     /// Right after joining a network IPv4 may not be there yet, or its first packet may get lost. Without this the
     /// connection would stay on IPv6, which macOS doesn't keep alive while the Mac sleeps. The old one stays until the new
     /// one is up, so nothing changes if there is no IPv4 here or if the Mac falls asleep in the middle.
-    private func moveToIPv4() throws {
+    private func moveToIPv4() throws { try change(until: clock.awake() + Self.ipv4Limit, onlyIPv4: true) }
+
+    /// The connection may be dead, or only slow. So it stays until a new one is up, and if anything arrives on it before the
+    /// new one gets as far as the relay, it stays for good.
+    private func replace(_ fd: Int32) throws {
+        watched = fd
+        defer { watched = nil }
+        try change(until: clock.awake() + Self.connectLimit)
+    }
+
+    private func change(until limit: Double, onlyIPv4: Bool = false) throws {
         reachedRelay = false
-        better = try? openConnection(until: clock.awake() + Self.ipv4Limit, onlyIPv4: true)
+        better = try? openConnection(until: limit, onlyIPv4: onlyIPv4)
         if better != nil { throw LinkFailure.interrupted }
         if reachedRelay { replacedItself = true }
     }
