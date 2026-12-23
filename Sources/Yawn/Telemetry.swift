@@ -43,7 +43,8 @@ final class UsageSender: NSObject, URLSessionTaskDelegate, Sendable {
         self.message = message; self.request = request
     }
 
-    /// False only if the message surely never left this Mac. Whether the server took it doesn't matter to anyone.
+    /// False only if the message was surely not counted: it never left this Mac, or it was one too many just then (429), which
+    /// the counter says before it counts. After any other answer, or none, it may have been.
     func send(isFirst: Bool) async -> Bool {
         var message = message, request = request
         message.isFirst = isFirst
@@ -55,7 +56,7 @@ final class UsageSender: NSObject, URLSessionTaskDelegate, Sendable {
         settings.timeoutIntervalForResource = 30
         let session = URLSession(configuration: settings, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        do { _ = try await session.data(for: request) } catch let error as URLError { return !Self.neverLeft.contains(error.code) } catch {}
+        do { return (try await session.data(for: request).1 as? HTTPURLResponse)?.statusCode != 429 } catch let error as URLError { return !Self.neverLeft.contains(error.code) } catch {}
         return true
     }
 

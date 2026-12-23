@@ -332,6 +332,17 @@ private struct Login: LoginItem {
         }
     }
 
+    /// Otherwise a new Mac would be missing in the total for good, because it says only once that it is new.
+    @Test func aMessageTheCounterRefusedIsTriedAgain() async throws {
+        let server = try PretendServer { _ in "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+        let w = World(sender: UsageSender(to: server.url, model: "Mac16,1", version: "0.1.0"))
+        w.app.beginSetup()
+        await w.app.start()
+        for _ in 0..<1000 where server.requests.count < 3 { try? await Task.sleep(for: .milliseconds(2)) }
+        #expect(server.requests.count >= 3 && server.requests.allSatisfy { $0.contains("first") }, "\(server.requests)")
+        await w.end()
+    }
+
     @Test func itIsNeverSentOnToAnotherServer() async throws {
         let other = try PretendServer { _ in "HTTP/1.1 204 No Content\r\n\r\n" }
         let server = try PretendServer { _ in "HTTP/1.1 307 Over There\r\nLocation: \(other.url)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
