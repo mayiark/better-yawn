@@ -84,7 +84,11 @@ import Testing
         #expect(try await opened() == "")
     }
     @Test func notAfterBeingForcedToQuit() async throws {
-        await #expect(processExitsWith: .signal(SIGKILL)) { await Self.watch(); kill(getpid(), SIGKILL) }
+        await #expect(processExitsWith: .signal(SIGKILL)) {
+            await Self.watch()
+            kill(getpid(), SIGKILL)
+            while true { pause() }      // the signal may take a moment
+        }
         #expect(try await opened() == "")
     }
 
