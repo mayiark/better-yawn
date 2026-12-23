@@ -599,6 +599,21 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    @Test(arguments: [false, true]) func onlyLookingAtTheIPhonePageLeavesTheSwitchOff(pressed: Bool) async {
+        let (w, phone) = await withPhone()
+        w.app.settings.wakesFromPhone = false
+        #expect(await w.until { !phone.isConnected })
+        w.app.setUpPhoneAgain(newKey: false)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) && phone.isConnected }, "a press has to arrive")
+        if pressed { phone.press(); await run.value }
+        run.cancel(); await run.value
+        w.app.closePhoneStep()
+        #expect(w.app.settings.wakesFromPhone == pressed)
+        #expect(await w.until { phone.isConnected == pressed && w.app.steps[.phone] == .done })
+        await w.end()
+    }
+
     /// "Not now" on the iPhone's page, or its window was closed. Opening it had made keys.
     @Test(arguments: [true, false]) func skippingTheIPhoneLeavesNothingBehind(fromSettings: Bool) async {
         let w = World(), phone = Phone()

@@ -175,6 +175,8 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var mayReplacePhone = false
     /// The iPhone step is open again although it may be done already, so it isn't put back to done in the meantime.
     @ObservationIgnored private var phoneStepIsOpen = false
+    /// When that page switched waking from the iPhone back on. Without a press since, it goes off again.
+    @ObservationIgnored private var turnedPhoneOn: Date?
     /// For the next try only.
     @ObservationIgnored private var makesNewKey = false
 
@@ -678,7 +680,10 @@ struct NoPhone: PhoneLinking {
             phoneIsTaken = false
             keyIsMissing = false
             readPairing()
-            if !settings.wakesFromPhone { settings.wakesFromPhone = true }
+            if !settings.wakesFromPhone {
+                settings.wakesFromPhone = true
+                if phoneStepIsOpen, !replacing { turnedPhoneOn = pieces.clock.now }
+            }
         } catch is PhoneIsTaken {
             phoneIsTaken = true
             return show(.needsYou(""), for: .phone)
@@ -702,11 +707,13 @@ struct NoPhone: PhoneLinking {
         show(.waiting, for: .phone)
     }
 
-    /// Someone who only looked at the code is still set up.
+    /// Someone who only looked at the code is still set up, or still has it off.
     func closePhoneStep() {
         guard phoneStepIsOpen else { return }
         phoneStepIsOpen = false
         makesNewKey = false
+        if let turnedPhoneOn, (coordinator.lastPress ?? .distantPast) < turnedPhoneOn { settings.wakesFromPhone = false }
+        turnedPhoneOn = nil
         Task { forgetUnusedKeys(); await checkSteps() }
     }
 
