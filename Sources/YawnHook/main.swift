@@ -105,6 +105,9 @@ if event == "Notification", hook["notification_type"] as? String == "idle_prompt
 var saved: [String: Any] = ["agent": agent, "session": session, "event": event,
                             "time": time, "awake": awake, "total": total, "boot": bootID()]
 if let owner = findAgent() { saved["pid"] = Int(owner.pid); saved["started"] = owner.started }
+// Subagents share the chat's session. What each of them did last is kept apart until it stops.
+let subagent = clean(hook["agent_id"]), own = event != "SubagentStop" ? subagent.map { "_\($0)" } ?? "" : ""
+saved["by"] = subagent
 if let tasks = hook["background_tasks"] as? [[String: Any]] {
     let shells = tasks.filter { $0["command"] != nil || $0["type"] as? String == "shell" }.count
     saved["shells"] = shells
@@ -113,11 +116,16 @@ if let tasks = hook["background_tasks"] as? [[String: Any]] {
 }
 
 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-let prefix = "\(agent)_\(session)_", name = "\(prefix)\(event).json"
+let prefix = "\(agent)_\(session)_", name = "\(prefix)\(event)\(own).json"
 let temporary = folder.appending(path: ".\(getpid()).tmp").path
 if let data = try? JSONSerialization.data(withJSONObject: saved) {
     let written = FileManager.default.createFile(atPath: temporary, contents: data, attributes: [.posixPermissions: 0o600])
     if !written || rename(temporary, folder.appending(path: name).path) != 0 { unlink(temporary) }
+}
+if event == "SubagentStop", let subagent {
+    for file in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where file.hasPrefix(prefix) && file.hasSuffix("_\(subagent).json") {
+        unlink(folder.appending(path: file).path)
+    }
 }
 if event == "SessionEnd" || event == "UserPromptSubmit" { tidy(folder, after: event, prefix: prefix, keeping: name) }
 exit(0)

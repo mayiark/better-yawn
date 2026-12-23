@@ -67,9 +67,8 @@ struct SessionTracker {
             }
             if let shells = item.state.shells { running = min(shells, running ?? shells) }   // Claude knows if a child isn't a command
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
-            // Nothing says when a command is approved, but then it starts.
-            func approved(_ asked: Moment) -> Bool { item.process.map { newest[$0.pid] == i && $0.commands.contains { $0.started > asked.awake } } ?? false }
-            if let asked = item.state.question, !approved(asked) {
+            let approved = item.process.map { newest[$0.pid] == i && $0.commands.contains(where: item.state.isApproved) } ?? false
+            if let asked = item.state.question?.asked, !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
             }
             if running ?? 0 == 0, let ended = ended[session.id] {
@@ -101,39 +100,73 @@ struct SessionTracker {
     }
 
     /// `over` is whether the turn has ended, as opposed to waiting for an answer in the middle of it.
-    private typealias State = (working: Bool, since: Moment, tasks: Int?, shells: Int?, over: Bool, question: Moment?)
+    private struct State {
+        var working = true, over = false
+        var since: Moment
+        var tasks: Int? = nil, shells: Int? = nil
+        /// Open questions by who asks: a subagent's id, or "" for the chat itself.
+        var questions: [String: Moment] = [:]
+        /// Who asked for an MCP tool. Nothing says when one is approved, so it may well be running.
+        var tools: Set<String> = []
+        /// When each subagent that is still there last finished a step, and the chat itself.
+        var steps: [String: TimeInterval] = [:]
+
+        var question: (by: String, asked: Moment)? { questions.min { $0.value.awake < $1.value.awake }.map { ($0.key, $0.value) } }
+
+        /// Nothing says when a command is approved, but then it starts. So may one of a subagent, but that is gone at the
+        /// subagent's next step. The chat itself only counts if it goes on while a subagent asks.
+        func isApproved(by command: AgentProcess.Command) -> Bool {
+            guard let (by, asked) = question, command.started > asked.awake else { return false }
+            return steps.allSatisfy { $0.key == by || $0.value > command.started || $0.key == "" && $0.value < asked.awake }
+        }
+    }
 
     static func turnIsOpen(_ events: [AgentEvent]) -> Bool { replay(events.sorted { $0.awake < $1.awake }).map { !$0.over } ?? false }
 
     /// What a session's events add up to. Nil when it has ended.
     private static func replay(_ events: [AgentEvent]) -> State? {
-        var working: Bool?, since = events[0].moment, tasks: Int?, shells: Int?, turnOver = false, toolRequested = false, question: Moment?
-        func set(_ state: Bool?, _ e: AgentEvent) { working = state; since = e.moment; tasks = e.tasks; shells = e.shells; question = nil }
+        var working: Bool?, turnOver = false, now = State(since: events[0].moment)
+        func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells }
         for e in events {
-            defer { if e.event != "RequestReminder" { toolRequested = e.event == "ToolRequest" } }
+            let by = e.by ?? ""
+            /// Whoever goes on got its answer. Nobody knows whose question a reminder alone was about ("?").
+            func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by) }
             switch e.event {
-            case "UserPromptSubmit":
-                set(true, e); turnOver = false
-            case "PostToolBatch", "PreModelRequest":
-                if working == true { tasks = nil; shells = nil; question = nil } else { set(true, e) }
-            case "Stop", "StopFailure", "Interrupt":
-                set(false, e); turnOver = true
+            case "UserPromptSubmit" where e.by == nil:
+                set(true, e); turnOver = false; answered()
+            case "PostToolBatch", "PreModelRequest", "UserPromptSubmit":
+                if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
+                answered(); now.steps[by] = e.awake
+            case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
+                set(false, e); turnOver = true; answered()
+                if e.event == "Interrupt" || e.tasks == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
-            case "PermissionRequest", "PreToolUse", "ModelRequestFailed":
-                set(false, e)
-                if e.event != "ModelRequestFailed" { question = e.moment }
-            case "ToolRequest":   // nothing says when an MCP tool is approved, so it may well be running
-                set(true, e); question = e.moment
+            case "PermissionRequest", "PreToolUse":
+                answered(); set(!now.tools.isEmpty, e); now.questions[by] = e.moment
+            case "ModelRequestFailed":
+                set(false, e); answered()
+            case "ToolRequest":
+                set(true, e); now.questions[by] = e.moment; now.tools.insert(by)
+            case "RequestReminder" where !now.questions.isEmpty: break
             case "Notification", "RequestReminder", "IdleReminder":   // late reminders of a wait that usually started earlier
-                if working != false, !(e.event == "RequestReminder" && toolRequested) { set(false, e); if e.event != "IdleReminder" { question = e.moment } }
-            case "SubagentStop", "ModelRequestDone":   // only matter for work that went on after the turn
+                guard working != false else { break }
+                set(false, e); answered()
+                if e.event != "IdleReminder" { now.questions[e.event == "RequestReminder" ? "?" : by] = e.moment }
+            case "SubagentStop", "Stop", "StopFailure":
+                if e.by != nil { answered(); now.steps[by] = nil }
+                // It may have been the last one to work while a question is open or after the turn.
+                if working == true, turnOver { set(false, e) }
+                else if working == true, !now.questions.isEmpty, now.tools.isEmpty { set(false, e); now.shells = nil }   // an approved command isn't among them
+            case "ModelRequestDone":   // only matters for work that went on after the turn
                 if turnOver, working == true { set(false, e) }
             case "SessionEnd":
-                set(nil, e)
+                set(nil, e); now.questions = [:]; now.tools = []; now.steps = [:]
             default: break
             }
         }
-        return working.map { ($0, since, tasks, shells, turnOver && !$0, question) }
+        guard let working else { return nil }
+        now.working = working; now.over = turnOver && !working
+        return now
     }
 
     /// Without events: working while a command runs or the agent has been busy for 3 minutes, then waiting.

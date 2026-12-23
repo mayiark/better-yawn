@@ -379,6 +379,19 @@ extension SessionTracker {
         }
     }
 
+    @Test func subagentsAreKeptApartUntilTheyStop() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        for (name, by) in [("PermissionRequest", ""), ("PostToolBatch", ""), ("PostToolBatch", "one"), ("PermissionRequest", "two"), ("PostToolBatch", "two")] {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(name)","agent_id":"\#(by)"}"#)
+        }
+        let own: Set = ["claude_s_PermissionRequest.json", "claude_s_PostToolBatch.json"]
+        #expect(try names(box) == own.union(["claude_s_PostToolBatch_one.json", "claude_s_PermissionRequest_two.json", "claude_s_PostToolBatch_two.json"]))
+        try fire(box, #"{"session_id":"s","hook_event_name":"SubagentStop","agent_id":"two"}"#)
+        #expect(try names(box) == own.union(["claude_s_PostToolBatch_one.json", "claude_s_SubagentStop.json"]))
+        #expect(Set(AgentEvent.read(from: box.paths.events).map(\.event.by)) == [nil, "one", "two"])
+    }
+
     /// An event that lands in the middle of a look must not make its agent pass for one without hooks.
     @Test func eventInTheMiddleOfALook() async throws {
         let box = try Sandbox(); defer { box.remove() }

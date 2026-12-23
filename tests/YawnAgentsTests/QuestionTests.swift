@@ -3,9 +3,9 @@ import Testing
 import YawnCore
 @testable import YawnAgents
 
-private func event(_ name: String, _ seconds: Double) -> AgentEvent {
+private func event(_ name: String, _ seconds: Double, by: String? = nil) -> AgentEvent {
     AgentEvent(agent: .claude, session: "s", event: name, time: 1_000_000 + seconds, total: 7000 + seconds, awake: 5000 + seconds,
-               boot: "b", pid: 7, started: 1)
+               boot: "b", pid: 7, started: 1, by: by)
 }
 
 /// How many seconds after the start the question was asked, 20 seconds in.
@@ -13,7 +13,7 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
     var tracker = SessionTracker()
     let commands = commandAt.map { [AgentProcess.Command(pid: 9, started: 5000 + $0, cpu: 0, listens: false)] } ?? []
     let clock = Clock(now: Moment(time: 1_000_020, total: 7020, awake: 5020), boot: "b")
-    let session = tracker.sessions(events: [event("UserPromptSubmit", 0)] + events.map(event),
+    let session = tracker.sessions(events: [event("UserPromptSubmit", 0)] + events.map { event($0.0, $0.1) },
                                    processes: [AgentProcess(agent: .claude, pid: 7, started: 1, commands: commands)], hooked: [.claude], clock: clock).first
     #expect(session?.question.map { $0.pid == 7 && $0.started == 1 } ?? true)
     return session?.question.map { $0.asked - 5000 }
@@ -58,4 +58,57 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
     })
     for await list in monitor.sessions() where list.first?.runningCommands == 1 { break }
     #expect(Clock.read().now.awake - now.now.awake < 10)     // the next look for any other reason comes after 15 s or a minute
+}
+
+/// Subagents send the same events as the chat itself, in the same session.
+@Suite struct SubagentQuestionTests {
+    /// The question that is listed 100 seconds in, and whether the session counts as working.
+    private func look(_ events: [AgentEvent], commandAt: Double? = nil) -> (asked: Double?, working: Bool) {
+        var tracker = SessionTracker()
+        let commands = commandAt.map { [AgentProcess.Command(pid: 9, started: 5000 + $0, cpu: 0, listens: false)] } ?? []
+        let session = tracker.sessions(events: [event("UserPromptSubmit", 0)] + events, processes: [AgentProcess(agent: .claude, pid: 7, started: 1, commands: commands)],
+                                       hooked: [.claude], clock: Clock(now: Moment(time: 1_000_100, total: 7100, awake: 5100), boot: "b"))[0]
+        return (session.question.map { $0.asked - 5000 }, session.state == .working)
+    }
+
+    @Test(arguments: [nil, "one"]) func stepsOfOthersDontAnswer(asker: String?) {
+        let asked = [event("PostToolBatch", 5, by: "one"), event("PostToolBatch", 6, by: "two"), event("PermissionRequest", 10, by: asker)]
+        #expect(look(asked).asked == 10)
+        #expect(look(asked + [event("RequestReminder", 16), event("PostToolBatch", 20, by: "two")]) == (10, true))
+        #expect(look(asked + [event("PostToolBatch", 20, by: asker), event("PostToolBatch", 21, by: "two")]) == (nil, true), "answered")
+        #expect(look(asked + [event("PostToolBatch", 20, by: "two"), event("SubagentStop", 30, by: "two")]) == (10, false), "only the question is left")
+        #expect(look(asked + [event("Interrupt", 20)]) == (nil, false))
+    }
+
+    @Test func approvalWhileOthersWork() {
+        let asked = [event("PermissionRequest", 10), event("PostToolBatch", 6, by: "one")]
+        #expect(look(asked, commandAt: 15).asked == 10, "it may be the subagent's own")
+        #expect(look(asked + [event("PostToolBatch", 20, by: "one")], commandAt: 15).asked == nil, "that one went on, so it isn't")
+        #expect(look(asked + [event("PostToolBatch", 20, by: "one")], commandAt: 25).asked == 10)
+        #expect(look(asked + [event("SubagentStop", 20, by: "one")], commandAt: 25).asked == nil)
+    }
+
+    @Test func twoQuestions() {
+        let both = [event("PermissionRequest", 10, by: "one"), event("ToolRequest", 12, by: "two")]
+        #expect(look(both).asked == 10)
+        #expect(look(both + [event("PostToolBatch", 20, by: "one")]).asked == 12)
+        #expect(look(both + [event("SubagentStop", 20, by: "two")]).asked == 10)
+    }
+
+    /// An MCP tool may be running since it was asked for, whatever the subagents do.
+    @Test func aToolThatMayBeRunningStillCounts() {
+        let asked = [event("PostToolBatch", 5, by: "one"), event("ToolRequest", 10)]
+        #expect(look(asked + [event("SubagentStop", 20, by: "one")]) == (10, true))
+        #expect(look(asked + [event("PermissionRequest", 20, by: "one")]) == (10, true))
+        #expect(look(asked + [event("PermissionRequest", 20, by: "one"), event("PostToolBatch", 30)]).asked == 20)
+    }
+
+    /// One that works on in the background may ask after the chat's reply. The reply says if none is left.
+    @Test func afterTheReply() {
+        var reply = event("Stop", 20)
+        reply.tasks = 1
+        #expect(look([event("PermissionRequest", 10, by: "one"), reply]).asked == 10)
+        reply.tasks = 0
+        #expect(look([event("PermissionRequest", 10, by: "one"), reply]).asked == nil)
+    }
 }
