@@ -34,7 +34,7 @@ struct Pieces {
     var sleepIsOffForYawn: @MainActor () -> Bool = { true }
     /// Has the helper turn sleep back on, whoever turned it off.
     var allowSleep: @MainActor () async throws -> Void = { throw CancellationError() }
-    var open: @MainActor (Place) -> Void
+    var open: @MainActor (AgentKind) -> Void
     var forgetPreferences: @MainActor () -> Void
     /// Moves Yawn itself to the Trash. Throws if it can't.
     var trashYawn: @MainActor () throws -> Void
@@ -48,8 +48,6 @@ struct Pieces {
 
 /// An agent someone only has in the Terminal is approved with other words.
 enum AgentForm { case app, command }
-
-enum Place { case claude, codex }
 
 /// `prepare` and `uninstall` may show macOS's password window, so they only run after the user pressed a button.
 /// Both throw `BlockerError.cancelled` if the user says no there.

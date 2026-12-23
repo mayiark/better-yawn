@@ -85,12 +85,7 @@ extension Pieces {
         return (try? await NSWorkspace.shared.open([file], withApplicationAt: app, configuration: .init())) != nil
     }
 
-    @MainActor private static func open(_ place: Place) {
-        let agent: AgentKind
-        switch place {
-        case .claude: agent = .claude
-        case .codex: agent = .codex
-        }
+    @MainActor private static func open(_ agent: AgentKind) {
         let app = AgentFinder().app(of: agent)
         if agent == .codex, let app {
             // Yawn gets approved in ChatGPT's settings. There is no link to the page inside them.
