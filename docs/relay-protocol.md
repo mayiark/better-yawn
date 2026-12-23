@@ -6,8 +6,8 @@ The single source of truth for the iPhone, the relay and the Mac. Change this fi
 
 | Name | Who has it | What it does |
 |---|---|---|
-| `K`, wake key | iPhone and Mac only | Proves a message is genuine. Never sent to the relay. |
-| `R`, relay pass | iPhone, Mac and relay | Lets the relay drop junk before it can wake the Mac. |
+| `K`, wake key | iPhone and Mac, and whoever can read the pairing file | Proves a message is genuine. Never sent to the relay. |
+| `R`, relay pass | the same, and the relay | Lets the relay drop junk before it can wake the Mac. |
 
 Both are 32 random bytes, written as 64 lowercase hex characters and always used as that text.
 Each Mac makes its own `K` and `R`. One relay serves many Macs: it turns `R` into a private name, `sha256hex("yawn-id\n" + R)`, and each name gets its own object. `R` itself is never stored, and there is no sign-up.
@@ -18,6 +18,8 @@ Nobody can reach another Mac's object without its `R`.
 The Mac app writes `yawn-pairing.json` to the Shortcuts folder in iCloud Drive, and the iPhone shortcut reads it from there:
 
     {"v":1,"url":"https://<relay>","key":"<K>","pass":"<R>","region":"","lane":"main"}
+
+Both secrets are readable in it. iCloud Drive brings it to every device with the same Apple Account, and Apple could read it too, unless Advanced Data Protection is on.
 
 ## Proof
 
@@ -89,13 +91,13 @@ A `wake` keeps the Mac awake for the usual time, or starts that time again if it
 ## What the server stores and sees
 
 - **Stored**, under the Mac's private name: when its latest wakes came, at most 60, and their nonces. It is deleted an hour after the last wake. Cloudflare keeps a history of such storage for up to 30 days, so it may still be possible to bring it back.
-- **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address.
+- **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address. While a wake waits for its answer, at most 20 s, it stays with the open line to the iPhone.
 - **In test mode** it also stores the planned wakes and when connections opened and closed, for a day.
 - Cloudflare carries the traffic and sees what any host sees. Whoever runs the server gets totals from Cloudflare, such as the number of requests, and could watch requests live or change the code. That's why `K` never goes there.
 
 ## What a stranger could do
 
-- With both secrets, which are in the pairing file in iCloud Drive: wake the Mac and read its answers. Nothing else: no message runs, opens, reads or unlocks anything. Only new secrets shut them out.
+- With both secrets, which are in the pairing file in iCloud Drive: wake the Mac, keep it awake by pressing again and again (on battery down to the limit), and read its answers. They can also pose as the Mac, so that real presses don't arrive and the iPhone gets a false answer. No message runs, opens, reads or unlocks anything. New secrets shut out somebody with an old copy, but not somebody who can still open that iCloud Drive. Whoever can change the file can also send the iPhone to another server.
 - With only the pass: pose as the Mac and catch a `wake`, use up the limits so that real ones are refused, or briefly disturb the Mac's sleep with junk and by taking over its connection. The limits above and the Mac's own break slow this down, and new secrets end it.
 - As a dishonest relay: the same without limits, and read the answers.
 - Neither can make a `wake` up or change one, because each needs its own proof made with `K`. An old one works again only if somebody also sets the Mac's clock back by more than an hour.
