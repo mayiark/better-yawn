@@ -403,7 +403,7 @@ public struct SystemClock: TimeKeeping {
             decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: limited, settings: settings, now: now)
 
             if decision == .hold(.phoneInUse) || decision == .hold(.waitingForYou), mac.lidClosedSince != nil, mac.onBattery,
-               let offlineSince, steady - offlineSince >= Self.longestOffline {
+               let offlineSince, steady - max(offlineSince, waitingSince(now)) >= Self.longestOffline {
                 decision = .allowSleep(settings.enabled ? .agentsDone : .turnedOff)
             }
 
@@ -583,6 +583,13 @@ public struct SystemClock: TimeKeeping {
         guard reason == .batteryFloor || reason == .heat else { return reason }
         let busy = sessions.filter { $0.state == .working || $0.runningCommands > 0 || $0.question != nil }
         return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: settings, now: time).isHold ? reason : .agentsDone
+    }
+
+    /// Since when an agent has been waiting, in `steady` time. Without internet it still gets its time after a command has
+    /// ended, or when only Yawn's server is out of reach, because it may be about to go on by itself.
+    private func waitingSince(_ now: Date) -> Double {
+        guard settings.enabled, let last = sessions.map(\.since).max() else { return -.infinity }
+        return clock.steady - max(0, now.timeIntervalSince(last))
     }
 
     /// The blocker only says no, so this works out which of its limits it was, if any. It reads the Mac itself and may

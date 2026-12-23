@@ -767,6 +767,35 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.sleep) == 1)
     }
 
+    /// A background command ends while the server has been out of reach for a while, and Claude is about to go on by itself.
+    @Test func anAgentKeepsItsTimeWhileOnlyTheServerIsAway() async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        w.phone.input.yield(.connected(false))
+        await w.wait(400)
+        await w.agent(.waitingForUser)
+        await w.wait(290)
+        #expect(w.blocker.count(.sleep) == 0 && w.yawn.status.decision == .hold(.waitingForYou))
+        await w.wait(25)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    /// The setting may be longer, but without internet 5 minutes are enough.
+    @Test func aLongWaitEndsEarlyWithoutInternet() async {
+        let w = await World()
+        w.yawn.settings.graceMinutes = 30
+        w.change { $0.onBattery = true }
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        w.phone.input.yield(.connected(false))
+        await w.wait(400)
+        await w.agent(.waitingForUser)
+        await w.wait(320)
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
     @Test func aPhoneThatWasNeverSetUpKeepsTheFullGrace() async {
         let w = await World()
         w.change { $0.onBattery = true }
