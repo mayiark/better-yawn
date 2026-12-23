@@ -45,7 +45,7 @@ struct SessionTracker {
             /// The last event that comes before the commands it leads to. The others may come while one runs.
             var asked: TimeInterval
         }
-        let late: Set = ["ModelRequestDone", "SubagentStop", "RequestReminder"]
+        let late: Set = ["ModelRequestDone", "ReviewRequestDone", "CompactionDone", "SubagentStop", "RequestReminder"]
         var live: [Live] = [], finished: [AgentSession] = [], covered: Set<pid_t> = []
         let usable = events.filter { hooked.contains($0.agent) && $0.boot == clock.boot }
         for (id, group) in Dictionary(grouping: usable, by: { "\($0.agent.rawValue)-\($0.session)" }) {
@@ -138,7 +138,7 @@ struct SessionTracker {
                     last = ended.at
                 }
             }
-            let patience = item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
+            let patience = item.state.reviewed ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
             // That one may have been closed, which doesn't make it the work of another.
             if running ?? 0 == 0, item.process.map({ item.last.awake < latest[$0.started] ?? 0 || quietTime($0.pid, busyAgent) > patience }) ?? true {
@@ -172,6 +172,8 @@ struct SessionTracker {
         var questions: [String: Moment] = [:]
         /// Who asked for an MCP tool. Nothing says when one is approved, so it may well be running.
         var tools: Set<String> = []
+        /// Codex's reviewer got an answer, which may have been its last. If not, a command follows, or the next request.
+        var reviewed = false
         /// When each subagent that is still there started or last finished a step, and when the chat itself did.
         var steps: [String: TimeInterval] = [:]
 
@@ -192,6 +194,8 @@ struct SessionTracker {
         // An agent that was killed left its events behind, and the chat may go on in a new process. Not every event has one.
         let last = all.last!, events = all.filter { $0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started) }
         var working: Bool?, turnOver = false, now = State(since: events[0].moment)
+        // Whether the chat's own turn goes on, which ends by itself, and which one the user started. Only for Codex.
+        var isAnswering = false, prompted: String?
         func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells }
         for e in events {
             let by = e.by ?? ""
@@ -199,19 +203,20 @@ struct SessionTracker {
             func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by) }
             switch e.event {
             case "UserPromptSubmit" where e.by == nil:
-                set(true, e); turnOver = false; answered()
+                set(true, e); turnOver = false; answered(); prompted = e.turn
             case "PostToolBatch", "PreModelRequest", "UserPromptSubmit", "SubagentStart":
                 if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
                 if e.by == nil, e.event == "PostToolBatch" { turnOver = false }     // it was sent back to work, see `reply`
                 answered(); now.steps[by] = e.awake
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
-                set(false, e); turnOver = true; now.reply = e.awake; answered()
+                set(false, e); turnOver = true; now.reply = e.awake; answered(); isAnswering = false
                 if e.event == "Interrupt" || e.tasks == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
             case "PermissionRequest", "PreToolUse":
                 answered(); set(!now.tools.isEmpty, e); now.questions[by] = e.moment
             case "ModelRequestFailed":
                 set(false, e); answered()
+                if e.by == nil { isAnswering = false }
             case "ToolRequest":
                 set(true, e); now.questions[by] = e.moment; now.tools.insert(by)
             case "RequestReminder" where !now.questions.isEmpty: break
@@ -229,7 +234,11 @@ struct SessionTracker {
                 // It may have been the last one to work while a question is open or after the turn.
                 if working == true, turnOver { set(false, e) }
                 else if working == true, !now.questions.isEmpty, now.tools.isEmpty { set(false, e); now.shells = nil }   // an approved command isn't among them
-            case "ModelRequestDone":   // only matters for work that went on after the turn
+            // In a turn, Codex goes on at once after it shortened the chat. Without one, the user asked for just that.
+            case "CompactionDone" where e.by == nil && !isAnswering && e.turn != prompted:
+                set(false, e); turnOver = true
+            case "ModelRequestDone", "ReviewRequestDone", "CompactionDone":   // only matters for work that went on after the turn
+                if e.by == nil, e.event == "ModelRequestDone" { isAnswering = true }
                 if turnOver, working == true { set(false, e) }
             case "SessionEnd":
                 set(nil, e); now.questions = [:]; now.tools = []; now.steps = [:]
@@ -238,6 +247,7 @@ struct SessionTracker {
         }
         guard let working else { return nil }
         now.working = working; now.over = turnOver && !working
+        now.reviewed = last.event == "ReviewRequestDone" && !isAnswering && now.steps.keys.allSatisfy(\.isEmpty)
         return now
     }
 

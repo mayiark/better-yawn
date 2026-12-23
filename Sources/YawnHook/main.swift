@@ -94,7 +94,12 @@ guard let app = try? String(contentsOf: folder.deletingLastPathComponent().appen
 
 guard args.count > 1, let agent = clean(args[1]), let hook = parse(input),
       let session = clean(hook["session_id"]), var event = clean(hook["hook_event_name"]) else { exit(0) }
-if event == "PostModelRequest" { event = hook["status"] as? String == "failed" ? "ModelRequestFailed" : "ModelRequestDone" }
+if event == "PostModelRequest" {
+    // Codex never says that a review or `/compact` is over. A review is a second thread in the chat, but no subagent.
+    let isReview = clean(hook["agent_id"]) == nil && (hook["thread_id"] as? String).map { $0 != hook["session_id"] as? String } ?? false
+    event = hook["status"] as? String == "failed" ? "ModelRequestFailed" : isReview ? "ReviewRequestDone"
+        : hook["kind"] as? String == "foreground_compaction" ? "CompactionDone" : "ModelRequestDone"
+}
 // Once approved, a command shows up as a process. An MCP tool doesn't, so Yawn must know it may be running.
 if event == "PermissionRequest", (hook["tool_name"] as? String)?.hasPrefix("mcp__") == true { event = "ToolRequest" }
 if event == "PostToolUse" { event = "PostToolBatch" }    // only from a Claude Code too old for the second
@@ -109,6 +114,7 @@ if let owner = findAgent() { saved["pid"] = Int(owner.pid); saved["started"] = o
 // Subagents share the chat's session. What each of them did last is kept apart until it stops.
 let subagent = clean(hook["agent_id"]), own = event != "SubagentStop" ? subagent.map { "_\($0)" } ?? "" : ""
 saved["by"] = subagent
+if agent == "codex" { saved["turn"] = clean(hook["turn_id"]) }
 if let tasks = hook["background_tasks"] as? [[String: Any]] {
     let shells = tasks.filter { $0["command"] != nil || $0["type"] as? String == "shell" }.count
     saved["shells"] = shells

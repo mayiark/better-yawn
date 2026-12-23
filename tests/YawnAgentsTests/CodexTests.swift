@@ -1,0 +1,94 @@
+import Foundation
+import Testing
+import YawnCore
+@testable import YawnAgents
+
+// What Codex 0.180.0 sends, from its public source: core/src/hook_runtime.rs and hook_runtime/sampling.rs.
+
+private func event(_ name: String, _ seconds: Double, turn: String? = "1", by: String? = nil, chat: String = "a") -> AgentEvent {
+    AgentEvent(agent: .codex, session: chat, event: name, time: 1_000_000 + seconds, total: 7000 + seconds, awake: 5000 + seconds,
+               boot: "b", pid: 7, started: 7, by: by, turn: turn)
+}
+private func command(from start: Double, to end: Double, at now: Double) -> [AgentProcess.Command] {
+    now > start + 1 && now < end ? [.init(pid: 9, started: 5000 + start, cpu: 0, listens: false)] : []
+}
+
+/// A closed Mac with one Codex process, looked at every 2 s.
+private struct Mac {
+    var tracker = SessionTracker(), now = 0.0
+    /// The seconds since the first event in which it would sleep, and those with a question.
+    var asleep: [Double] = [], asking: [Double] = []
+
+    /// Keeps one event of each kind, as the events folder does.
+    @discardableResult
+    mutating func run(until end: Double, _ events: [AgentEvent], commands: (Double) -> [AgentProcess.Command] = { _ in [] }) -> [AgentSession] {
+        var sessions: [AgentSession] = []
+        while now < end {
+            now += 2
+            var latest: [String: AgentEvent] = [:]
+            for event in events where event.awake <= 5000 + now { latest["\(event.session) \(event.event) \(event.by ?? "")"] = event }
+            sessions = tracker.sessions(events: Array(latest.values), processes: [AgentProcess(agent: .codex, pid: 7, started: 7, commands: commands(now))],
+                                        hooked: [.codex], clock: Clock(now: Moment(time: 1_000_000 + now, total: 7000 + now, awake: 5000 + now), boot: "b"))
+            if !latest.isEmpty, case .allowSleep = decide(sessions: sessions, phoneSeen: nil, mac: MacState(), settings: YawnSettings(),
+                                         now: Date(timeIntervalSince1970: 1_000_000 + now)) { asleep.append(now) }
+            if sessions.contains(where: { $0.question != nil }) { asking.append(now) }
+        }
+        return sessions
+    }
+}
+
+/// Codex sends no Stop after a review, or after it only shortened the chat.
+@Suite struct CodexReviewTests {
+    /// The reviewer's events have the chat's session, a turn of their own and no subagent.
+    private let review = [event("UserPromptSubmit", 100, turn: "r"), event("PreModelRequest", 101, turn: "r"), event("ReviewRequestDone", 120, turn: "r"),
+                          event("PreModelRequest", 125, turn: "r"), event("ReviewRequestDone", 300, turn: "r")]
+    private let turn = [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("ModelRequestDone", 20), event("Stop", 21)]
+
+    @Test(arguments: [true, false]) func aFinishedReviewLetsTheMacSleep(afterATurn: Bool) throws {
+        var mac = Mac()
+        mac.run(until: 2000, (afterATurn ? turn : []) + review)
+        let first = try #require(mac.asleep.first)
+        #expect((880...1000).contains(first), "10 minutes after its last answer, not an hour, but it slept at \(first)")
+        #expect(mac.asleep.count == Int((2000 - first) / 2) + 1)
+    }
+
+    @Test func aReviewIsNotCutOff() {
+        var thinking = Mac(), testing = Mac(), tool = Mac()
+        thinking.run(until: 3500, Array(review.prefix(4)))
+        #expect(thinking.asleep.isEmpty, "waits for the model")
+        testing.run(until: 3000, review + [event("PreModelRequest", 3000, turn: "r")]) { command(from: 301, to: 2995, at: $0) }
+        #expect(testing.asleep.isEmpty, "runs the tests")
+        tool.run(until: 880, review + [event("PreModelRequest", 880, turn: "r")])
+        #expect(tool.asleep.isEmpty, "uses a tool that is no command")
+    }
+
+    /// Another thread's answer says nothing about a tool that the chat itself waits for, or a subagent.
+    @Test func aThreadBesideATurnShortensNothing() {
+        var chat = Mac(), subagent = Mac()
+        chat.run(until: 3000, Array(turn.prefix(3)) + [event("PreModelRequest", 25, turn: "x"), event("ReviewRequestDone", 30, turn: "x")])
+        #expect(chat.asleep.isEmpty)
+        subagent.run(until: 3000, review + [event("PreModelRequest", 290, turn: "s", by: "s")])
+        #expect(subagent.asleep.isEmpty)
+    }
+
+    @Test func escEndsAReview() {
+        var mac = Mac()
+        mac.run(until: 1000, Array(review.prefix(4)) + [event("Interrupt", 200, turn: "2"), event("ReviewRequestDone", 201, turn: "r")])
+        #expect(mac.asleep.first == 500)
+    }
+
+    /// `/compact`, also as the first thing in a chat that was opened again, or after a turn that failed.
+    @Test(arguments: [0, 1, 2]) func shorteningTheChatIsNoTurn(before: Int) {
+        let failed = [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("ModelRequestFailed", 5)]
+        var mac = Mac()
+        mac.run(until: 1000, [[], turn, failed][before] + [event("PreModelRequest", 100, turn: "c"), event("CompactionDone", 130, turn: "c")])
+        #expect(mac.asleep.first == 430)
+    }
+
+    @Test func shorteningTheChatEndsNoTurn() {
+        var first = Mac(), middle = Mac()
+        first.run(until: 3000, [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("CompactionDone", 30), event("PreModelRequest", 31)])
+        middle.run(until: 3000, Array(turn.prefix(3)) + [event("CompactionDone", 30)])
+        #expect(first.asleep.isEmpty && middle.asleep.isEmpty)
+    }
+}
