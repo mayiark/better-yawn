@@ -16,14 +16,30 @@ extension LiveConnection {
         server = try Self.end(of: fd, getpeername)
     }
 
+    /// False once the Mac has left the network that a connection from this address was made on. macOS doesn't end the connection then.
+    static func isOnThisMac(_ own: String) -> Bool {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return true }
+        defer { freeifaddrs(first) }
+        return sequence(first: first) { $0?.pointee.ifa_next }.contains { entry in
+            guard let address = entry?.pointee.ifa_addr, [AF_INET, AF_INET6].contains(Int32(address.pointee.sa_family)) else { return false }
+            return (try? text(address, socklen_t(address.pointee.sa_len)).address) == own
+        }
+    }
+
     private static func end(of fd: Int32, _ ask: (Int32, UnsafeMutablePointer<sockaddr>, UnsafeMutablePointer<socklen_t>) -> Int32) throws -> End {
         var storage = sockaddr_storage(), size = socklen_t(MemoryLayout<sockaddr_storage>.size)
-        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST)), port = [CChar](repeating: 0, count: Int(NI_MAXSERV))
-        let worked = withUnsafeMutablePointer(to: &storage) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                ask(fd, $0, &size) == 0 && getnameinfo($0, size, &host, socklen_t(host.count), &port, socklen_t(port.count), NI_NUMERICHOST | NI_NUMERICSERV) == 0
+        return try withUnsafeMutablePointer(to: &storage) {
+            try $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                guard ask(fd, $0, &size) == 0 else { throw LinkFailure.closed }
+                return try text($0, size)
             }
         }
+    }
+
+    private static func text(_ address: UnsafePointer<sockaddr>, _ size: socklen_t) throws -> End {
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST)), port = [CChar](repeating: 0, count: Int(NI_MAXSERV))
+        let worked = getnameinfo(address, size, &host, socklen_t(host.count), &port, socklen_t(port.count), NI_NUMERICHOST | NI_NUMERICSERV) == 0
         let text = { (chars: [CChar]) in String(decoding: chars.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self) }
         guard worked, let number = UInt16(text(port)) else { throw LinkFailure.closed }
         return End(address: text(host), port: number)

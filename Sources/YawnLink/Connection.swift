@@ -52,6 +52,8 @@ final class Connection: @unchecked Sendable {
     private let clock: Clock
     private let resolver: Resolver
     private let log: @Sendable (String) -> Void
+    /// Whether this Mac still has the address that a connection was made from.
+    private let hasAddress: @Sendable (String) -> Bool
     /// Returns whether a message was a genuine new one.
     private let onEvent: @Sendable (Event) -> Bool
 
@@ -73,8 +75,8 @@ final class Connection: @unchecked Sendable {
     private var reachedRelay = false, replacedItself = false
 
     init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), log: @escaping @Sendable (String) -> Void = macOSLog,
-         onEvent: @escaping @Sendable (Event) -> Bool) {
-        self.address = address; self.clock = clock; self.resolver = resolver; self.log = log; self.onEvent = onEvent
+         hasAddress: @escaping @Sendable (String) -> Bool = { LiveConnection.isOnThisMac($0) }, onEvent: @escaping @Sendable (Event) -> Bool) {
+        self.address = address; self.clock = clock; self.resolver = resolver; self.log = log; self.hasAddress = hasAddress; self.onEvent = onEvent
         waiter = Waiter(hearsNetwork: clock.hearsNetwork)
         lastAsleep = clock.asleep()
     }
@@ -119,7 +121,7 @@ final class Connection: @unchecked Sendable {
                         _ = onEvent(.down)
                         if clock.uptime - upSince > 60 { failures = 0 }
                     }
-                    do { try listen(channel, fd, early, isIPv4: !live.mac.address.contains(":")) } catch {
+                    do { try listen(channel, fd, early, from: live.mac.address) } catch {
                         if better != nil { throw error }
                         // Hanging up wakes the Mac too, and so does connecting again.
                         switch error as? LinkFailure {
@@ -298,12 +300,13 @@ final class Connection: @unchecked Sendable {
     // MARK: Connected
 
     /// Sends nothing unless there is an answer to send, a reason to doubt the connection, or a long silence to break.
-    private func listen(_ channel: any Channel, _ fd: Int32, _ early: [UInt8], isIPv4: Bool) throws {
+    private func listen(_ channel: any Channel, _ fd: Int32, _ early: [UInt8], from address: String) throws {
         var reader = WebSocket.Reader()
         reader.buffer = early
         var pongLimit: Double?, unanswered = 0, woken = false, cameInSleep = false
         /// `clock.asleep` when the first ping was sent that nothing has come after.
         var doubtedSince: Double?
+        let isIPv4 = !address.contains(":"), knowsAddress = hasAddress(address)
         lastSent = clock.awake()
         while true {
             while let frame = try reader.next() {
@@ -342,7 +345,13 @@ final class Connection: @unchecked Sendable {
                     // Many wakes are shorter than `pingLimit`, so on a dead connection it may never run out.
                     let sleptWithoutAnswer = doubtedSince.map { lastAsleep - $0 > 1 } ?? false
                     doubtedSince = doubtedSince ?? lastAsleep
-                    if sleptWithoutAnswer { try replace(fd) } else if !isIPv4 { try moveToIPv4() }
+                    if sleptWithoutAnswer {
+                        try replace(fd)
+                    } else if knowsAddress, !hasAddress(address) {
+                        // Another network, or the Wi-Fi is only just coming back. IPv6 is often there first, but macOS doesn't
+                        // keep that alive in sleep, so it is no reason to give up a connection that may work again in a moment.
+                        try replace(fd, onlyIPv4: isIPv4)
+                    } else if !isIPv4 { try moveToIPv4() }
                     // The Mac slept or the network changed meanwhile, so ask again, after a look at what has arrived.
                     if changed { pongLimit = nil; askAgain = true }
                 }
@@ -367,10 +376,10 @@ final class Connection: @unchecked Sendable {
 
     /// The connection may be dead, or only slow. So it stays until a new one is up, and if anything arrives on it before the
     /// new one gets as far as the relay, it stays for good.
-    private func replace(_ fd: Int32) throws {
+    private func replace(_ fd: Int32, onlyIPv4: Bool = false) throws {
         watched = fd
         defer { watched = nil }
-        try change(until: clock.awake() + Self.connectLimit)
+        try change(until: clock.awake() + (onlyIPv4 ? Self.pingLimit : Self.connectLimit), onlyIPv4: onlyIPv4)
     }
 
     private func change(until limit: Double, onlyIPv4: Bool = false) throws {
