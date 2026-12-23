@@ -1,6 +1,6 @@
 # Contributing
 
-You need an Apple Silicon Mac with macOS 14 or newer and Xcode 27. Older Xcode versions aren't tested. Some tests also need Node 24.
+You need an Apple Silicon Mac and Xcode 27. Xcode 27.1 needs macOS 26.6 or newer, only the finished app runs on macOS 14 too. Older Xcode versions aren't tested. Some tests also need Node 24.
 
 ## Build and try
 
@@ -8,7 +8,7 @@ You need an Apple Silicon Mac with macOS 14 or newer and Xcode 27. Older Xcode v
     YAWN_DEMO=1 swift run Yawn    # the demo: nothing real happens, your Mac and your agents' settings stay as they are
     scripts/make-app.sh           # the real app, in .build/package/Yawn.app
 
-Only `make-app.sh` downloads something: Sparkle, which installs updates. It checks that it's the right file.
+Of these, only `make-app.sh` downloads something: Sparkle, which installs updates. It checks that it's the right file.
 
 ## Test
 
@@ -22,7 +22,7 @@ The server, the counter and the website also need Cloudflare's own test program,
     node --test counter/test/counter.test.mjs
     node --test website/test/website.test.mjs
 
-GitHub runs all of these on pull requests.
+GitHub runs all of these on pull requests, except the tests that need Codex.
 
 ## Folders
 

@@ -39,7 +39,7 @@ jobs:
       - name: Build
         run: swift build --build-tests
 
-      # Left out: the two tests with a real Codex. They skip themselves where Codex isn't installed.
+      # Left out: the tests with a real Codex. They skip themselves where Codex isn't installed.
       - name: Swift tests
         run: scripts/swift-tests.sh --skip-build
 
