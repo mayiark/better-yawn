@@ -19,6 +19,10 @@ struct SessionTracker {
     /// Seconds awake at this look.
     private var now = 0.0
     private var lastBusy: [AgentKind: Moment] = [:]
+    /// The commands that counted at the last look, by agent process. One that was given up on is no longer in here.
+    private var counted: [pid_t: [AgentProcess.Command]] = [:]
+    /// When a session's last command ended, and how many did since its last event (`after`).
+    private var ended: [String: (at: Moment, after: TimeInterval, times: Int)] = [:]
 
     /// `hooked` are the agents whose hooks can be relied on. The events of others are ignored.
     mutating func sessions(events: [AgentEvent], processes: [AgentProcess], hooked: Set<AgentKind>, clock: Clock) -> [AgentSession] {
@@ -42,17 +46,35 @@ struct SessionTracker {
         for (i, item) in live.enumerated() {
             if let pid = item.process?.pid, newest[pid].map({ live[$0].last.awake < item.last.awake }) ?? true { newest[pid] = i }
         }
-        var sessions: [AgentSession] = []
+        var sessions: [AgentSession] = [], counting: [pid_t: [AgentProcess.Command]] = [:]
+        defer { counted = counting; ended = ended.filter { id, _ in live.contains { $0.session.id == id } } }
         for (i, item) in live.enumerated() {
-            var session = item.session
-            let silent = clock.age(of: item.last.moment)
-            var running = item.process.flatMap { newest[$0.pid] == i ? count($0, silent: silent, unfinishedSince: item.state.over ? nil : item.last.awake) : 0 }
+            var session = item.session, silent = clock.age(of: item.last.moment)
+            var running: Int?
+            if let process = item.process {
+                let commands = newest[process.pid] == i ? worthwhile(process, silent: silent, unfinishedSince: item.state.over ? nil : item.last.awake) : []
+                running = commands.count
+                if newest[process.pid] == i {
+                    counting[process.pid] = item.state.shells == 0 ? [] : commands
+                    noteEnds(of: process, item.session.id, item.state, item.last, clock)
+                }
+            }
             if let shells = item.state.shells { running = min(shells, running ?? shells) }   // Claude knows if a child isn't a command
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             // Nothing says when a command is approved, but then it starts.
             let approved = item.process.map { newest[$0.pid] == i && $0.commands.contains { $0.started > item.last.awake } } ?? false
             if let asked = item.state.question, !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
+            }
+            if running ?? 0 == 0, let ended = ended[session.id] {
+                if item.state.over {        // Claude goes on by itself then, or the user looks at the result
+                    if ended.at.awake > item.state.since.awake { session.since = clock.date(of: ended.at); silent = min(silent, clock.age(of: ended.at)) }
+                } else if ended.after == item.last.awake, ended.times <= 30, clock.age(of: ended.at) < 10 {
+                    // The agent waited for it or hears of it, and its next event is about to come.
+                    session.state = .working; session.since = clock.date(of: ended.at)
+                    sessions.append(session)
+                    continue
+                }
             }
             if running ?? 0 == 0, item.process.map({ quietTime($0.pid, busyAgent) > 3600 }) ?? true {
                 if silent > 2 * 3600 { continue }
@@ -111,7 +133,7 @@ struct SessionTracker {
     /// Without events: working while a command runs or the agent has been busy for 3 minutes, then waiting.
     private mutating func guess(_ agent: AgentKind, _ processes: [AgentProcess], _ clock: Clock) -> AgentSession? {
         guard !processes.isEmpty else { lastBusy[agent] = nil; return nil }
-        let commands = processes.reduce(0) { $0 + count($1, silent: .infinity, unfinishedSince: nil) }
+        let commands = processes.reduce(0) { $0 + worthwhile($1, silent: .infinity, unfinishedSince: nil).count }
         let busy = processes.contains { loads[Limit(pid: $0.pid, share: busyAgent)]?.above.map { clock.now.awake - $0 >= 180 } ?? false }
         if commands > 0 || busy { lastBusy[agent] = clock.now }
         guard let last = lastBusy[agent] else { return nil }
@@ -123,7 +145,7 @@ struct SessionTracker {
 
     /// Commands worth staying awake for. `silent` is how long ago the session's last event was, and
     /// `unfinishedSince` when that was if its turn isn't over.
-    private func count(_ process: AgentProcess, silent: TimeInterval, unfinishedSince: TimeInterval?) -> Int {
+    private func worthwhile(_ process: AgentProcess, silent: TimeInterval, unfinishedSince: TimeInterval?) -> [AgentProcess.Command] {
         process.commands.filter { command in
             let lastOutput = outputs[command.pid].map { now - $0.seen } ?? 0
             let quiet = min(quietTime(command.pid, busyCommand), lastOutput)
@@ -132,7 +154,15 @@ struct SessionTracker {
             // Left running in the background: a server nobody uses, or something like `tail -f`.
             if command.listens, quietTime(command.pid, busyServer) >= 300 { return false }
             return min(silent, quiet) < 3600
-        }.count
+        }
+    }
+
+    /// After a reply, only what was started before it makes Yawn wait again. Other things that an idle agent starts now
+    /// and then would otherwise keep the Mac awake forever.
+    private mutating func noteEnds(of process: AgentProcess, _ session: String, _ state: State, _ last: AgentEvent, _ clock: Clock) {
+        let gone = counted[process.pid, default: []].filter { old in !process.commands.contains { $0.pid == old.pid && $0.started == old.started } }
+        guard gone.contains(where: { !state.over || $0.started <= state.since.awake }) else { return }
+        ended[session] = (clock.now, last.awake, ended[session].map { $0.after == last.awake ? $0.times + 1 : 1 } ?? 1)
     }
 
     /// For how long a process has stayed below a limit.
