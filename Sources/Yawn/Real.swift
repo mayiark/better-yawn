@@ -10,7 +10,6 @@ enum Config {
     /// Both are needed before "Wake from iPhone" can be offered. Until then its setup step doesn't show.
     static let relay: URL? = nil
     static let shortcut: URL? = nil
-    static let website = URL(string: "https://github.com/starlit-sh/yawn")!
 }
 
 enum SavedFiles {
@@ -70,7 +69,6 @@ extension Pieces {
         switch place {
         case .claude: agent = .claude
         case .codex: agent = .codex
-        case .phoneGuide: return _ = NSWorkspace.shared.open(Config.website)
         }
         let app = AgentFinder().app(of: agent)
         if agent == .codex, let app {

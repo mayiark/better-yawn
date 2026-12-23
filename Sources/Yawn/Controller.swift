@@ -36,7 +36,7 @@ struct Pieces {
 /// An agent someone only has in the Terminal is approved with other words.
 enum AgentForm { case app, command }
 
-enum Place { case claude, codex, phoneGuide }
+enum Place { case claude, codex }
 
 /// `prepare` and `uninstall` may show macOS's password window, so they only run after the user pressed a button.
 /// Both throw `BlockerError.cancelled` if the user says no there.
@@ -518,10 +518,9 @@ struct NoPhone: PhoneLinking {
 
     func openHelp(for step: SetupStep) {
         switch step {
-        case .keepAwake: break      // macOS's own password window is all there is
+        case .keepAwake, .phone: break      // macOS's own password window or the code on the screen is all there is
         case .claude: pieces.open(.claude)
         case .codex: pieces.open(.codex)
-        case .phone: pieces.open(.phoneGuide)
         }
     }
 
