@@ -148,7 +148,7 @@ struct SetupView: View {
         return Screen {
             title(words.title)
             text(words.text)
-            buttons(gap: 8) {
+            buttons {
                 main(MenuCard.sleepOn) { flow.turnSleepBackOn() }
                 Button(MenuCard.leaveIt) { flow.leaveSleepOff() }.buttonStyle(QuietButton()).fixedSize()
             }
@@ -167,6 +167,7 @@ struct SetupView: View {
                     get("Get Codex", "https://openai.com/codex")
                 }
                 notNow.modifier(Arriving(3)).padding(EdgeInsets(top: 10, leading: -4, bottom: 0, trailing: 0))
+                    .environment(\.textScale, min(textScale, 1.12))      // as on the other pages
             }
         } else {
             Screen {
@@ -212,7 +213,7 @@ struct SetupView: View {
                 title(flow.movesOn && !isAboutSwitch ? PhoneWords.works : PhoneWords.long(flow.phonePart, flow.phoneApp), width: 296)       // the laptop is close
                 if flow.phonePart == .automate { text(PhoneWords.automation) }
                 if let help = flow.help {
-                    Lines(help, 14, 600, line: 18, width: Self.column, most: 1.12).padding(.top, 12).transition(.opacity)
+                    Lines(help, 14, 600, line: 18, width: Self.column).padding(.top, 12).transition(.opacity)
                 }
                 HStack(spacing: 16) {
                     if flow.phonePart == .again { main(PhoneWords.add) { flow.addShortcut() } }
@@ -261,7 +262,7 @@ struct SetupView: View {
             text(place ?? (flow.isUpdate ? flow.controller.settings.enabled ? "Until then, the old one keeps your Mac awake while an agent is working."
                 : "Staying awake while agents work is off."
                 : "Your Mac will sleep when you close the lid, even if an agent is working."))
-            buttons {
+            buttons(onlyQuiet: place != nil) {
                 if place == nil { main("Enter password") { flow.enterPassword() } }
                 Button("Done", action: onClose).buttonStyle(QuietButton())
             }
@@ -329,9 +330,9 @@ struct SetupView: View {
         Screen {
             title(SetupFlow.failed)
             if !problem.isEmpty { text(problem) }
-            buttons {
-                // Yawn has to be opened again from there.
-                if !problem.contains("Applications folder") { main("Try again") { flow.retry() } }
+            let isElsewhere = problem.contains("Applications folder")       // Yawn has to be opened again from there
+            buttons(onlyQuiet: isElsewhere) {
+                if !isElsewhere { main("Try again") { flow.retry() } }
                 notNow
             }
         }
@@ -352,10 +353,11 @@ struct SetupView: View {
             .modifier(Arriving(1))
     }
 
-    /// They stay where they are when they're no longer needed, so the words above don't move.
-    private func buttons(gap: Double = 16, @ViewBuilder _ content: () -> some View) -> some View {
+    /// They stay where they are when they're no longer needed, so the words above don't move. Without a main button the
+    /// quiet one is in line with the words.
+    private func buttons(gap: Double = 16, onlyQuiet: Bool = false, @ViewBuilder _ content: () -> some View) -> some View {
         HStack(spacing: gap) { content() }
-            .padding(.top, 24)
+            .padding(EdgeInsets(top: 24, leading: onlyQuiet ? -4 : 0, bottom: 0, trailing: 0))
             .opacity(flow.movesOn ? 0 : 1)
             .environment(\.textScale, min(textScale, 1.12))      // two of them have to fit next to the picture
             .disabled(flow.looksAway || flow.movesOn)
