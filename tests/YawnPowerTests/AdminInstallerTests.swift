@@ -181,6 +181,24 @@ import Testing
         #expect(try run(script.remove()) == 0)              // safe to repeat
     }
 
+    @Test(arguments: ["install", "remove"]) func whatACutOffInstallLeftIsDeleted(next: String) throws {
+        defer { clean() }
+        let install = try #require(script.install(hash: hash)), copied = "chmod 644 \"$work/plist\""
+        #expect(try run(install.replacing(copied, with: copied + "; kill -9 $$")) != 0)
+        let left = try FileManager.default.contentsOfDirectory(atPath: files.toolsFolder)
+        #expect(left.count == 1 && left[0].hasPrefix(".yawn."))
+
+        // Nothing of another program goes, and nothing behind a link.
+        let others = [files.toolsFolder + "/.yawn.txt", files.toolsFolder + "/com.example.helper", top + "/precious"]
+        others.forEach { mkdir($0, 0o755) }
+        FileManager.default.createFile(atPath: top + "/precious/file", contents: nil)
+        symlink(top + "/precious", files.toolsFolder + "/.yawn.abcdefgh")
+        #expect(try run(next == "install" ? install : script.remove()) == 0)
+        #expect(!isPresent(files.toolsFolder + "/" + left[0]) && !isPresent(files.toolsFolder + "/.yawn.abcdefgh"))
+        #expect(others.allSatisfy(isPresent) && isPresent(top + "/precious/file"))
+        #expect(files.areIntact() == (next == "install"))
+    }
+
     // MARK: The helper's own way out
 
     /// The helper's side of the same files.

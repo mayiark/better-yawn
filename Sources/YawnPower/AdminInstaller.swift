@@ -128,6 +128,7 @@ struct AdminScript {
             [ -e "$tools" ] || [ -L "$tools" ] || { mkdir -m 755 "$tools" && chown \(owner) "$tools"; }
             only_root "$tools"
             [ -f \(quoted(helperInApp)) ] || exit 11
+            \(tidy)
             work=$(mktemp -d "$tools/.yawn.XXXXXXXX")
             trap 'rm -rf "$work"' EXIT
             head -c 33554432 \(quoted(helperInApp)) > "$work/helper" || exit 11
@@ -156,6 +157,7 @@ struct AdminScript {
             stop
             restore_sleep
             rm -f "$helper" "$plist"
+            \(tidy)
             rmdir "$tools" 2>/dev/null || :
             """)
     }
@@ -194,6 +196,9 @@ struct AdminScript {
         only_root \(quoted(files.top + "/")); only_root \(quoted(files.top + "/Library")); only_root "$daemons"
         """
     }
+
+    /// What an install left in the root-only folder when it was cut off. Of a link only the link goes.
+    private var tidy: String { #"rm -rf "$tools"/.yawn.???????? || :"# }
 
     private var owner: String { "\(files.owner):\(group)" }
 
