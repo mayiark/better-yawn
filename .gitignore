@@ -96,6 +96,7 @@ yawn-pairing.json
 *.mobileprovision
 *.provisionprofile
 *.keychain-db
+yawn-update-key*
 
 # Claude Code settings on this Mac
 .claude/

@@ -55,6 +55,11 @@ jobs:
           scripts/make-release.sh --test
           scripts/test-check-app.sh .build/package/Yawn.app
 
+      # Uses a pretend GitHub, pretend signing tools and no key.
+      - name: Signing tests
+        if: ${{ !cancelled() }}
+        run: scripts/test-sign-update.sh
+
       # Uses a pretend Yawn and a pretend Applications folder.
       - name: Installer tests
         if: ${{ !cancelled() }}

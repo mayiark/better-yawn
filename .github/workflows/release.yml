@@ -1,9 +1,12 @@
 # Runs when a tag like v1.2.3 is pushed. Builds Yawn, has GitHub sign where the files came from, and prepares a draft
 # release. Nobody can see the draft until someone publishes it by hand.
 #
+# Before publishing, run scripts/sign-update.sh on the Mac that has the key. Without it, no Yawn hears of the new version.
+#
 # While the repository is private, a tag only gives a skipped run: GitHub signs files for public repositories only.
 #
-# Only the checks and the build run code from this repository, and they can change nothing on GitHub. No job has a password or key.
+# Only the checks and the build run code from this repository. All they can write on GitHub is the build's proof, and
+# sign-update.sh only accepts that for the tagged code. No job has a password or key.
 name: Release
 
 on:
@@ -25,6 +28,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      id-token: write # both only for the proof
+      attestations: write
     env:
       # Another version of Xcode would build a different file from the same code.
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -48,6 +53,16 @@ jobs:
           xcodebuild -version
           scripts/make-release.sh
 
+      # Writes down, signed by GitHub, that these exact files were built here from this commit. Anyone can check that with
+      #   gh attestation verify <file> --repo starlit-sh/yawn
+      # It has to happen in this job: the proof names the kind of machine it was made on, which has to be the one that built.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            .build/package/install.sh
+            .build/package/Yawn-*.zip
+            .build/package/Yawn-*.zip.sha256
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -59,29 +74,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Writes down, signed by GitHub, that these exact files were built here from this commit. Anyone can check that with
-  #   gh attestation verify <file> --repo starlit-sh/yawn
-  prove:
-    name: Build proof
-    needs: build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: release
-
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: release/*
-
   draft:
     name: Draft release
-    needs: prove
+    needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

@@ -1,0 +1,49 @@
+#!/bin/bash
+# Signs a drafted release, so that every Yawn out there can install it. Run this yourself, on the Mac that has the key:
+#   scripts/sign-update.sh
+# It takes the version from app.conf, checks that GitHub built the draft's zip from the same code as that tag on this Mac,
+# signs it, and adds the signed feed to the draft. macOS asks for your keychain. Nobody sees anything before you press
+# Publish on GitHub.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+source "$root/scripts/app.conf"
+repo=starlit-sh/yawn tag=v$VERSION zip=Yawn-$VERSION.zip account=$BUNDLE_ID
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+stop() { echo "Stopped, nothing was uploaded: $*" >&2; exit 1; }
+trap 'stop "see above."' ERR
+
+# The backup of the secret key, by its name or by what is in it. Git's own files and downloaded packages are left out.
+found=$(cd "$root" && find . \( -name .git -o -name .build -o -name node_modules \) -prune -o -type f \( -name '*update-key*' \
+    -o -size -2 -exec grep -qxE '[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{128}' {} \; \) -print | head -1)
+[ -z "$found" ] || stop "$found looks like the secret key. Move it out of this folder, and never commit it."
+[ -n "$UPDATE_KEY" ] || stop "UPDATE_KEY in scripts/app.conf is empty."
+"$root/scripts/get-sparkle.sh"
+[ "$("$root/.build/sparkle/bin/generate_keys" --account "$account" -p)" = "$UPDATE_KEY" ] || stop "this Mac's key isn't the one in app.conf."
+
+echo "1. Getting the draft of $tag"
+[ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" = true ] || stop "there is no draft of $tag, or it is already published."
+gh release download "$tag" --repo "$repo" --pattern "$zip" --pattern "$zip.sha256" --dir "$work"
+
+echo "2. Checking that GitHub built it from $tag as it is on this Mac"
+# Anyone with the GitHub account could move the tag to other code, or have a machine of their own do the build.
+commit=$(git -C "$root" rev-parse --verify --quiet "$tag^{commit}") || stop "there is no tag $tag on this Mac."
+gh attestation verify "$work/$zip" --repo "$repo" --source-ref "refs/tags/$tag" --source-digest "$commit" \
+    --deny-self-hosted-runners --signer-workflow "$repo/.github/workflows/release.yml"
+"$root/scripts/check-app.sh" "$work/$zip" > "$work/report" || { grep FAIL "$work/report"; stop "the app isn't right."; }
+
+echo "3. Checking the helper's version"
+# Yawn only replaces the installed helper if the new one has a higher version.
+last=$(gh release list --repo "$repo" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')
+if [ -n "$last" ]; then
+    helper() { git -C "$root" show "$1:Sources/YawnHelper/Wire.swift" | sed -n 's/.*static let version: UInt64 = //p'; }
+    changed=$(git -C "$root" diff --name-only "$last" "$tag" -- Sources/YawnHelper)
+    new=$(helper "$tag") old=$(helper "$last")
+    [ -z "$changed" ] || [ "$new" -gt "$old" ] || stop "the helper changed since $last, but its version is still $old."
+fi
+
+echo "4. Signing"
+"$root/scripts/make-feed.sh" "$work/$zip" "https://github.com/$repo/releases/download/$tag/$zip" "$work/appcast.xml" --account "$account"
+gh release upload "$tag" "$work/appcast.xml" --repo "$repo" --clobber
+echo "Done. Look at the draft on GitHub, then press Publish."
