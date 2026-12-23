@@ -119,6 +119,8 @@ import YawnCore
             Shot(name: "Menu: sleep is off, failed", view: AnyView(MenuShot.view(SleepIsOffTests.off(trouble: .failed)))),
             Shot(name: "Menu: sleep is off, known", view: AnyView(MenuShot.view(SleepIsOffTests.off(known: true)))),
             Shot(name: "Menu: sleep is off, known, low battery", view: AnyView(MenuShot.view(SleepIsOffTests.off(.init(decision: .allowSleep(.batteryFloor), mac: .init(onBattery: true, batteryPercent: 9)), known: true)))),
+            Shot(name: "Menu: turned off", view: { let fake = SleepIsOffTests.off(.init(decision: .allowSleep(.turnedOff)), [.codex: .waiting]); fake.sleepIsOffElsewhere = false; return AnyView(MenuShot.view(fake)) }()),
+            Shot(name: "Menu: keyboard", view: { let stage = MenuShot.stage(SleepIsOffTests.off()); stage.select(-1); stage.select(-1); stage.select(-1); return AnyView(PopUpView(stage: stage)) }()),
             Shot(name: "Icons", view: AnyView(HStack(spacing: 12) {
                 ForEach([MenuBarArt.Face.work, .needs, .sleep, .problem], id: \.self) { Image(nsImage: MenuBarArt.image($0)) }
             }.padding(8))),

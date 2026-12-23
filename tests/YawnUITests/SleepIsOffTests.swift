@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 import YawnCore
 @testable import YawnUI
@@ -77,6 +78,9 @@ import YawnCore
                         status.questions = questions
                         let card = card(Self.off(status, steps, known: known, oldHelper: oldHelper))
                         #expect(!card.words.text.contains("goes to sleep") && card.words.text.contains("stays awake"), "\(card.words)")
+                        // 32 around the words of the one, 8 between them, and 8 around the other.
+                        let row = [card.main, card.later].compactMap { $0 }.map { ($0.title as NSString).size(withAttributes: [.font: NSFont.fat(14, 800)]).width + 24 }
+                        #expect(MenuCard.side + row.reduce(0, +) < card.width - card.reach - card.pillow * 0.36, "\(card.choices.map(\.title)) reach the pillow")
                         #expect(card.height < PopUpStage.size.height - 35, "\(card.height) \(card.words) \(card.choices.map(\.title))")
                     }
                 }

@@ -230,17 +230,17 @@ struct Choice<Value: Hashable>: View {
     }
 }
 
-/// Everything that isn't the one thing to press: white, with a black line around it.
-struct WhiteButton: ButtonStyle {
-    var height = 36.0, side = 16.0, size = 14.0
+/// In the menu, with a black line around it. White, except for the one thing to press.
+struct MenuButton: ButtonStyle {
+    var height = MenuCard.button, side = 16.0, size = 14.0
     /// Chosen with the arrow keys.
     var selected = false
-    var wide = false
+    var fill = Color.white, text = Color.black
 
     func makeBody(configuration: Configuration) -> some View { Face(style: self, configuration: configuration) }
 
     private struct Face: View {
-        let style: WhiteButton
+        let style: MenuButton
         let configuration: Configuration
         @Environment(\.colorScheme) private var scheme
         @Environment(\.isFocused) private var focused
@@ -254,13 +254,12 @@ struct WhiteButton: ButtonStyle {
                 .font(.fat(style.size * scale, 800))
                 .tracking(NSFont.fatTracking(style.size))
                 .lineLimit(1)
-                .foregroundStyle(.black)
+                .foregroundStyle(style.text)
                 .padding(.horizontal, style.side)
-                .frame(maxWidth: style.wide ? .infinity : nil)
                 .frame(height: style.height * scale)
-                .background(.white, in: Capsule(style: .circular))
+                .background(style.fill, in: Capsule(style: .circular))
                 .background { Capsule(style: .circular).fill(.black).padding(-4) }
-                .overlay { if style.selected || focused { Capsule(style: .circular).stroke(Sky(scheme).text, lineWidth: 3).padding(-8) } }
+                .overlay { if style.selected || focused { Capsule(style: .circular).stroke(Sky(scheme).text, lineWidth: 2.5).padding(-6.5) } }
                 .contentShape(Capsule(style: .circular))
                 .scaleEffect(still ? 1 : pressed ? 0.95 : hovering ? 1.04 : 1)
                 .opacity(still && pressed ? 0.7 : 1)

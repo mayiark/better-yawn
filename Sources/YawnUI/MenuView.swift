@@ -59,14 +59,17 @@ struct MenuCard: Equatable {
     var seat: Double { height / 2 + (extra == .battery ? 13 : 0) }
     static let room = 238.0, side = 26.0, top = 24.0, bottom = 24.0
     static let title = (size: 24.0, line: 26.0), text = (size: 14.5, line: 19.0)
-    static let gap = 6.0, mainHeight = 40.0, laterHeight = 20.0, otherHeight = 36.0, aboveMain = 14.0, aboveOthers = 18.0
+    static let gap = 6.0, button = 36.0, quiet = 20.0, aboveButtons = 14.0
+    /// Between two buttons, to the side and below. The black line around them and the keyboard's ring have to fit.
+    static let between = 12.0
 
     @MainActor private var measured: Double {
         func count(_ text: String, _ size: Double, _ weight: Int) -> Double {
             Double(Lines.lines(text, .fat(size, weight), NSFont.fatTracking(size), Self.room).count)
         }
         let words = count(words.title, Self.title.size, 900) * Self.title.line + Self.gap + count(words.text, Self.text.size, 650) * Self.text.line
-        let height = Self.top + words + (main == nil && later == nil ? 0 : Self.aboveMain + (main == nil ? Self.laterHeight : Self.mainHeight)) + Self.aboveOthers + Self.otherHeight + Self.bottom
+        let height = Self.top + words + Self.aboveButtons + (main == nil && later == nil ? 0 : (main == nil ? Self.quiet : Self.button) + Self.between)
+            + Self.button + Self.bottom
         return max(204, height)
     }
 
@@ -100,29 +103,16 @@ struct MenuCardView: View, @preconcurrency Equatable {
             Lines(card.words.title, MenuCard.title.size, 900, line: MenuCard.title.line, width: MenuCard.room)
                 .accessibilityAddTraits(.isHeader)
             Lines(card.words.text, MenuCard.text.size, 650, line: MenuCard.text.line, width: MenuCard.room).padding(.top, MenuCard.gap)
-            if card.main != nil || card.later != nil {
-                HStack(spacing: 14) {
-                    if let main = card.main {
-                        Button(main.title, action: main.press)
-                            .buttonStyle(FatButton(height: MenuCard.mainHeight, side: 18, size: 15, weight: 850,
-                                                   fill: card.face == .sleep ? Brand.yellow : .black, text: card.face == .sleep ? .black : .white))
-                            .modifier(Ring(shows: isSelected(main), distance: 5))
-                    }
-                    if let later = card.later {
-                        Button(later.title, action: later.press).buttonStyle(QuietButton(size: 14)).fixedSize()
-                            .padding(.leading, card.main == nil ? -4 : 0)       // in line with the words
-                            .modifier(Ring(shows: isSelected(later), distance: 3))
-                    }
-                }
-                .frame(height: card.main == nil ? MenuCard.laterHeight : MenuCard.mainHeight)
-                .padding(.top, MenuCard.aboveMain)
-            }
             Spacer(minLength: 0)
-            HStack(spacing: 14) {
-                ForEach(card.others, id: \.title) { choice in
-                    Button(choice.title, action: choice.press).buttonStyle(WhiteButton(selected: isSelected(choice)))
-                        .accessibilityAddTraits(isSelected(choice) ? .isSelected : [])
+            VStack(alignment: .leading, spacing: MenuCard.between) {
+                if card.main != nil || card.later != nil {
+                    HStack(spacing: MenuCard.between - 4) {     // the quiet one brings 4 itself
+                        if let main = card.main { button(main, isMain: true) }
+                        if let later = card.later { quiet(later) }
+                    }
+                    .frame(height: card.main == nil ? MenuCard.quiet : MenuCard.button)
                 }
+                HStack(spacing: MenuCard.between) { ForEach(card.others, id: \.title) { button($0) } }
             }
         }
         .foregroundStyle(card.face.text)
@@ -133,14 +123,18 @@ struct MenuCardView: View, @preconcurrency Equatable {
 
     private func isSelected(_ choice: MenuCard.Choice) -> Bool { selected.map { card.choices[$0] == choice } ?? false }
 
-    /// Around the button the keyboard is on.
-    private struct Ring: ViewModifier {
-        let shows: Bool, distance: Double
-        func body(content: Content) -> some View {
-            content
-                .overlay { if shows { Capsule(style: .circular).stroke(.foreground, lineWidth: 3).padding(-distance) } }
-                .accessibilityAddTraits(shows ? .isSelected : [])
-        }
+    private func button(_ choice: MenuCard.Choice, isMain: Bool = false) -> some View {
+        let isDark = card.face == .sleep
+        return Button(choice.title, action: choice.press)
+            .buttonStyle(MenuButton(selected: isSelected(choice), fill: !isMain ? .white : isDark ? Brand.yellow : .black, text: isMain && !isDark ? .white : .black))
+            .accessibilityAddTraits(isSelected(choice) ? .isSelected : [])
+    }
+
+    private func quiet(_ choice: MenuCard.Choice) -> some View {
+        Button(choice.title, action: choice.press).buttonStyle(QuietButton(size: 14)).fixedSize()
+            .overlay { if isSelected(choice) { Capsule(style: .circular).stroke(.foreground, lineWidth: 2.5).padding(-3) } }
+            .accessibilityAddTraits(isSelected(choice) ? .isSelected : [])
+            .padding(.leading, card.main == nil ? -4 : 0)       // in line with the words
     }
 }
 
