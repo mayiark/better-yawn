@@ -103,6 +103,21 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
         #expect(look(asked + [event("PermissionRequest", 20, by: "one"), event("PostToolBatch", 30)]).asked == 20)
     }
 
+    /// The agent was killed while a subagent asked, and the chat goes on in a new process.
+    @Test func questionsEndWithTheirProcess() {
+        func later(_ name: String, _ seconds: Double, pid: pid_t?) -> AgentEvent {
+            var event = event(name, seconds)
+            event.pid = pid; event.started = pid.map { _ in 1 }
+            return event
+        }
+        var old = event("ToolRequest", 10, by: "one")
+        old.pid = 6
+        #expect(look([old, event("PostToolBatch", 30)]) == (nil, true))
+        #expect(look([old, event("PermissionRequest", 30)]) == (30, false))
+        #expect(look([event("PermissionRequest", 10), later("RequestReminder", 16, pid: nil)]).asked == 10, "the process wasn't found")
+        #expect(look([later("PermissionRequest", 10, pid: nil), event("PostToolBatch", 30, by: "one")]).asked == 10)
+    }
+
     /// One that works on in the background may ask after the chat's reply. The reply says if none is left.
     @Test func afterTheReply() {
         var reply = event("Stop", 20)

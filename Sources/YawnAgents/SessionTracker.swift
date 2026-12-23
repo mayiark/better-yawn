@@ -124,7 +124,9 @@ struct SessionTracker {
     static func turnIsOpen(_ events: [AgentEvent]) -> Bool { replay(events.sorted { $0.awake < $1.awake }).map { !$0.over } ?? false }
 
     /// What a session's events add up to. Nil when it has ended.
-    private static func replay(_ events: [AgentEvent]) -> State? {
+    private static func replay(_ all: [AgentEvent]) -> State? {
+        // An agent that was killed left its events behind, and the chat may go on in a new process. Not every event has one.
+        let last = all.last!, events = all.filter { $0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started) }
         var working: Bool?, turnOver = false, now = State(since: events[0].moment)
         func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells }
         for e in events {
