@@ -83,15 +83,17 @@ public enum Heat: Int, Codable, Comparable, Sendable {
 public struct MacState: Equatable, Sendable {
     /// Nil too at a desk with an external display, whatever the lid does.
     public var lidClosedSince: Date?
+    /// There is a lid, and it can be closed now.
+    public var lidIsOpen: Bool
     public var onBattery: Bool
     public var batteryPercent: Int
     public var heat: Heat
     /// When the screen last turned on, which means someone is at the Mac. It stays off when the Mac wakes by itself.
     public var screenOnSince: Date?
-    public init(lidClosedSince: Date? = nil, onBattery: Bool = false, batteryPercent: Int = 100, heat: Heat = .normal,
+    public init(lidClosedSince: Date? = nil, lidIsOpen: Bool = true, onBattery: Bool = false, batteryPercent: Int = 100, heat: Heat = .normal,
                 screenOnSince: Date? = nil) {
-        self.lidClosedSince = lidClosedSince; self.onBattery = onBattery; self.batteryPercent = batteryPercent; self.heat = heat
-        self.screenOnSince = screenOnSince
+        self.lidClosedSince = lidClosedSince; self.lidIsOpen = lidIsOpen; self.onBattery = onBattery; self.batteryPercent = batteryPercent
+        self.heat = heat; self.screenOnSince = screenOnSince
     }
 }
 

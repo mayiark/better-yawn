@@ -187,13 +187,14 @@ extension YawnStatus {
         switch reason {
         case .batteryFloor, .heat: words.text = "\(words.title). \(words.text)"
         case .turnedOff: break
-        case .agentsDone, .yawnFailed, .choseSleep: words = .init(title: "", text: Self.usual)
+        case .agentsDone, .yawnFailed, .choseSleep: words = .init(title: "", text: usual)
         }
         words.title = waiting
         return words
     }
 
-    private static let usual = "Your Mac goes to sleep when you close the lid."
+    /// At a desk the lid may be closed already, and some Macs have none.
+    private var usual: String { mac.lidIsOpen ? "Your Mac goes to sleep when you close the lid." : "Your Mac goes to sleep as usual." }
 
     private func words(_ settings: YawnSettings) -> MenuWords {
         let early = "Your Mac went to sleep early", awake = "Your Mac is staying awake"
@@ -223,7 +224,7 @@ extension YawnStatus {
         case .heat: return .init(title: early, text: "It got too hot.", extra: .heat)
         case .yawnFailed: return .init(title: early, text: Self.failed)
         case .agentsDone, .turnedOff, .choseSleep, nil:
-            return .init(title: "No agents are working", text: Self.usual)
+            return .init(title: "No agents are working", text: usual)
         }
     }
 

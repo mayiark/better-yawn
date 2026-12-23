@@ -118,11 +118,12 @@ private final class Watcher: @unchecked Sendable {
 
     private func check() {
         guard !stopped else { return }
-        let power = Reading.power()
+        let power = Reading.power(), lid = Reading.lid()
         let state = MacState(
             lidClosedSince: Reading.lidClosedSince(
-                closed: Reading.lid() == true, externalDisplay: Reading.hasExternalDisplay(),
+                closed: lid == true, externalDisplay: Reading.hasExternalDisplay(),
                 before: last?.lidClosedSince, now: Date()),
+            lidIsOpen: lid == false,
             onBattery: power.onBattery, batteryPercent: power.percent, heat: Heat(ProcessInfo.processInfo.thermalState),
             screenOnSince: screenOnSince)
         guard state != last else { return }

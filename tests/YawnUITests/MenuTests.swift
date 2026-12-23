@@ -91,6 +91,16 @@ import YawnCore
         #expect(YawnStatus(lastSleep: .agentsDone).menuWords(.init()).title == "No agents are working")
     }
 
+    /// At a desk with an external display the lid is closed and the Mac goes on. Others have no lid.
+    @Test func onlyMentionsALidThatCanBeClosed() {
+        for (lidIsOpen, text) in [(true, "Your Mac goes to sleep when you close the lid."), (false, "Your Mac goes to sleep as usual.")] {
+            var status = YawnStatus(mac: .init(lidIsOpen: lidIsOpen))
+            #expect(status.menuWords(.init()) == .init(title: "No agents are working", text: text))
+            status.questions = [question(.claude)]
+            #expect(status.menuWords(.init()) == .init(title: "Claude Code is waiting for you", text: text))
+        }
+    }
+
     private func controller(_ status: YawnStatus = .init(), _ steps: [SetupStep: StepState] = [:]) -> FakeController {
         FakeController(status: status, steps: Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .done) }).merging(steps) { $1 })
     }
