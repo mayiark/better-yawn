@@ -1,1 +1,433 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Yawn</title><p>Yawn keeps your closed MacBook awake while Claude Code or Codex works.</p></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yawn wakes your MacBook from your iPhone</title>
+<meta name="description" content="Wake your closed MacBook from your iPhone. It stays awake while Claude Code or Codex works, then goes back to sleep. Free and open source.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffdf6b" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512' stroke='%23000' stroke-linecap='round' stroke-linejoin='round'><path stroke='none' d='M512 256L512 335.9C512 386.6 512 412 503.4 439.3C492.5 469.1 469.1 492.5 439.3 503.4C412 512 386.6 512 335.9 512L176.1 512C125.4 512 100 512 72.7 503.4C42.9 492.5 19.5 469.1 8.6 439.3C0 412 0 386.6 0 335.9L0 176.1C0 125.4 0 100 8.6 72.7C19.5 42.9 42.9 19.5 72.7 8.6C100 0 125.4 0 176.1 0L335.9 0C386.6 0 412 0 439.3 8.6C469.1 19.5 492.5 42.9 503.4 72.7C512 100 512 125.4 512 176.1Z'/><path stroke='none' fill='%23fff' d='M267.1 116.8C274.9 116.7 291.3 116.3 297.4 120.6C301.5 123.6 308.8 136 312 140.9C322.8 157.6 316.6 162.2 314.3 180.3C310.6 208.9 333.7 230.1 362.4 224.2C379.6 220.6 384.5 214.7 401 223.8C415.6 231.9 427.5 239.2 445.1 232.7C458.2 227.8 468.3 212.4 472.9 245.6C478.3 283 459.5 304.9 468.7 332.7C473.2 346.5 484.7 359.2 473.8 374.2C463.4 388.5 447.1 382.7 431.6 383.5C401.5 385.1 366.6 403.6 337.6 414C280.8 434.3 239.8 434.3 181.1 425.8C150.8 421.3 128.2 417 98.2 426.5C86.8 430.1 75.7 431.8 66.6 421.7C50.6 403.7 72.8 389 59.2 356.2C51.4 337.3 43.5 327.9 39.6 305.8C32.3 265 53.9 243.5 42.4 212.9C37.7 200.3 27.8 188 38.2 173.9C48.7 159.6 64.9 165.4 80.4 164.5C110.6 162.9 145.8 144.3 174.9 133.9C205.4 123 234.7 117.2 267.1 116.8Z'/><path stroke-width='36.6' fill='none' d='M128 310.9Q164.6 384 201.1 310.9M274.3 310.9Q310.9 384 347.4 310.9'/><path stroke-width='74' paint-order='stroke' fill='%23ffdf6b' d='M397 61.5C401.4 55.9 409.5 54.9 415.2 59.3C416.8 60.6 418 62.1 418.9 64L428 84.8C432 93.9 439.5 101 448.9 104.4L470.2 112C476.8 114.5 480.2 122 477.8 128.6C477 130.5 475.9 132.3 474.4 133.6L457.5 148.8C450.1 155.3 445.7 164.6 445.4 174.5L444.7 197.3C444.3 204.4 438.3 209.9 431.1 209.6C429.1 209.5 427.3 208.9 425.6 208L405.9 196.5C397.3 191.5 387 190.3 377.5 193.1L355.6 199.3C348.8 201.2 341.7 197.2 339.8 190.3C339.3 188.4 339.2 186.4 339.6 184.5L344.5 162.3C346.6 152.5 344.5 142.4 338.8 134.1L326.1 115.3C322.3 109.3 323.9 101.3 329.9 97.4C331.6 96.4 333.4 95.7 335.4 95.4L358 93C367.8 92.1 377 87.1 383.2 79.4Z'/></svg>">
+<style>
+:root {
+  --page: #ffdf6b;
+  --ink: #000;
+  --star: #ff5d8f;
+  --button: #000;
+  --on-button: #fff;
+  --outline: max(5px, .62vh);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #000;
+    --ink: #fff;
+    --star: #ffdf6b;
+    --button: #ffdf6b;
+    --on-button: #000;
+    --outline: 0px;
+  }
+}
+
+* { box-sizing: border-box; margin: 0 }
+html { background: var(--page); -webkit-text-size-adjust: 100% }
+body {
+  --u: min(1.12vh, .615vw);  /* Everything grows with the window. */
+  --column: calc(70 * var(--u));
+  --side: max(5vw, calc(50vw - 82 * var(--u)));
+  min-height: 100vh;
+  padding: 0 calc(var(--side) - 1vw) 0 var(--side);
+  display: grid;
+  grid-template: ".     scene" 1fr
+                 "words scene" auto
+                 "get   scene" auto
+                 ".     scene" 1fr / var(--column) auto;
+  justify-content: space-between;
+  color: var(--ink);
+  font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  font-weight: 600;
+  -webkit-font-smoothing: antialiased;
+}
+:focus-visible { outline: 4px solid var(--ink); outline-offset: 4px; border-radius: 8px }
+
+.words { grid-area: words }
+h1 {
+  margin-left: -.026em;
+  font-size: calc(28.4 * var(--u));
+  font-weight: 900;
+  line-height: .74;
+  letter-spacing: -.03em;
+}
+.slogan {
+  margin-top: calc(4.1 * var(--u));
+  font-size: calc(5.1 * var(--u));
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+}
+.about {
+  margin-top: calc(2.4 * var(--u));
+  font-size: clamp(16px, calc(2.4 * var(--u)), 29px);
+  line-height: 1.4;
+  letter-spacing: -.005em;
+  text-wrap: balance;
+}
+
+.get { grid-area: get }
+.install {
+  display: flex;
+  align-items: center;
+  height: clamp(50px, calc(7.6 * var(--u)), 90px);
+  margin: calc(3.9 * var(--u)) var(--outline) 0;
+  padding: 0 6px 0 clamp(20px, calc(3 * var(--u)), 34px);
+  border-radius: 99px;
+  background: #fff;
+  color: #000;
+  box-shadow: 0 0 0 var(--outline) #000;
+}
+code {
+  flex: 1;
+  font: 600 clamp(11px, calc(1.78 * var(--u)), 20px)/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: -.02em;
+}
+code span { white-space: nowrap }
+button {
+  min-width: 5.4em;
+  height: calc(100% - 12px);
+  border: 0;
+  border-radius: 99px;
+  background: var(--button);
+  color: var(--on-button);
+  font-family: inherit;
+  font-size: clamp(15px, calc(2.1 * var(--u)), 24px);
+  font-weight: 850;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform .3s cubic-bezier(.3, 1.8, .5, 1);
+}
+button:hover { transform: scale(1.04) }
+button:active { transform: scale(.95) }
+button:focus-visible { outline-color: var(--on-button); outline-offset: -9px; border-radius: 99px }
+.links {
+  display: flex;
+  gap: calc(3.4 * var(--u));
+  margin-top: calc(3.6 * var(--u));
+  font-size: clamp(16px, calc(2.4 * var(--u)), 29px);
+  font-weight: 750;
+}
+a { color: inherit; text-decoration-thickness: .12em; text-underline-offset: .24em }
+.needs {
+  margin-top: calc(2.6 * var(--u));
+  font-size: clamp(14px, calc(1.85 * var(--u)), 22px);
+  line-height: 1;
+  text-wrap: balance;
+}
+
+svg {
+  grid-area: scene;
+  align-self: center;
+  height: calc(65.5 * var(--u));
+  margin-bottom: calc(2.4 * var(--u));
+  overflow: visible;
+  stroke: #000;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  paint-order: stroke;  /* The black outline goes behind each shape. */
+}
+svg text { font-weight: 850 }
+.star { fill: var(--star); stroke-width: 36 }
+g:not(.done) > .check, .done > .prompt { display: none }
+
+@media (max-width: 1040px), (max-aspect-ratio: 1/1) {
+  body {
+    --u: 1.12vw;
+    padding: 40px max(24px, 6vw) 48px;
+    grid-template: "words" auto
+                   "scene" auto
+                   "get"   auto / 100%;
+    align-content: start;
+  }
+  h1 { font-size: 35.8vw }
+  .slogan { margin-top: max(26px, 5vw); font-size: 6.3vw }
+  .about { margin-top: max(16px, 2.6vw); font-size: clamp(17px, 3.2vw, 27px) }
+  svg { justify-self: center; width: min(92%, 640px); height: auto; margin: 24px 0 0 }
+  .install { height: 68px; margin-top: 32px; padding-left: 22px }
+  code { font-size: clamp(11px, 2.75vw, 17px) }
+  button { min-width: 4.4em; font-size: 18px }
+  .links { gap: 26px; margin-top: 28px; font-size: 18px }
+  .needs { margin-top: 20px; font-size: 15px; line-height: 1.4 }
+}
+
+/* On a phone or tablet there is nothing to install, so GitHub is the button. */
+@media (max-width: 600px), (hover: none) and (pointer: coarse) {
+  .install, .download { display: none }
+  .github {
+    flex: 1;
+    padding: 1em;
+    border-radius: 99px;
+    background: var(--button);
+    color: var(--on-button);
+    font-weight: 850;
+    line-height: 1;
+    text-align: center;
+    text-decoration: none;
+  }
+}
+
+@media (max-width: 600px) {
+  body {
+    padding: 18px 24px 40px;
+    grid-template: "words" auto
+                   "scene" auto
+                   "about" auto
+                   "get"   auto / 100%;
+  }
+  .words { display: contents }
+  h1 { grid-area: words; font-size: calc((100vw - 48px) * .4065) }
+  .slogan { grid-area: words; margin-top: calc((100vw - 48px) * .345); font-size: calc((100vw - 48px) * .0725) }
+  .about { grid-area: about; margin-top: 8px; font-size: 17px; line-height: 1.36 }
+  svg { width: calc(100vw - 16px); margin: -5px -16px 0 }
+  .left { transform: translate(-112px, -24px) rotate(-5deg) scale(.58) }
+  .right { transform: translate(5px, -20px) rotate(5deg) scale(.58) }
+  #claude text, #codex text { font-size: 24px }
+  .links { margin-top: 14px; font-size: 19px }
+  .github { padding: .9em }
+  .needs { margin-top: 18px; text-align: center }
+}
+</style>
+</head>
+<body>
+
+<div class="words">
+  <h1>Yawn</h1>
+  <p class="slogan">Vibe code anywhere, anytime</p>
+  <p class="about">Wake your closed MacBook from your iPhone, wherever you are. It stays awake while Claude Code or Codex works, then goes back to sleep.</p>
+</div>
+
+<svg viewBox="-196 -326 426 382" aria-hidden="true">
+  <defs><path id="star" d="M-6.4 -72.9C-0.7 -80.1 10.5 -78.8 14.4 -70.6L23.1 -50.7C26.9 -42.1 34.1 -35.4 43.0 -32.1L63.2 -24.8C71.8 -21.6 74.0 -10.4 67.3 -4.2L51.2 10.1C44.2 16.4 40.0 25.3 39.6 34.7L38.9 56.4C38.5 65.5 28.7 70.9 20.8 66.6L2.1 55.7C-6.1 50.9 -15.9 49.7 -25.0 52.4L-45.8 58.3C-54.6 60.7 -62.9 53.1 -61.1 44.1L-56.4 23.1C-54.4 13.8 -56.4 4.1 -61.8 -3.8L-73.9 -21.7C-78.8 -29.3 -74.1 -39.5 -65.1 -40.6L-43.7 -43.0C-34.2 -43.8 -25.5 -48.5 -19.6 -55.9Z"/></defs>
+  <g id="laptop">
+    <path fill="#fff" stroke-width="28" d="M-147.99 2.17A20 20 0 0 1 -131.87 -6L131.87 -6A20 20 0 0 1 147.99 2.17L161.68 20.83A12 12 0 0 1 164 27.93L164 33A9 9 0 0 1 155 42L-155 42A9 9 0 0 1 -164 33L-164 27.93A12 12 0 0 1 -161.68 20.83Z"/>
+    <path stroke-width="7" d="M-164 24H164"/>
+    <path stroke="none" d="M-34 24L34 24L31.91 29.73A8 8 0 0 1 24.4 35L-24.4 35A8 8 0 0 1 -31.91 29.73Z"/>
+  </g>
+  <g transform="translate(-12 -24)"><g id="yawn"><g transform="scale(.74) translate(-256 -433)" stroke-width="36">
+    <path fill="#fff" d="M47.5 291.3C45.9 318.0 53.4 332.1 64.2 355.3C73.0 374.2 72.9 380.6 69.5 400.8C66.5 418.5 75.5 432.8 94.6 431.3C99.4 430.9 105.9 428.5 110.8 427.3C143.5 419.1 174.6 427.9 207.3 431.3C267.7 437.7 305.3 428.5 360.8 405.9C381.0 397.7 402.9 388.2 425.0 388.1C440.3 388.0 458.7 391.7 465.1 372.6C469.1 360.7 460.2 348.7 456.9 337.5C451.3 318.7 459.6 300.3 461.6 281.4C462.5 273.0 463.4 239.9 452.4 238.6C444.7 237.7 434.7 245.0 426.9 246.1C403.4 249.4 392.9 228.6 373.0 232.1C356.2 235.1 344.3 242.0 327.5 231.8C312.9 222.9 308.0 207.5 310.9 191.2C314.0 173.1 316.5 169.6 305.8 153.0C295.7 137.2 292.9 134.3 273.6 134.0C219.3 133.3 186.8 146.5 137.7 166.0C118.0 173.8 100.9 180.0 79.3 179.3C65.6 178.8 51.2 177.9 45.0 193.4C39.6 206.9 49.8 218.7 53.0 231.7C57.9 250.9 48.7 271.3 47.5 291.3Z"/>
+    <g transform="translate(395 156)"><use id="shine" class="star" href="#star"/></g>
+    <g transform="translate(176 320)"><g class="eye" transform="rotate(-7)"><path d="M-16 0C-16 37 16 37 16 0C16 -37 -16 -37 -16 0Z"/><circle fill="#fff" stroke="none" cx="8" cy="-16" r="11"/></g></g>
+    <g transform="translate(310 303)"><g class="eye" transform="rotate(-7)"><path d="M-16 0C-16 37 16 37 16 0C16 -37 -16 -37 -16 0Z"/><circle fill="#fff" stroke="none" cx="8" cy="-16" r="11"/></g></g>
+  </g></g></g>
+  <g class="left" transform="translate(-104 -27) rotate(-5) scale(.46)"><g id="claude">
+    <rect fill="#ff5d8f" stroke-width="28" x="-82" y="-58" width="164" height="116" rx="32"/>
+    <g class="prompt" fill="none" stroke-width="15"><path d="M-30 -34L-8 -14L-30 6"/><path class="cursor" d="M10 8H34"/></g>
+    <path class="check" fill="none" stroke-width="18" d="M-28 -10L-6 12L32 -32"/>
+    <text stroke="none" y="41" text-anchor="middle" font-size="22">Claude Code</text>
+  </g></g>
+  <g class="right" transform="translate(-8 -24) rotate(5) scale(.46)"><g id="codex">
+    <rect fill="#fff" stroke-width="28" x="-82" y="-58" width="164" height="116" rx="32"/>
+    <g class="prompt" fill="none" stroke-width="15"><path d="M-30 -34L-8 -14L-30 6"/><path class="cursor" d="M10 8H34"/></g>
+    <path class="check" fill="none" stroke-width="18" d="M-28 -10L-6 12L32 -32"/>
+    <text stroke="none" y="41" text-anchor="middle" font-size="22">Codex</text>
+  </g></g>
+  <g class="phone" transform="translate(158 -52) rotate(7) scale(1.12)">
+    <rect fill="#fff" stroke-width="26" x="-46" y="-88" width="92" height="176" rx="24"/>
+    <rect stroke="none" x="-15" y="-76" width="30" height="9" rx="4.5"/>
+    <g transform="translate(0 -12) scale(.41)"><use id="button" class="star" href="#star"/></g>
+    <text stroke="none" y="52" text-anchor="middle" font-size="15">Wake Mac</text>
+  </g>
+  <use id="signal" class="star" href="#star" style="display: none"/>
+</svg>
+
+<div class="get">
+  <div class="install"><code>curl -fsSL <span>https://getyawn.dev/install | bash</span></code><button aria-live="polite">Copy</button></div>
+  <p class="links"><a class="download" href="https://github.com/starlit-sh/yawn/releases/latest">Download</a><a class="github" href="https://github.com/starlit-sh/yawn">GitHub</a></p>
+  <p class="needs">Free and open source. macOS&nbsp;14 or newer, Apple&nbsp;silicon.</p>
+</div>
+
+<script>
+"use strict";
+const $ = (selector) => document.querySelector(selector);
+
+const copy = $("button");
+copy.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("code").textContent);
+  } catch {
+    return getSelection().selectAllChildren($("code"));
+  }
+  copy.textContent = "Copied";
+  clearTimeout(copy.timer);
+  copy.timer = setTimeout(() => copy.textContent = "Copy", 1600);
+});
+
+// The picture: the button on the iPhone sends a star to Yawn, who wakes up.
+// While Claude Code and Codex work, their stars keep Yawn awake. When no more come, Yawn falls asleep.
+// Everything that moves hangs on a spring, like in the app.
+const spring = (x, stiffness, damping) => ({ x, to: x, speed: 0, stiffness, damping });
+const awake = { stiffness: 320, damping: 24 }, drowsy = { stiffness: 60, damping: 15 };
+let eyes, squash, jump, tilt, lookX, lookY, claude, codex, button, shine, springs;
+let time, scene, round, flight, sender;
+
+const senders = {
+  "#button": { fill: "var(--star)", size: [.45, .74], bend: [74, -44], top: 0 },
+  "#claude": { fill: "#ff5d8f", size: [.24, .34], bend: [-70, -75], top: -58 },
+  "#codex": { fill: "#fff", size: [.24, .34], bend: [-64, -26], top: -58 },
+};
+const works = [[2.5, "#claude"], [3.2, "#codex"], [3.9, "#claude"], [4.6, "#codex"], [5.6, "#codex"]];
+const story = [
+  [.3, () => { button.speed = -9; }],
+  [.4, () => send("#button")],
+  [.9, () => {
+    stayAwake();
+    tilt.to = squash.to = 0;
+    squash.speed = -2.2;
+    jump.speed = -260;
+    shine.speed = 7;
+    look(.7, .5);
+  }],
+  [1.8, () => { claude.to = 1; look(-.4, .5); }],
+  [2, () => { codex.to = 1; }],
+  ...works.flatMap(([at, agent]) => [
+    [at, () => { send(agent); look(agent === "#claude" ? -.7 : .1, .5); }],
+    [at + .5, () => { stayAwake(); shine.speed = 5; }],
+    [at + .7, () => getSleepy(.68)],
+  ]),
+  [4.9, () => finish(claude)],
+  [6.4, () => finish(codex)],
+  [7.4, () => { claude.to = codex.to = 0; look(0, 0); }],
+  [7.7, () => {
+    getSleepy(0);
+    tilt.to = -2.5;
+    squash.to = .03;
+    squash.speed = .5;
+  }],
+];
+const length = 10.2, rounds = 4, rest = 2.4;  // The last round stops while both work. Yawn goes on breathing and blinking.
+
+function send(from) { sender = from; flight = 0; }
+
+function stayAwake() { Object.assign(eyes, awake, { to: 1 }); }
+
+function getSleepy(open) { Object.assign(eyes, drowsy, { to: open }); }
+
+function look(x, y) { lookX.to = x; lookY.to = y; }
+
+function finish(card) { card.done = true; card.speed = 3.2; }
+
+function reset() {
+  springs = [
+    eyes = spring(0, drowsy.stiffness, drowsy.damping),
+    squash = spring(.03, 260, 13),
+    jump = spring(0, 150, 17),
+    tilt = spring(-2.5, 60, 11),
+    lookX = spring(0, 120, 18),
+    lookY = spring(0, 120, 18),
+    claude = spring(0, 190, 18),
+    codex = spring(0, 190, 18),
+    button = spring(1, 420, 20),
+    shine = spring(1, 220, 12),
+  ];
+  time = scene = round = 0;
+  flight = Infinity;
+  sender = "#button";
+  claude.done = codex.done = false;
+}
+
+function step(seconds) {
+  time += seconds;
+  flight += seconds;
+  if (round < rounds - 1 || scene < rest) {
+    const before = scene;
+    scene += seconds;
+    for (const [at, happens] of story) if (at >= before && at < scene) happens();
+    if (scene >= length) { scene = 0; round++; claude.done = codex.done = false; }
+  }
+  for (const s of springs) {
+    s.speed += (s.stiffness * (s.to - s.x) - s.damping * s.speed) * seconds;
+    s.x += s.speed * seconds;
+  }
+}
+
+function draw() {
+  const isAwake = eyes.to > 0;
+  const breath = Math.sin(time * (isAwake ? 1.7 : 1.25));
+  const blink = (time + 1) % 4.3;  // The first .2 seconds of these close and open the eyes.
+  const open = eyes.x * (isAwake && blink < .2 ? Math.abs(blink - .1) / .1 : 1);
+  const flat = squash.x - breath * (isAwake ? .012 : .018);
+  $("#yawn").setAttribute("transform", `translate(0 ${jump.x}) rotate(${tilt.x}) scale(${1 + flat * .7} ${1 - flat})`);
+  $("#shine").setAttribute("transform", `rotate(${breath * 4}) scale(${shine.x})`);
+  $("#button").setAttribute("transform", `rotate(${breath * 3}) scale(${button.x})`);
+  for (const eye of document.querySelectorAll(".eye")) {
+    const [lid, glint] = eye.children;
+    eye.setAttribute("transform", `translate(${lookX.x * open * 9} ${lookY.x * open * 8}) rotate(-7)`);
+    lid.setAttribute("d", eyeShape(open));
+    glint.setAttribute("cx", 8 + lookX.x * 3);
+    glint.setAttribute("cy", -16 + lookY.x * 3);
+    glint.setAttribute("r", 11 * Math.min(1, Math.max(0, open * 2 - 1)));
+  }
+  for (const [id, card] of [["#claude", claude], ["#codex", codex]]) {
+    $(id).setAttribute("transform", `scale(${card.x})`);
+    $(id).style.display = card.x > .03 ? "" : "none";
+    $(id).classList.toggle("done", card.done);
+  }
+  $("#claude .cursor").style.opacity = Math.sin(time * 7) < -.2 ? 0 : 1;
+  $("#codex .cursor").style.opacity = Math.sin(time * 7 + 2) < -.2 ? 0 : 1;
+
+  // A star leaves its sender in an arc and lands on Yawn's own star.
+  const way = flight / .5;
+  $("#signal").style.display = way < 1 ? "" : "none";
+  if (way < 1) {
+    const { fill, size, bend, top } = senders[sender];
+    const along = leap(way), arc = Math.sin(along * Math.PI);
+    const from = place($(sender), top), to = place($("#shine"), 0);
+    const x = from.x + (to.x - from.x) * along + bend[0] * arc, y = from.y + (to.y - from.y) * along + bend[1] * arc;
+    $("#signal").style.fill = fill;
+    $("#signal").setAttribute("transform", `translate(${x} ${y}) rotate(${along * 216}) scale(${size[0] + (size[1] - size[0]) * along * along})`);
+  }
+}
+
+// Where a point on an element's middle line is in the picture.
+function place(element, y) {
+  return new DOMPoint(0, y).matrixTransform($("svg").getScreenCTM().inverse().multiply(element.getScreenCTM()));
+}
+
+// From 0 to 1: the star pulls back a little, shoots off and lands with speed.
+function leap(way) {
+  if (way < .25) return -.06 * Math.sin(way / .25 * Math.PI) ** 2;
+  const rest = (way - .25) / .75;
+  return rest * rest * (2.4 - 1.4 * rest);
+}
+
+// Closed, an eye is a fat curve. Opening lifts the upper lid until it's a tall oval.
+function eyeShape(open) {
+  const o = Math.min(1.15, Math.max(0, open));
+  const side = 38 - 22 * o, bottom = 30 + 7 * o, top = bottom - 74 * o, curve = side * (.72 + .28 * o);
+  return `M${-side} 0C${-curve} ${bottom} ${curve} ${bottom} ${side} 0C${curve} ${top} ${-curve} ${top} ${-side} 0Z`;
+}
+
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let last;
+function frame(now) {
+  if (reducedMotion.matches) return;
+  // Small steps keep the springs steady. After a pause, such as a hidden tab, the picture goes on where it was.
+  for (let left = Math.min(.05, (now - (last ?? now)) / 1000); left > 1e-6; left -= 1 / 120) step(Math.min(left, 1 / 120));
+  last = now;
+  draw();
+  requestAnimationFrame(frame);
+}
+function start() {
+  last = undefined;
+  reset();
+  if (reducedMotion.matches) {  // One picture that tells it: the star on its way, Yawn awake, and both at work.
+    while (time < 2.45) step(1 / 120);
+    flight = .35;
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+reducedMotion.addEventListener("change", start);
+start();
+</script>
+</body>
+</html>
