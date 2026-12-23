@@ -25,10 +25,11 @@ struct QRCode: View {
         guard let image = filter.outputImage else { return nil }
         let side = Int(image.extent.width)
         guard side > 0 else { return nil }
-        var pixels = [UInt8](repeating: 0, count: side * side)
+        // Four bytes for each dot. With one, macOS 15 fills in nothing and the whole code would be black.
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
         CIContext(options: [.useSoftwareRenderer: true, .workingColorSpace: NSNull()])
-            .render(image, toBitmap: &pixels, rowBytes: side, bounds: image.extent, format: .R8, colorSpace: nil)
-        return Grid(side: side, dark: pixels.map { $0 < 128 })
+            .render(image, toBitmap: &pixels, rowBytes: side * 4, bounds: image.extent, format: .RGBA8, colorSpace: nil)
+        return Grid(side: side, dark: (0..<side * side).map { pixels[$0 * 4] < 128 })
     }
 
     var body: some View {
