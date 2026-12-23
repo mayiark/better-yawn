@@ -1036,6 +1036,24 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.problem?.contains("can't check") == true && w.yawn.status.lastSleep == .yawnFailed)
     }
 
+    /// The blocker would have told soon why it says no, so later it must be something else.
+    @Test func nothingIsBlamedForLong() async {
+        let w = await World()
+        w.yawn.settings.heatLimit = .critical
+        w.change { $0.heat = .serious }
+        w.blocker.refuses = true
+        await w.agent(.working)
+        await w.wait(70)
+        #expect(w.yawn.status.problem?.contains("it got too hot") == true)
+        await w.wait(120)
+        #expect(w.yawn.status.problem?.contains("can't check") == true)
+        // The news may be late again after a sleep.
+        w.clock.nap(3600)
+        w.change { $0.onBattery.toggle() }
+        await w.settle()
+        #expect(w.yawn.status.problem?.contains("it got too hot") == true)
+    }
+
     /// It charged while the Mac slept. A wake in between may last only seconds.
     @Test(arguments: [true, false]) func aChargedBatteryIsTriedAtOnce(lidClosed: Bool) async {
         let w = await World()
@@ -1116,6 +1134,19 @@ private struct FakeSensors: MacSensing {
         await w.wait(75)
         #expect(w.yawn.status.problem == nil && w.clock.waiting == 0, "nothing ticks any more")
         #expect(w.blocker.calls.last == .release)
+    }
+
+    /// It answers all the time and still wouldn't hold.
+    @Test func aRefusalForNoKnownReasonIsNotOverUntilItHolds() async {
+        let w = await World()
+        w.blocker.refuses = true
+        await w.agent(.working)
+        await w.agent(nil)
+        await w.wait(600)
+        #expect(w.yawn.status.problem?.contains("can't check") == true && w.clock.waiting == 0, "nor is there anything to ask")
+        w.blocker.refuses = false
+        await w.agent(.working)
+        #expect(w.yawn.status.problem == nil)
     }
 
     /// No answer about it makes the problem go away and come back while an agent works.
