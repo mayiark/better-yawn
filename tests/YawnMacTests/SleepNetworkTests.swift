@@ -20,7 +20,8 @@ import Testing
         guard let own = entry.pointee.ifa_addr, [AF_INET, AF_INET6].contains(Int32(own.pointee.sa_family)) else { continue }
         var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
         guard getnameinfo(own, socklen_t(own.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-        let address = String(cString: text), name = String(cString: entry.pointee.ifa_name)
+        let address = String(decoding: text.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        let name = String(cString: entry.pointee.ifa_name)
         guard !address.contains("%") else { continue }    // never leads to the internet
         #expect(SleepNetwork.interfaces(with: address).contains(name))
         #expect(SleepNetwork.isWithoutWiFi(connectionFrom: address) == !SleepNetwork.wiFi.contains(name), "on \(name)")
