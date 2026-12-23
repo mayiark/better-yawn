@@ -1,0 +1,44 @@
+# Contributing
+
+You need an Apple Silicon Mac with macOS 14 or newer and Xcode 27. Older Xcode versions aren't tested. Some tests also need Node 24.
+
+## Build and try
+
+    swift build
+    YAWN_DEMO=1 swift run Yawn    # the demo: nothing real happens, your Mac and your agents' settings stay as they are
+    scripts/make-app.sh           # the real app, in .build/package/Yawn.app
+
+Only `make-app.sh` downloads something: Sparkle, which installs updates. It checks that it's the right file.
+
+## Test
+
+    swift test                                       # needs Node
+    node --test tests/*/*.test.mjs                   # the tools in tests/
+    (cd iphone && python3 -m unittest test_shortcuts)
+
+The server and the website also need Cloudflare's own test program, so run `npm ci` in `relay/` once:
+
+    (cd relay && npm ci && npm test)
+    node --test website/test/website.test.mjs
+
+GitHub runs all of these on pull requests, except the website's tests.
+
+## Folders
+
+- `Sources/Yawn`: the app. `Sources/YawnUI`: menu bar, setup and settings.
+- `Sources/YawnCore`: the rules for when the Mac stays awake, with no side effects.
+- `Sources/YawnAgents`: whether Claude Code or Codex is working. `Sources/YawnHook`: the small command they run to tell Yawn.
+- `Sources/YawnPower`: keeps the Mac awake or lets it sleep. `Sources/YawnHelper`: the part of it that runs as root.
+- `Sources/YawnMac`: lid, battery and heat.
+- `Sources/YawnLink`: the connection to the server. `relay/`: the server. [docs/relay-protocol.md](docs/relay-protocol.md) says how they talk.
+- `iphone/`: the iPhone shortcut. `website/`: the website. `design/`: the logo and pictures for installing. `scripts/`: packing, installing and releasing.
+
+## Tests you can leave out
+
+These check a real Mac by hand. Someone has to close the lid and wait, some need a server of your own or the password, and one takes many nights:
+`tests/battery/battery.mjs`, `tests/lid/run.mjs`, `tests/server-wake/run.mjs` and `tests/sleep-keepalive/run.mjs`.
+Each says at the top what it does. Their own `*.test.mjs` files run without any of that.
+
+## Pull requests
+
+Keep them small, one change each, with a test if it can be tested. Leave your own logs, server address and pairing file out.
