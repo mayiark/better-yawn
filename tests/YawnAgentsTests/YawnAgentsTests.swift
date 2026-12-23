@@ -1236,6 +1236,7 @@ extension SessionTracker {
         var paths = AgentPaths.standard(environment: ["CLAUDE_CONFIG_DIR": box.paths.claude.path, "CODEX_HOME": box.paths.codex.path])
         #expect(paths.yawn == usual.yawn)
         paths.yawn = box.paths.yawn
+        paths.home = nil        // or this connects the real Claude Code of whoever runs the tests
         let installer = HookInstaller(paths: paths, program: box.program)
         try installer.install(for: .claude)
         #expect(try box.text(.claude).contains("yawn-hook"))
