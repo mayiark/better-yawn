@@ -22,12 +22,13 @@ let package = Package(
         .target(name: "YawnUI", dependencies: ["YawnCore"]),         // menu bar, setup and settings
         .executableTarget(name: "Yawn", dependencies: ["YawnCore", "YawnAgents", "YawnPower", "YawnUI", "YawnLink", "YawnMac", "YawnCrash"] + (updates ? ["Sparkle"] : []),
                           swiftSettings: updates ? [.define("UPDATES")] : []),
-        .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
-        .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),
-        .testTarget(name: "YawnPowerTests", dependencies: ["YawnPower"]),
-        .testTarget(name: "YawnLinkTests", dependencies: ["YawnLink"]),
-        .testTarget(name: "YawnMacTests", dependencies: ["YawnMac"]),
-        .testTarget(name: "YawnUITests", dependencies: ["YawnUI"]),
-        .testTarget(name: "YawnTests", dependencies: ["Yawn", "YawnLink", "YawnPower"]),
+        .target(name: "TestHome", path: "tests/TestHome"),           // keeps the tests out of the real home folder
+        .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore", "TestHome"]),
+        .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents", "TestHome"]),
+        .testTarget(name: "YawnPowerTests", dependencies: ["YawnPower", "TestHome"]),
+        .testTarget(name: "YawnLinkTests", dependencies: ["YawnLink", "TestHome"]),
+        .testTarget(name: "YawnMacTests", dependencies: ["YawnMac", "TestHome"]),
+        .testTarget(name: "YawnUITests", dependencies: ["YawnUI", "TestHome"]),
+        .testTarget(name: "YawnTests", dependencies: ["Yawn", "YawnLink", "YawnPower", "TestHome"]),
     ] + (updates ? [.binaryTarget(name: "Sparkle", path: ".build/sparkle/Sparkle.xcframework")] : [])
 )
