@@ -167,8 +167,8 @@ g:not(.done) > .check, .done > .prompt { display: none }
   .needs { margin-top: 20px; font-size: 15px; line-height: 1.4 }
 }
 
-/* On a phone or tablet there is nothing to install, so GitHub is the button. */
-@media (max-width: 600px), (hover: none) and (pointer: coarse) {
+/* On a phone or tablet there is nothing to install, so GitHub is the button. The same where the install line has no room. */
+@media (max-width: 400px), (hover: none) and (pointer: coarse) {
   .install, .download { display: none }
   .github {
     flex: 1;
@@ -200,8 +200,11 @@ g:not(.done) > .check, .done > .prompt { display: none }
   .right { transform: translate(5px, -20px) rotate(5deg) scale(.58) }
   #claude text, #codex text { font-size: 24px }
   .links { margin-top: 20px; font-size: 19px }
+  .needs { margin-top: 18px }
+}
+@media (max-width: 400px), (max-width: 600px) and (hover: none) and (pointer: coarse) {
   .github { padding: .9em }
-  .needs { margin-top: 18px; text-align: center }
+  .needs { text-align: center }
 }
 </style>
 </head>
