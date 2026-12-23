@@ -248,12 +248,12 @@ struct SetupView: View {
         }
     }
 
-    /// The agents were skipped, or Codex still has to approve Yawn.
+    /// The agents were skipped, or Codex still has to approve Yawn. Yawn may still notice that one works, but not always.
     private var notConnected: some View {
         Screen {
             title("Yawn isn’t connected to Claude Code or Codex yet")
-            text(flow.phone == .works ? "Your iPhone can wake your Mac, but it won’t stay awake for an agent."
-                 : "Your Mac will sleep when you close the lid, even if an agent is working.")
+            text(flow.phone == .works ? "Your iPhone can wake your Mac, but it might not stay awake for an agent."
+                 : "Your Mac might sleep when you close the lid, even if an agent is working.")
             buttons {
                 main("Go back") { flow.connectAgents() }
                 Button("Done", action: onClose).buttonStyle(QuietButton())

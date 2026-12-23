@@ -31,6 +31,7 @@ import YawnCore
     private static func awake(_ who: String) -> String { "Your closed Mac stays awake while \(who) is working" }
     private static let notConnected = "Yawn isn’t connected to Claude Code or Codex yet"
     private static let sleeps = "Your Mac will sleep when you close the lid, even if an agent is working."
+    private static let mightSleep = "Your Mac might sleep when you close the lid, even if an agent is working."
 
     @Test func namesOnlyConnectedAgents() {
         let both = [Self.title, Self.awake("Claude Code or Codex"), "Your iPhone can wake it", Self.menuBar, "Done"]
@@ -71,12 +72,12 @@ import YawnCore
 
     @Test func withoutAnAgentItSaysSo() {
         let none: [SetupStep: StepState] = [.claude: .notNeeded, .codex: .needsYou("Allow Yawn.")]
-        #expect(read(fake(none.merging([.phone: .notNeeded]) { $1 })) == [Self.notConnected, Self.sleeps, "Go back", "Done"])
-        #expect(read(fake(none.merging([.phone: .waiting]) { $1 }))[1] == Self.sleeps)
-        #expect(read(fake(none))[1] == "Your iPhone can wake your Mac, but it won’t stay awake for an agent.")
+        #expect(read(fake(none.merging([.phone: .notNeeded]) { $1 })) == [Self.notConnected, Self.mightSleep, "Go back", "Done"])
+        #expect(read(fake(none.merging([.phone: .waiting]) { $1 }))[1] == Self.mightSleep)
+        #expect(read(fake(none))[1] == "Your iPhone can wake your Mac, but it might not stay awake for an agent.")
         let trouble = fake(none)
         trouble.phoneTrouble = .helper
-        #expect(read(trouble)[1] == Self.sleeps)
+        #expect(read(trouble)[1] == Self.mightSleep)
         let neither = read(fake(none.merging([.keepAwake: .waiting, .phone: .waiting]) { $1 }))
         #expect(neither == ["Yawn can’t keep your Mac awake yet", Self.sleeps, "Enter password", "Done"], "the password comes first")
     }
