@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 @testable import YawnLink
 
@@ -9,6 +10,7 @@ final class LocalRelay: @unchecked Sendable {
     /// `flooding` sends 100 MB to whoever connects.
     let plain: URL, secure: URL, flooding: URL, certificate: SecCertificate
     private let process = Process(), input = Pipe(), folder: URL
+    private let commands = OSAllocatedUnfairLock(initialState: 0)
 
     private static let script = """
         import net from "node:net"; import tls from "node:tls"; import fs from "node:fs"; import readline from "node:readline";
@@ -19,6 +21,15 @@ final class LocalRelay: @unchecked Sendable {
         const pairs = new Set();
         let refused = -1;
         const count = {};
+        // Whole or not at all, because the tests may be reading it.
+        const save = (name, value) => { fs.writeFileSync(dir + "/saving", String(value)); fs.renameSync(dir + "/saving", dir + "/" + name); };
+        // Everything that goes to the Mac.
+        const give = (pair, data) => {
+          if (pair.frozen) return;
+          if (pair.held) return pair.held.push(data);
+          pair.client.write(data);
+          save("told", count.told = (count.told || 0) + data.toString("latin1").split("yawn-pong").length - 1);
+        };
         const door = (client) => {
           client.on("error", () => {});
           let unread = Buffer.alloc(0), upgraded = false, isMac = false;
@@ -35,12 +46,14 @@ final class LocalRelay: @unchecked Sendable {
             unread = readFrames(unread, (op, text) => {
               const kind = op === 10 ? "pongs" : op !== 1 ? "other" : text.toString() === "yawn-ping" ? "pings" : "answers";
               count[kind] = (count[kind] || 0) + 1;
-              fs.writeFileSync(dir + "/" + kind, String(count[kind]));
+              save(kind, count[kind]);
             });
           });
-          client.once("data", (first) => fs.writeFileSync(dir + "/request", first));
+          count.visits = (count.visits || 0) + 1;
+          save("visits", count.visits);
+          client.once("data", (first) => save("request", first));
           if (refused >= 0) {
-            fs.writeFileSync(dir + "/refused", String(++refused));
+            save("refused", ++refused);
             return client.once("data", () => client.end("HTTP/1.1 503 Service Unavailable\\r\\nContent-Type: text/html\\r\\n\\r\\n<html>Error 1101</html>"));
           }
           const inner = net.connect(Number(new URL(relay.url).port), "127.0.0.1");
@@ -48,10 +61,12 @@ final class LocalRelay: @unchecked Sendable {
           // Only the Mac's connections are broken on command, not the iPhone's requests.
           client.once("data", (first) => { if (first.toString().startsWith("GET /mac")) pairs.add(pair); });
           // Resets, because the local relay does not notice a connection that is only half closed.
-          client.on("data", () => { if (pair.stalled && --pair.stalled === 0) setTimeout(() => inner.pipe(client), 2500); });
           for (const [from, to] of [[client, inner], [inner, client]]) {
-            from.on("error", () => {}); from.on("close", () => { if (!pair.frozen) to.resetAndDestroy(); pairs.delete(pair); }); from.pipe(to);
+            from.on("error", () => {}); from.on("close", () => { if (!pair.frozen) to.resetAndDestroy(); pairs.delete(pair); });
           }
+          client.pipe(inner);
+          inner.on("data", (data) => give(pair, data));
+          inner.on("end", () => client.end());
         };
         const plain = net.createServer(door);
         const identity = { key: fs.readFileSync(dir + "/key.pem"), cert: fs.readFileSync(dir + "/cert.pem") };
@@ -65,26 +80,32 @@ final class LocalRelay: @unchecked Sendable {
         const ready6 = new Promise((done) => plain6.once("listening", done));
         console.log(await listen(plain) + " " + await listen(secure) + " " + await listen(flooding) + (await ready6, ""));
         const lines = readline.createInterface({ input: process.stdin });
-        lines.on("line", (line) => {
-          if (line === "freeze") for (const p of pairs) { p.frozen = true; p.client.unpipe(); p.inner.unpipe(); }
+        const run = (line) => {
+          if (line === "freeze") for (const p of pairs) { p.frozen = true; p.client.unpipe(); p.client.resume(); }
           else if (line === "cut" || line === "refuse") { if (line === "refuse") refused = 0; for (const p of pairs) p.client.destroy(); }
-          else if (line.startsWith("stall ")) for (const p of pairs) { p.stalled = Number(line.split(" ")[1]); p.inner.unpipe(); }
+          else if (line === "stall") for (const p of pairs) p.held = [];
+          else if (line === "unstall") for (const p of pairs) { const held = p.held; p.held = null; held.forEach((data) => give(p, data)); }
+          else if (line === "macs") save("macs", [...relay.macs.values()].reduce((sum, mac) => sum + mac.sockets.size, 0));
           else if (line === "mute") for (const p of pairs) { p.client.unpipe(); p.client.resume(); }
           else if (line === "resend") for (const mac of relay.macs.values()) mac.core.macConnected("main");
-          else if (line.startsWith("raw ")) for (const mac of relay.macs.values()) for (const s of mac.sockets.values()) s.write(Buffer.from(line.slice(4), "hex"));
+          else if (line.startsWith("raw ")) for (const p of pairs) give(p, Buffer.from(line.slice(4), "hex"));
           else if (line.startsWith("frames ")) {
             const [, opcode, count, hex] = line.split(" ");
             const all = Buffer.concat(Array(Number(count)).fill(frame(Number(opcode), Buffer.from(hex, "hex"), false)));
-            for (const mac of relay.macs.values()) for (const s of mac.sockets.values()) s.write(all);
+            for (const p of pairs) give(p, all);
           }
-          else for (const mac of relay.macs.values()) for (const s of mac.sockets.values()) s.write(frame(1, line, false));
-        });
+          else for (const p of pairs) give(p, frame(1, line, false));
+        };
+        let done = 0;
+        lines.on("line", (line) => { run(line); save("done", ++done); });
         lines.on("close", () => process.exit(0));
         """
 
-    init() throws {
-        folder = FileManager.default.temporaryDirectory.appending(path: "yawn-link-\(UUID().uuidString)")
+    /// A new certificate and its key for each run of the tests. Making one takes longer than most tests.
+    private static let identity = Result {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-link-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
         let config = """
             [req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=127.0.0.1
             [ext]\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:TRUE\n
@@ -103,7 +124,16 @@ final class LocalRelay: @unchecked Sendable {
         let pem = try String(contentsOf: folder.appending(path: "cert.pem"), encoding: .utf8)
         let base64 = pem.split(separator: "\n").filter { !$0.hasPrefix("-") }.joined()
         guard let der = Data(base64Encoded: base64), let certificate = SecCertificateCreateWithData(nil, der as CFData) else { throw Failed() }
-        self.certificate = certificate
+        return (certificate, pem, key: try String(contentsOf: folder.appending(path: "key.pem"), encoding: .utf8))
+    }
+
+    init() throws {
+        let identity = try Self.identity.get()
+        certificate = identity.0
+        folder = FileManager.default.temporaryDirectory.appending(path: "yawn-link-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try identity.1.write(to: folder.appending(path: "cert.pem"), atomically: true, encoding: .utf8)
+        try identity.key.write(to: folder.appending(path: "key.pem"), atomically: true, encoding: .utf8)
 
         let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -133,8 +163,9 @@ final class LocalRelay: @unchecked Sendable {
 
     /// Keeps every current connection open but silent, like a path that died while the Mac slept.
     func freeze() { command("freeze") }
-    /// Nothing reaches the Mac any more, until 2.5 s after its next message, or after a later one.
-    func stall(untilMessage count: Int = 1) { command("stall \(count)") }
+    /// Nothing reaches the Mac any more. What it misses comes with `unstall`.
+    func stall() { command("stall") }
+    func unstall() { command("unstall") }
     /// Loses everything the Mac says from now on, on its current connection.
     func mute() { command("mute") }
     /// What the relay does when the Mac has a new connection: sends the requests again that still wait for an answer.
@@ -143,18 +174,29 @@ final class LocalRelay: @unchecked Sendable {
     func cut() { command("cut") }
     /// Closes every connection and answers new ones with a web page, as Cloudflare does when something is wrong.
     func refuse() { command("refuse") }
-    /// Sends any text straight to the Mac, as a broken or hostile relay could.
+    /// Sends any text to the Mac, as a broken or hostile relay could.
     func push(_ text: String) { command(text) }
     /// Sends the same frame many times over.
     func push(opcode: Int, _ payload: [UInt8], count: Int = 1) { command("frames \(opcode) \(count) \(payload.hex)") }
     /// Sends bytes as they are.
     func push(raw bytes: [UInt8]) { command("raw \(bytes.hex)") }
-    private func command(_ line: String) { input.fileHandleForWriting.write(Data((line + "\n").utf8)) }
+    /// Returns once it is done.
+    private func command(_ line: String) {
+        let count = commands.withLock { $0 += 1; return $0 }, limit = Date() + 60
+        input.fileHandleForWriting.write(Data((line + "\n").utf8))
+        while saved("done").flatMap(Int.init) ?? 0 < count, Date() < limit { usleep(200) }
+    }
 
     /// What the Mac sent, on all of its connections.
     var answers: Int { saved("answers").flatMap(Int.init) ?? 0 }
     var pings: Int { saved("pings").flatMap(Int.init) ?? 0 }
     var pongs: Int { saved("pongs").flatMap(Int.init) ?? 0 }
+    /// How many answers to its pings were passed on to the Mac.
+    var pongsSent: Int { saved("told").flatMap(Int.init) ?? 0 }
+    /// How many Macs the relay itself sees.
+    var macs: Int { command("macs"); return saved("macs").flatMap(Int.init) ?? 0 }
+    /// How often someone connected, whatever became of it.
+    var visits: Int { saved("visits").flatMap(Int.init) ?? 0 }
     var refusals: Int { saved("refused").flatMap(Int.init) ?? 0 }
     var lastRequest: String { saved("request") ?? "" }
     private func saved(_ name: String) -> String? { try? String(contentsOf: folder.appending(path: name), encoding: .utf8) }

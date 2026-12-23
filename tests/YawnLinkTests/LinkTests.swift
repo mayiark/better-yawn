@@ -7,20 +7,18 @@ import YawnCore
 
 private final class MemoryStore: SecretStore {
     private let secrets = OSAllocatedUnfairLock<Secrets?>(initialState: nil)
-    /// Makes the next `load` take a while after reading, as a busy disk might.
-    let slowNext = OSAllocatedUnfairLock(initialState: false)
+    /// Holds up the next `load` after reading, as a busy disk might, or the next `save`.
+    let slowLoad = OSAllocatedUnfairLock<Gate?>(initialState: nil), slowSave = OSAllocatedUnfairLock<Gate?>(initialState: nil)
     /// How many times `load` still fails.
     let failures = OSAllocatedUnfairLock(initialState: 0)
     func load() throws -> Secrets? {
         if failures.withLock({ left in defer { left = max(0, left - 1) }; return left > 0 }) { throw PhoneLinkError.cannotSave(EIO) }
         let found = secrets.withLock { $0 }
-        if slowNext.withLock({ slow in defer { slow = false }; return slow }) { usleep(200_000) }
+        slowLoad.withLock { gate in defer { gate = nil }; return gate }?.block()
         return found
     }
-    /// Holds up the next `save`.
-    let slowSave = OSAllocatedUnfairLock(initialState: false)
     func save(_ new: Secrets) {
-        if slowSave.withLock({ slow in defer { slow = false }; return slow }) { usleep(500_000) }
+        slowSave.withLock { gate in defer { gate = nil }; return gate }?.block()
         secrets.withLock { $0 = new }
     }
     func delete() { secrets.withLock { $0 = nil } }
@@ -34,45 +32,75 @@ private actor Events {
 
     var wakes: Int { all.filter { if case .wake = $0 { true } else { false } }.count }
 
-    /// Milliseconds until `.connected(true)` has been seen `count` times.
-    @discardableResult func connected(_ count: Int) async throws -> Double {
-        let began = ContinuousClock.now
-        while all.filter({ $0 == .connected(true) }).count < count {
-            try #require(ContinuousClock.now - began < .seconds(10), "not connected: \(all)")
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        return (ContinuousClock.now - began) / .milliseconds(1)
+    /// Whether it was connected, each time that changed.
+    var states: [Bool] { all.compactMap { if case .connected(let up) = $0 { up } else { nil } } }
+
+    /// What happened arrives here a moment later, so these two wait for it before they compare.
+    func expect(states expected: [Bool], at location: SourceLocation = #_sourceLocation) async throws {
+        try await until("\(all)", at: location) { states.count >= expected.count }
+        #expect(states == expected, sourceLocation: location)
+    }
+    func expect(wakes expected: Int, at location: SourceLocation = #_sourceLocation) async throws {
+        try await until("\(all)", at: location) { wakes >= expected }
+        #expect(wakes == expected, sourceLocation: location)
+    }
+
+    /// Waits until `.connected(true)` has been seen `count` times. The tests' clock stands still meanwhile, so this never ends
+    /// if the connection first wants to wait for something.
+    func connected(_ count: Int, at location: SourceLocation = #_sourceLocation) async throws {
+        try await until("not connected: \(all)", at: location) { states.count { $0 } >= count }
     }
 }
 
 private final class Setup {
     let relay: LocalRelay, folder: URL, store = MemoryStore(), next = MemoryStore(), link: PhoneLink, events: Events
-    let slept = OSAllocatedUnfairLock(initialState: 0.0), awake = OSAllocatedUnfairLock(initialState: 0.0)
+    let time = TestClock()
     let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
 
     init(secure: Bool = false, trusted: Bool = true) throws {
         relay = try LocalRelay()
         folder = FileManager.default.temporaryDirectory.appending(path: "yawn-pair-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var clock = Clock()
-        clock.now = { [slept, real = clock.now] in slept.withLock { $0 } + real() }
-        clock.asleep = { [slept] in slept.withLock { $0 } }
-        clock.awake = { [awake, real = clock.awake] in awake.withLock { $0 } + real() }
         link = try PhoneLink(relay: secure ? relay.secure : relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: next,
-                             clock: clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.2, log: { [lines] line in lines.withLock { $0.append(line) } })
+                             clock: time.clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.1, log: { [lines] line in lines.withLock { $0.append(line) } })
         events = Events(link.events())
     }
-    deinit { try? FileManager.default.removeItem(at: folder) }
+    deinit {
+        thinking?.open()
+        try? FileManager.default.removeItem(at: folder)
+    }
 
     var secrets: Secrets { get throws { try #require(try store.load()) } }
 
     /// What each message brought along when the app was asked for an answer.
     let asked = OSAllocatedUnfairLock<[PhoneEvent]>(initialState: [])
 
-    /// How long the app takes to answer.
-    var thinking = Duration.zero
+    /// Holds up the app's answers.
+    var thinking: Gate?
 
-    func start() async { await link.start { [asked, thinking] event in asked.withLock { $0.append(event) }; try? await Task.sleep(for: thinking); return PhoneReply(battery: 81, charging: true, agents: [.claude], lastSleep: .agentsDone) } }
+    private var answer: @Sendable (PhoneEvent) async -> PhoneReply {
+        { [asked, thinking] event in
+            asked.withLock { $0.append(event) }
+            await thinking?.wait()
+            return PhoneReply(battery: 81, charging: true, agents: [.claude], lastSleep: .agentsDone)
+        }
+    }
+
+    func start() async { await link.start(answer: answer) }
+
+    /// Starts, and asks for something else while that is still reading the secrets.
+    func startsSlowly<Result: Sendable>(during other: @escaping @Sendable (PhoneLink) async throws -> Result) async throws {
+        let gate = Gate(), link = link, answer = answer
+        store.slowLoad.withLock { $0 = gate }
+        async let started: Void = link.start(answer: answer)
+        defer { gate.open() }
+        try await until("reading") { gate.isReached }
+        async let done = other(link)
+        try await Task.sleep(for: .milliseconds(50))
+        gate.open()
+        await started
+        _ = try await done
+    }
 
     func connect() async throws {
         try await link.pair()
@@ -80,39 +108,42 @@ private final class Setup {
         try await events.connected(1)
     }
 
-    /// As if the lid had been closed, for ten minutes unless told otherwise. Poked because the real timer would take up to a minute to look.
-    func pretendSleep(_ seconds: Double = 600) { slept.withLock { $0 += seconds }; link.poke() }
-
-    /// A few bytes from the relay, half a minute after the last ones.
-    func push(raw bytes: [UInt8], after seconds: Double = 30) async throws {
-        slept.withLock { $0 += seconds }
-        relay.push(raw: bytes)
-        try await Task.sleep(for: .milliseconds(8))
-    }
+    /// As if the lid had been closed, for ten minutes unless told otherwise.
+    func pretendSleep(_ seconds: Double = 600) async throws { try await time.sleep(seconds, link.poke) }
 
     /// As if the Mac had been awake for this much longer.
-    func pretendAwake(_ seconds: Double) { awake.withLock { $0 += seconds }; link.poke() }
+    func pretendAwake(_ seconds: Double) async throws { try await time.pass(seconds, link.poke) }
+
+    /// A few bytes from the relay, half a minute after the last ones. Returns once they were read.
+    func push(raw bytes: [UInt8], after seconds: Double = 30) async throws {
+        try await time.sleep(seconds, looks: 3, grace: false, link.poke)
+        relay.push(raw: bytes)
+        try await time.settle(looks: 3, link.poke)
+    }
+
+    /// How often this was logged.
+    func count(_ line: String) -> Int { lines.withLock { $0.count { $0 == line } } }
+    func logged(_ line: String, _ times: Int = 1) async throws {
+        try await until("\(line): \(count(line)) times") { count(line) >= times }
+    }
 }
 
-@Suite(.serialized) struct LinkTests {
+@Suite(.serialized, .timeLimit(.minutes(5))) struct LinkTests {
     @Test(arguments: [false, true]) func roundTrip(secure: Bool) async throws {
         let s = try Setup(secure: secure)
         await s.start()  // not paired yet, so it only waits
         try await s.link.pair()
-        let up = try await s.events.connected(1)
+        try await s.events.connected(1)
         #expect(s.relay.lastRequest.hasPrefix("GET /mac?lane=main HTTP/1.1\r\n"))
         #expect(s.relay.lastRequest.contains("\r\nUser-Agent: yawn-mac/1\r\n"))
         let secrets = try s.secrets
-        let began = ContinuousClock.now
         for _ in 0..<3 {
             let nonce = newNonce(), (status, reply) = try await s.relay.send("wake", secrets, nonce: nonce)
             let body = #"{"agents":["claude"],"awake":true,"battery":81,"charging":true,"lastSleep":"agentsDone"}"#
             #expect(status == 200)
             #expect(reply == ["nonce": nonce, "body": body, "proof": Proof.make(secrets.key, "yawn1-reply\n\(nonce)\n\(body)")])
         }
-        print("MEASURED \(secure ? "TLS" : "plain"): connect \(up) ms, three round trips \((ContinuousClock.now - began) / .milliseconds(1)) ms")
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await s.events.wakes == 3)
+        try await s.events.expect(wakes: 3)
         let told = await s.events.all.filter { $0 != .connected(true) && $0 != .connected(false) }
         #expect(s.asked.withLock { $0 } == told)  // the very same events
     }
@@ -124,34 +155,37 @@ private final class Setup {
         var live = s.link.liveConnections().makeAsyncIterator()
         let port = try #require(await live.next()??.mac.port), secrets = try s.secrets
         _ = try await s.relay.send("wake", secrets)
-        func until(_ line: String) async throws { for _ in 0..<400 where s.lines.withLock({ $0.last }) != line { try await Task.sleep(for: .milliseconds(5)) } }
+        try await s.logged("answered")
         s.relay.push(#"{"t":"msg","type":"wake"}"#)
-        try await until("ignored something")
+        try await s.logged("ignored something")
         s.relay.cut()
         try await s.events.connected(2)
         await s.link.stop()
-        try await until("not connected: stopped")
+        try await s.logged("not connected: stopped")
         let all = s.lines.withLock { $0 }
         #expect(all.first == "connected: \(port)")
         #expect(all.map { $0.replacing(/[0-9]+/, with: "N") } == ["connected: N", "press", "answered", "ignored something", "not connected: closed", "connected: N", "not connected: stopped"], "\(all)")
     }
 
     /// The connection dies with the answer in it, or before the app has answered. The relay asks again on the next one.
-    @Test(arguments: [0, 1500]) func lostAnswerIsSentAgain(thinking: Int) async throws {
-        let s = try Setup()
-        s.thinking = .milliseconds(thinking)
+    @Test(arguments: [false, true]) func lostAnswerIsSentAgain(stillThinking: Bool) async throws {
+        let s = try Setup(), gate = Gate()
+        s.thinking = gate
+        if !stillThinking { gate.open() }
         try await s.connect()
         s.relay.mute()
         let relay = s.relay, secrets = try s.secrets
         async let press = relay.send("wake", secrets)
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(s.relay.answers == (thinking == 0 ? 1 : 0))
+        try await until("the press") { stillThinking ? s.asked.withLock { $0.count } == 1 : s.relay.answers == 1 }
+        #expect(s.relay.answers == (stillThinking ? 0 : 1))
         s.relay.cut()
         try await s.events.connected(2)
         s.relay.resend()
+        try await s.logged("the same press again")
+        gate.open()
         let (status, reply) = try await press
         #expect(status == 200 && reply?["body"]?.contains(#""battery":81"#) == true)
-        #expect(await s.events.wakes == 1)
+        try await s.events.expect(wakes: 1)
         #expect(s.asked.withLock { $0.count } == 1)
     }
 
@@ -159,34 +193,38 @@ private final class Setup {
         let s = try Setup()
         try await s.connect()
         let now = Int(Date().timeIntervalSince1970), wake = message("wake", key: try s.secrets.key, ts: now), text = relayed(wake, forwarded: now)
-        func answers(after texts: [String]) async throws -> Int {
-            texts.forEach(s.relay.push)
-            try await Task.sleep(for: .milliseconds(300))
-            return s.relay.answers
+        for count in 1...2 {
+            s.relay.push(text)
+            try await until("an answer") { s.relay.answers == count }
         }
-        #expect(try await answers(after: [text]) == 1)
-        #expect(try await answers(after: [text]) == 2)
         let changed = [("type", "sleep"), ("ts", now + 1), ("nonce", newNonce()), ("lane", "other"), ("proof", newNonce() + newNonce())] as [(String, Any)]
-        #expect(try await answers(after: changed.map { relayed(wake.merging([$0]) { $1 }, forwarded: now) } + [relayed(wake, forwarded: now + 1), text + " "]) == 2)
-        s.pretendSleep(61)
-        #expect(try await answers(after: [text]) == 2)
-        #expect(await s.events.wakes == 1)
+        for (count, other) in (changed.map { relayed(wake.merging([$0]) { $1 }, forwarded: now) } + [relayed(wake, forwarded: now + 1), text + " "]).enumerated() {
+            s.relay.push(other)
+            try await s.logged("ignored something", count + 1)
+        }
+        try await s.pretendSleep(61)
+        s.relay.push(text)
+        try await s.logged("ignored something", 8)
+        #expect(s.relay.answers == 2)
+        try await s.events.expect(wakes: 1)
     }
 
     /// All eleven arrive before the app has answered one, and still each gets its answer.
     @Test func onlyTheLastTenAnswersAreKept() async throws {
-        let s = try Setup()
-        s.thinking = .milliseconds(200)
+        let s = try Setup(), gate = Gate()
+        s.thinking = gate
         try await s.connect()
         let now = Int(Date().timeIntervalSince1970), key = try s.secrets.key
         let texts = (0..<11).map { _ in relayed(message("wake", key: key, ts: now)) }
         for text in texts { s.relay.push(text) }
-        try await Task.sleep(for: .milliseconds(800))
+        try await until("all eleven") { s.asked.withLock { $0.count } == 11 }
+        #expect(s.relay.answers == 0)
+        gate.open()
+        try await until("eleven answers") { s.relay.answers == 11 }
         s.relay.push(texts[0])
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(s.relay.answers == 11)
+        try await s.logged("ignored something")
         s.relay.push(texts[1])
-        try await Task.sleep(for: .milliseconds(300))
+        try await until("one more answer") { s.relay.answers > 11 }
         #expect(s.relay.answers == 12)
     }
 
@@ -194,7 +232,7 @@ private final class Setup {
         let s = try Setup(secure: true, trusted: false)
         try await s.link.pair()
         await s.start()
-        try await Task.sleep(for: .seconds(1.5))
+        try await s.logged("not connected: untrusted", 2)
         #expect(await s.events.all == [.connected(false)])
         #expect(s.relay.lastRequest == "")  // so the relay pass was never sent either
     }
@@ -211,7 +249,7 @@ private final class Setup {
         s.relay.push("junk")
         for _ in 0..<3 { s.relay.push(relayed(good)) }                           // repeated
         #expect(try await s.relay.send("wake", secrets).status == 200)          // still connected, and all of it was read
-        #expect(await s.events.wakes == 2)
+        try await s.events.expect(wakes: 2)
 
         // The app restarts, and a lying relay sends the same message once more.
         await s.link.stop()
@@ -221,35 +259,41 @@ private final class Setup {
         try await events.connected(1)
         s.relay.push(relayed(good, forwarded: now))
         #expect(try await s.relay.send("wake", secrets).status == 200)
-        #expect(await events.wakes == 1)
+        try await events.expect(wakes: 1)
     }
 
     @Test(arguments: [false, true]) func deadAfterSleep(secure: Bool) async throws {
         let s = try Setup(secure: secure)
         try await s.connect()
         s.relay.freeze()
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(await s.events.all.last == .connected(true))  // nothing shows that it's dead
-        s.pretendSleep()
-        let took = try await s.events.connected(2)
-        print("MEASURED \(secure ? "TLS" : "plain"): reconnected \(took) ms after waking with a dead connection")
-        #expect(took < 1000 * (Connection.pingLimit + 1))
+        try await s.pretendSleep()
+        try await until("a ping") { s.relay.pings == 1 }
+        try await s.pretendAwake(Connection.pingLimit - 0.1)
+        try await s.events.expect(states: [false, true])  // the answer may still come
+        try await s.pretendAwake(0.2)
+        try await s.events.connected(2)
         #expect(try await s.relay.send("wake", s.secrets).status == 200)
     }
 
     @Test func aliveAfterSleepIsKept() async throws {
         let s = try Setup()
         try await s.connect()
-        s.pretendSleep()
-        try await Task.sleep(for: .seconds(Connection.pingLimit + 0.5))
-        #expect(await s.events.all == [.connected(false), .connected(true)])
+        try await s.pretendSleep()
+        try await until("an answered ping") { s.relay.pongsSent == 1 }
+        try await s.pretendAwake(Connection.pingLimit + 0.5)
+        try await s.events.expect(states: [false, true])
     }
 
     /// Far more checks than the relay allows messages: the rest must wait, with room left for answers.
     @Test func neverFloodsTheRelay() async throws {
         let s = try Setup()
         try await s.connect()
-        for _ in 0..<40 { s.link.check(); try await Task.sleep(for: .milliseconds(10)) }
+        for count in 1...40 {
+            s.link.check()
+            try await s.time.settle(s.link.poke)
+            try await until("an answered ping") { s.relay.pongsSent >= min(count, 14) }
+        }
+        #expect(s.relay.pings == 14)
         #expect(try await s.relay.send("wake", s.secrets).status == 200)
         #expect(await s.events.all.filter { $0 == .connected(true) }.count == 1)
     }
@@ -258,18 +302,22 @@ private final class Setup {
         let s = try Setup()
         try await s.connect()
         s.relay.cut()
-        let took = try await s.events.connected(2)
-        print("MEASURED plain: reconnected \(took) ms after the relay closed the connection")
-        #expect(took < 500)
+        try await s.events.connected(2)
     }
 
     @Test func errorPagesMeanTryLater() async throws {
         let s = try Setup()
         try await s.connect()
         s.relay.refuse()
-        try await Task.sleep(for: .seconds(4))  // tries at about 0, 1 and 3 s, then 7 s
-        #expect((2...3).contains(s.relay.refusals), "\(s.relay.refusals) tries")
-        #expect(await s.events.all.last == .connected(false))
+        for (count, wait) in [1.0, 2, 4, 8].enumerated() {
+            try await s.logged("not connected: refused", count + 1)
+            try await s.pretendAwake(0.79 * wait)  // each wait is up to a fifth shorter or longer
+            #expect(s.relay.refusals == count + 1)
+            try await s.pretendAwake(0.42 * wait)
+        }
+        try await s.logged("not connected: refused", 5)
+        #expect(s.relay.refusals == 5)
+        try await s.events.expect(states: [false, true, false])
     }
 
     @Test func newPairCutsOffTheOldOne() async throws {
@@ -282,9 +330,10 @@ private final class Setup {
         try await s.events.connected(2)
         let new = try s.secrets
         #expect(new.key != old.key && new.pass != old.pass)
+        try await until("the old connection is gone") { s.relay.macs == 1 }
         #expect(try await s.relay.send("wake", old).status == 503)
         #expect(try await s.relay.send("wake", new).status == 200)
-        #expect(await s.events.wakes == 1)
+        try await s.events.expect(wakes: 1)
 
         let file = try Data(contentsOf: s.folder.appending(path: "yawn-pairing.json"))
         let saved = try JSONDecoder().decode(PairingFile.self, from: file)
@@ -301,8 +350,7 @@ private final class Setup {
         #expect(try await s.link.unpair() == nil, "without a file there is no telling")
         #expect(!s.link.isPaired)
         #expect(try FileManager.default.contentsOfDirectory(atPath: s.folder.path) == [])
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(await s.events.all.last == .connected(false))
+        try await until("the connection is gone") { let down = await s.events.states.last == false; return down && s.relay.macs == 0 }
         #expect(try await s.relay.send("wake", old).status == 503)
     }
 
@@ -362,7 +410,7 @@ private final class Setup {
         #expect(!FileManager.default.fileExists(atPath: unfinished.path))
         #expect(try await s.relay.send("wake", refused).status == 503)
         #expect(try await s.relay.send("wake", works).status == 200)
-        #expect(await events.wakes == 1)
+        try await events.expect(wakes: 1)
         await link.stop()
     }
 
@@ -394,17 +442,14 @@ private final class Setup {
 
         // iCloud Drive is back. Yawn finds out by itself, or when the iPhone step is opened.
         let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store, next: s.next,
-                                 readAgain: opensSetup ? 3600 : 0.2)
+                                 readAgain: opensSetup ? 3600 : 0.1)
         await s.link.stop()
         let events = Events(link.events())
         await link.start { _ in PhoneReply(battery: 1, charging: false, agents: [], lastSleep: nil) }
         try await events.connected(1)
         try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
         if opensSetup { try await link.pair() }
-        for _ in 0..<500 {
-            if s.relay.lastRequest.contains(new.pass), await events.all.last == .connected(true) { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await until("connected with the new key") { let up = await events.states.last == true; return up && s.relay.lastRequest.contains(new.pass) }
         #expect(try s.secrets == new && s.next.load() == nil)
         #expect(try await s.relay.send("wake", new).status == 200)
         await link.stop()
@@ -418,7 +463,7 @@ private final class Setup {
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)     // can't be read
         await s.start()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(150))
         #expect(try await !s.events.all.contains(.connected(true)) && s.next.load() == new)
         try FileManager.default.removeItem(at: file)
         try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
@@ -431,13 +476,15 @@ private final class Setup {
         let s = try Setup()
         try await s.connect()
         let old = try s.secrets, now = Int(Date().timeIntervalSince1970)
-        s.next.slowSave.withLock { $0 = true }
-        let link = s.link
+        let link = s.link, gate = Gate()
+        s.next.slowSave.withLock { $0 = gate }
+        defer { gate.open() }
         async let change: Void = link.pair(replacing: true)
-        try await Task.sleep(for: .milliseconds(150))
+        try await until("saving") { gate.isReached }
+        try await until("the old connection is gone") { let down = await s.events.states.last == false; return down && s.relay.macs == 0 }
         #expect(try s.secrets == old, "still in the middle of it")
-        #expect(await s.events.all.last == .connected(false))
         #expect(try await s.relay.send("wake", old).status == 503)
+        gate.open()
         try await change
         try await s.events.connected(2)
         // Not even over the new connection.
@@ -445,21 +492,22 @@ private final class Setup {
         #expect(try await s.relay.send("wake", old).status == 503)
         #expect(await s.events.wakes == 0)
         #expect(try await s.relay.send("wake", s.secrets).status == 200)
-        #expect(await s.events.wakes == 1)
+        try await s.events.expect(wakes: 1)
     }
 
     /// Whoever pressed with the old key hears nothing more once there is a new one.
     @Test func aWakeOnItsWayGetsNoAnswerAfterwards() async throws {
-        let s = try Setup()
-        s.thinking = .milliseconds(600)
+        let s = try Setup(), gate = Gate()
+        s.thinking = gate
         try await s.connect()
         s.relay.push(relayed(message("wake", key: try s.secrets.key, ts: Int(Date().timeIntervalSince1970))))
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(s.asked.withLock { $0.count } == 1)
+        try await until("the press") { s.asked.withLock { $0.count } == 1 }
         try await s.link.pair(replacing: true)
         try await s.events.connected(2)
-        try await Task.sleep(for: .milliseconds(800))
-        #expect(s.relay.answers == 0)
+        gate.open()
+        #expect(try await s.relay.send("wake", s.secrets).status == 200)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(s.relay.answers == 1)
     }
 
     @Test func pairingAgainWorksOnceTheFolderIsThere() async throws {
@@ -478,25 +526,17 @@ private final class Setup {
         let s = try Setup()
         try await s.link.pair()
         let old = try s.secrets
-        s.store.slowNext.withLock { $0 = true }
-        async let started: Void = s.start()
-        try await Task.sleep(for: .milliseconds(50))
-        try await s.link.unpair()
-        await started
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(await s.events.all.last == .connected(false))
+        try await s.startsSlowly(during: { try await $0.unpair() })
+        try await Task.sleep(for: .milliseconds(100))
+        try await until("the connection is gone") { let down = await s.events.states.last == false; return down && s.relay.macs == 0 }
         #expect(try await s.relay.send("wake", old).status == 503)
     }
 
     @Test func startOverlappingPairEndsConnected() async throws {
         let s = try Setup()
-        s.store.slowNext.withLock { $0 = true }
-        async let started: Void = s.start()
-        try await Task.sleep(for: .milliseconds(50))
-        try await s.link.pair()
-        await started
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(await s.events.all.last == .connected(true))
+        try await s.startsSlowly(during: { try await $0.pair() })
+        try await until("connected") { await s.events.states.last == true }
+        #expect(try await s.relay.send("wake", s.secrets).status == 200)
     }
 
     /// Two Macs with the same iCloud account see the same folder.
@@ -531,15 +571,15 @@ private final class Setup {
     @Test(arguments: [(1, "junk"), (9, "ping")]) func noisyRelayIsLeftForAWhile(opcode: Int, text: String) async throws {
         let s = try Setup()
         try await s.connect()
-        s.relay.push(opcode: opcode, Array(text.utf8), count: 100)
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(await s.events.all.last == .connected(true))
+        s.relay.push(opcode: opcode, Array(text.utf8), count: Connection.junkPerHour)
+        #expect(try await s.relay.send("wake", s.secrets).status == 200)  // still connected, and all of it was read
         #expect(s.relay.pongs == (opcode == 9 ? 14 : 0))  // 6 of our 20 messages a minute are kept for answers
-        s.relay.push(opcode: opcode, Array(text.utf8), count: 100)
-        try await Task.sleep(for: .milliseconds(300))
-        s.pretendSleep(20)  // not even a wake cuts the wait short
-        try await Task.sleep(for: .seconds(2))
-        #expect(await s.events.all == [.connected(false), .connected(true), .connected(false)])
+        s.relay.push(opcode: opcode, Array(text.utf8))
+        try await s.logged("not connected: noisy")
+        try await s.pretendSleep(Connection.restTime - 1)  // not even a wake cuts the wait short
+        try await s.events.expect(states: [false, true, false])
+        try await s.pretendSleep(Connection.restTime * 0.2 + 2)
+        try await s.events.connected(2)
     }
 
     /// Rare enough to stay under any limit per minute, but each would wake a closed Mac.
@@ -553,13 +593,15 @@ private final class Setup {
         case "control frame": [0x8a, 0]
         default: [65]
         }
-        if kind == "unfinished frame" { s.relay.push(raw: [0x81, 126, 0x20, 0]) }
-        for _ in 0..<90 { try await s.push(raw: bytes) }
-        // Answers to our pings end up inside the unfinished frame and count too.
-        if kind != "unfinished frame" { #expect(await s.events.all.last == .connected(true)) }
-        for _ in 0..<20 { try await s.push(raw: bytes) }
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await s.events.all == [.connected(false), .connected(true), .connected(false)])
+        s.relay.mute()  // so nothing but these bytes arrives
+        if kind == "unfinished frame" { try await s.push(raw: [0x81, 126, 0x20, 0]) }
+        // Each pretended sleep asks for a pong, up to 14 times, and those are welcome.
+        let harmless = switch kind { case "unasked pong": 14; case "unfinished frame": -1; default: 0 }
+        for _ in 0..<(Connection.junkPerHour + harmless) { try await s.push(raw: bytes) }
+        try await s.events.expect(states: [false, true])
+        try await s.push(raw: bytes)
+        try await s.logged("not connected: noisy")
+        try await s.events.expect(states: [false, true, false])
     }
 
     /// Even all day long, and a real press still gets through.
@@ -577,28 +619,25 @@ private final class Setup {
         let now = Int(Date().timeIntervalSince1970), key = try s.secrets.key
         for _ in 0..<130 {
             s.relay.push(relayed(message("wake", key: key, ts: now)))
-            try await Task.sleep(for: .milliseconds(5))
         }
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(await s.events.wakes == 130)
-        #expect(await s.events.all.last != .connected(false))
+        try await s.events.expect(wakes: 130)
+        try await s.events.expect(states: [false, true])
     }
 
     /// The relay hangs up again and again. Each time wakes the Mac, which then reconnects at once.
     @Test func hangingUpIsNotEndless() async throws {
         let s = try Setup()
         try await s.connect()
-        for round in 1...100 {
+        for round in 1...Connection.junkPerHour {
             s.relay.cut()
-            while await s.events.all.filter({ $0 == .connected(false) }).count <= round { try await Task.sleep(for: .milliseconds(1)) }
-            s.pretendSleep(20)
-            #expect(try await s.events.connected(round + 1) < 1000)
+            try await s.logged("not connected: closed", round)
+            try await s.time.sleep(20, grace: false, s.link.poke)
+            try await s.events.connected(round + 1)
         }
         s.relay.cut()
-        try await Task.sleep(for: .milliseconds(100))
-        s.pretendSleep(20)
-        try await Task.sleep(for: .seconds(1))
-        #expect(await s.events.all.filter { $0 == .connected(true) }.count == 101)
+        try await s.logged("not connected: noisy")
+        try await s.pretendSleep(20)
+        #expect(await s.events.states.count { $0 } == 101)
     }
 
     /// A read that fails says nothing about being paired.
@@ -607,8 +646,10 @@ private final class Setup {
         try s.store.save(.random())
         s.store.failures.withLock { $0 = 3 }
         #expect(!s.link.isPaired)
-        await s.start()  // fails, then again after 0.2 s, and connects 0.4 s after that
-        #expect(try await s.events.connected(1) > 500)
+        let began = ContinuousClock.now
+        await s.start()  // fails, then again after 0.1 s, and connects 0.2 s after that
+        try await s.events.connected(1)
+        #expect(ContinuousClock.now - began > .milliseconds(250))
         #expect(s.link.isPaired)
         #expect(try await s.relay.send("wake", s.secrets).status == 200)
     }
@@ -619,12 +660,12 @@ private final class Setup {
         s.store.failures.withLock { $0 = 9 }
         await s.start()
         await s.link.stop()
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(250))
         #expect(s.store.failures.withLock { $0 } == 7)
         #expect(await s.events.all == [.connected(false)])
     }
 
-    @Test func floodIsCutOff() throws {
+    @Test func floodIsCutOff() async throws {
         let relay = try LocalRelay()
         let port = UInt16(try #require(relay.flooding.port))
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -640,40 +681,42 @@ private final class Setup {
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
         let channel: any Channel = TLSChannel(fd: fd, host: "127.0.0.1", anchors: [relay.certificate])
         while try !channel.handshake() { usleep(1000) }
-        usleep(500_000)
+        try await until("more than is read at once") {
+            var waiting: Int32 = 0
+            return ioctl(fd, 0x4004667f, &waiting) == 0 && waiting > TLSChannel.mostAtOnce + 20_000  // FIONREAD
+        }
         #expect(throws: LinkFailure.noisy) { try channel.read() }
     }
 
     @Test func oneLateGoodbyeIsForgiven() async throws {
-        let s = try Setup()
+        let s = try Setup(), goodbye: [UInt8] = [0x0f, 0xa0]  // 4000, "replaced"
         try await s.connect()
-        s.relay.push(opcode: 8, [0x0f, 0xa0])  // 4000, "replaced"
-        let took = try await s.events.connected(2)
-        #expect(took < 500)
-        s.relay.push(opcode: 8, [0x0f, 0xa0])  // again: another Mac really has this pairing
-        try await Task.sleep(for: .seconds(3))
-        #expect(await s.events.all.filter { $0 == .connected(true) }.count == 2)
-        #expect(await s.events.all.last == .connected(false))
+        s.relay.push(opcode: 8, goodbye)
+        try await s.events.connected(2)
+        s.relay.push(opcode: 8, goodbye)  // again: another Mac really has this pairing
+        try await s.logged("not connected: replaced", 2)
+        try await s.pretendAwake(Connection.restTime - 1)
+        try await s.events.expect(states: [false, true, false, true, false])
 
         s.link.check()  // the Mac is about to sleep, so it takes the connection back once
         try await s.events.connected(3)
-        s.relay.push(opcode: 8, [0x0f, 0xa0])
-        try await Task.sleep(for: .seconds(2))
-        #expect(await s.events.all.filter { $0 == .connected(true) }.count == 3)
+        s.relay.push(opcode: 8, goodbye)
+        try await s.logged("not connected: replaced", 3)
+        try await s.pretendAwake(Connection.restTime - 1)
+        #expect(await s.events.states.count { $0 } == 3)
     }
 
     /// Long after connecting, being replaced can only mean another Mac or another copy of Yawn, and the newest wins.
     @Test func anotherMacMayTakeOver() async throws {
         let s = try Setup()
         try await s.connect()
-        s.pretendAwake(20)
+        try await s.pretendAwake(20)
         s.relay.push(opcode: 8, [0x0f, 0xa0])
-        try await Task.sleep(for: .milliseconds(300))
-        s.pretendSleep(20)
-        try await Task.sleep(for: .seconds(2))
-        #expect(await s.events.all == [.connected(false), .connected(true), .connected(false)])
+        try await s.logged("not connected: replaced")
+        try await s.pretendSleep(20)
+        try await s.events.expect(states: [false, true, false])
         s.link.check()
-        #expect(try await s.events.connected(2) < 500)
+        try await s.events.connected(2)
     }
 
     /// Nothing asks for a check here: after two quiet minutes the connection tests itself.
@@ -681,12 +724,14 @@ private final class Setup {
         let s = try Setup()
         try await s.connect()
         s.relay.freeze()
-        s.pretendAwake(Connection.quietLimit - 1)  // so the last second passes for real
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(await s.events.all.last == .connected(true))
-        let took = try await s.events.connected(2)
-        print("MEASURED plain: reconnected \(took) ms after 119.5 quiet seconds on a dead connection")
-        #expect(took > 1000 * Connection.pingLimit && took < 1000 * (Connection.pingLimit + 1.5))
+        try await s.pretendAwake(Connection.quietLimit - 1)
+        #expect(s.relay.pings == 0)
+        try await s.pretendAwake(1.1)
+        try await until("a ping") { s.relay.pings == 1 }
+        try await s.pretendAwake(Connection.pingLimit - 0.1)
+        try await s.events.expect(states: [false, true])
+        try await s.pretendAwake(0.2)
+        try await s.events.connected(2)
     }
 
     /// A press got stuck, and the Mac sleeps on for ten minutes. Waking pings first, which frees it, and nothing may hang up before it is through.
@@ -696,41 +741,48 @@ private final class Setup {
         s.relay.stall()
         let pressed = Int(Date().timeIntervalSince1970)
         s.relay.push(relayed(message("wake", key: try s.secrets.key, ts: pressed), forwarded: pressed))
-        try await Task.sleep(for: .milliseconds(300))
+        try await s.pretendSleep()
+        try await until("a ping") { s.relay.pings == 1 }
         #expect(await s.events.wakes == 0)
-        s.pretendSleep()
-        try await Task.sleep(for: .milliseconds(200))
+        try await s.pretendAwake(Connection.pingLimit - 0.1)
+        s.relay.unstall()
+        try await s.events.expect(wakes: 1)
+        try await s.pretendAwake(Connection.pingLimit)
         #expect(s.relay.pings == 1)
-        try await Task.sleep(for: .seconds(5))
-        #expect(await s.events.wakes == 1)
-        #expect(await s.events.all.filter { $0 == .connected(false) }.count == 1)
+        try await s.events.expect(states: [false, true])
     }
 
     /// The Mac falls asleep again before the answer came, so the first ping no longer counts.
     @Test func sleepingAgainAsksAgain() async throws {
         let s = try Setup()
         try await s.connect()
-        s.relay.stall(untilMessage: 2)
-        s.pretendSleep()
-        try await Task.sleep(for: .seconds(3))
-        s.pretendSleep()
-        try await Task.sleep(for: .seconds(4.5))
+        s.relay.stall()
+        try await s.pretendSleep()
+        try await until("a ping") { s.relay.pings == 1 }
+        try await s.pretendAwake(Connection.pingLimit - 1)
+        try await s.pretendSleep()
+        try await until("another ping") { s.relay.pings == 2 }
+        try await s.pretendAwake(Connection.pingLimit - 0.1)
+        try await s.events.expect(states: [false, true])  // though the first ping is too old by now
+        s.relay.unstall()
+        try await until("the answers") { s.relay.pongsSent == 2 }
+        try await s.pretendAwake(Connection.pingLimit)
         #expect(s.relay.pings == 2)
-        #expect(await s.events.all == [.connected(false), .connected(true)])
+        try await s.events.expect(states: [false, true])
     }
 
     @Test func quietConnectionStaysUp() async throws {
         let s = try Setup()
         try await s.connect()
-        #expect(s.relay.pings == 0)
         for count in 1...3 {
-            s.pretendAwake(Connection.quietLimit)
-            try await Task.sleep(for: .milliseconds(200))
-            #expect(s.relay.pings == count)
+            try await s.pretendAwake(Connection.quietLimit - 1)
+            #expect(s.relay.pings == count - 1)
+            try await s.pretendAwake(1.1)
+            try await until("an answered ping") { s.relay.pongsSent == count }
         }
-        try await Task.sleep(for: .seconds(Connection.pingLimit + 0.5))
+        try await s.pretendAwake(Connection.pingLimit + 0.5)
         #expect(s.relay.pings == 3)
-        #expect(await s.events.all == [.connected(false), .connected(true)])
+        try await s.events.expect(states: [false, true])
     }
 
     @Test func tellsWhichConnectionIsLive() async throws {
@@ -768,65 +820,67 @@ private final class Setup {
 
     /// The first lookup hangs, as it can when the Mac wakes before its network does.
     @Test func hungLookupDoesNotDelayTheNextTry() async throws {
-        let relay = try LocalRelay(), calls = OSAllocatedUnfairLock(initialState: 0), ups = OSAllocatedUnfairLock(initialState: 0)
+        let relay = try LocalRelay(), time = TestClock(), hung = Gate(), calls = OSAllocatedUnfairLock(initialState: 0), ups = OSAllocatedUnfairLock(initialState: 0)
+        defer { hung.open() }
         let resolver = Resolver { host, port in
-            if calls.withLock({ $0 += 1; return $0 }) == 1 { sleep(6) }
+            if calls.withLock({ $0 += 1; return $0 }) == 1 { hung.block() }
             return Resolver.ask(host, port)
         }
-        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), resolver: resolver) { event in
+        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), clock: time.clock, resolver: resolver) { event in
             if case .up = event { ups.withLock { $0 += 1 } }
             return true
         }
         connection.start()
         defer { connection.stop() }
-        try await Task.sleep(for: .milliseconds(300))
+        try await until("a lookup") { hung.isReached }
+        try await time.settle(connection.poke)
         #expect(ups.withLock { $0 } == 0)
         connection.check()  // the same as a new network or a wake
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(ups.withLock { $0 } == 1)
+        try await until("connected") { ups.withLock { $0 } == 1 }
     }
 
     /// The relay's address was found before, so a lookup that hangs later costs one second.
     @Test func hungLookupFallsBackToTheLastAddress() async throws {
-        let relay = try LocalRelay(), hangs = OSAllocatedUnfairLock(initialState: false), ups = OSAllocatedUnfairLock(initialState: 0)
+        let relay = try LocalRelay(), time = TestClock(), hung = Gate(), hangs = OSAllocatedUnfairLock(initialState: false), ups = OSAllocatedUnfairLock(initialState: 0)
+        defer { hung.open() }
         let resolver = Resolver { host, port in
-            if hangs.withLock({ $0 }) { sleep(6) }
+            if hangs.withLock({ $0 }) { hung.block() }
             return Resolver.ask(host, port)
         }
-        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), resolver: resolver) { event in
+        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), clock: time.clock, resolver: resolver) { event in
             if case .up = event { ups.withLock { $0 += 1 } }
             return true
         }
         connection.start()
         defer { connection.stop() }
-        try await Task.sleep(for: .milliseconds(500))
+        try await until("connected") { ups.withLock { $0 } == 1 }
         hangs.withLock { $0 = true }
         relay.cut()
-        try await Task.sleep(for: .milliseconds(1800))
-        #expect(ups.withLock { $0 } == 2)
+        try await until("a lookup") { hung.isReached }
+        try await time.pass(Connection.lookUpLimit - 0.1, connection.poke)
+        #expect(ups.withLock { $0 } == 1)
+        try await time.pass(0.2, connection.poke)
+        try await until("connected again") { ups.withLock { $0 } == 2 }
     }
 
-    /// Connects once, and tells which of the relay's addresses was used and how long it took.
-    private func used(_ relay: LocalRelay, _ addresses: [Data]) async throws -> (address: String, ms: Double) {
-        let used = OSAllocatedUnfairLock(initialState: String?.none), began = ContinuousClock.now
-        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), resolver: Resolver { _, _ in addresses }) { event in
+    /// Connects once, and tells which of the relay's addresses was used. No time passes, except in `meanwhile`.
+    private func used(_ relay: LocalRelay, _ addresses: [Data], meanwhile: (_ time: TestClock, _ poke: () -> Void, _ isUp: () -> Bool) async throws -> Void = { _, _, _ in }) async throws -> String? {
+        let used = OSAllocatedUnfairLock(initialState: String?.none), time = TestClock()
+        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), clock: time.clock, resolver: Resolver { _, _ in addresses }) { event in
             if case .up(let live) = event { used.withLock { $0 = live.server.address } }
             return true
         }
         connection.start()
         defer { connection.stop() }
-        while true {
-            if let address = used.withLock({ $0 }) { return (address, (ContinuousClock.now - began) / .milliseconds(1)) }
-            try #require(ContinuousClock.now - began < .seconds(5))
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await meanwhile(time, connection.poke) { used.withLock { $0 } != nil }
+        try await until("connected") { used.withLock { $0 } != nil }
+        return used.withLock { $0 }
     }
 
     @Test func prefersIPv4() async throws {
         let relay = try LocalRelay(), port = try #require(relay.plain.port)
         for _ in 1...8 {
-            let result = try await used(relay, Resolver.ask("::1", port) + Resolver.ask("127.0.0.1", port))
-            #expect(result.address == "127.0.0.1" && result.ms < 1000 * Connection.ipv4HeadStart)
+            #expect(try await used(relay, Resolver.ask("::1", port) + Resolver.ask("127.0.0.1", port)) == "127.0.0.1")
         }
     }
 
@@ -845,10 +899,14 @@ private final class Setup {
         if ipv4 == "refused" { close(door) }
         defer { if ipv4 != "refused" { close(door) } }
         let broken = ipv4 == "missing" ? [] : Resolver.ask("127.0.0.1", Int(UInt16(bigEndian: name.sin_port)))
-        let result = try await used(relay, broken + Resolver.ask("::1", port)), headStart = 1000 * Connection.ipv4HeadStart
-        print("MEASURED IPv4 \(ipv4): connected over IPv6 in \(result.ms) ms")
-        #expect(result.address == "::1")
-        #expect(ipv4 == "silent" ? result.ms >= headStart && result.ms < headStart + 400 : result.ms < headStart)
+        let address = try await used(relay, broken + Resolver.ask("::1", port)) { time, poke, isUp in
+            guard ipv4 == "silent" else { return }
+            try await until("IPv6 works") { relay.visits == 1 }
+            try await time.pass(Connection.ipv4HeadStart - 0.1, poke)
+            #expect(!isUp())
+            try await time.pass(0.2, poke)
+        }
+        #expect(address == "::1")
     }
 
     /// Connecting there would make macOS ask the user about their network.
