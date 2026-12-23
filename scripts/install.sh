@@ -51,8 +51,9 @@ download() {
     work=$(mktemp -d) || stop "Couldn't make a temporary folder."
     local zip=$work/Yawn-$version.zip
     say "Downloading Yawn $version..."
+    # Tries again if nothing arrives for about 20 seconds.
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-        --retry 2 --connect-timeout 15 --max-time 600 --output "$zip" "$downloads/v$version/Yawn-$version.zip" \
+        --retry 2 --connect-timeout 15 --speed-time 20 --max-time 600 --output "$zip" "$downloads/v$version/Yawn-$version.zip" \
         || stop "The download failed, see above."
     [ "$(shasum -a 256 < "$zip" | cut -d ' ' -f 1)" = "$checksum" ] \
         || stop "The download is damaged or isn't the right file. Try again."

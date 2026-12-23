@@ -38,7 +38,7 @@ sum=$(shasum -a 256 < "$lab/files/$zip" | cut -d ' ' -f 1)
 
 # The server gives out one file, in the way named by the `how` file.
 python3 -I - "$lab" "$zip" <<'PY' &
-import http.server, pathlib, sys
+import http.server, pathlib, sys, time
 lab, name = pathlib.Path(sys.argv[1]), sys.argv[2]
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -48,9 +48,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
         if how == "cut": body = body[:len(body) // 2]
         if how == "corrupt": body = body[:500] + bytes([body[500] ^ 1]) + body[501:]
+        if how == "stalls": self.wfile.write(body[:len(body) // 2]); return time.sleep(60)
         self.wfile.write(body)
     def log_message(self, *a): pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 (lab / "port").write_text(str(server.server_port))
 server.serve_forever()
 PY
@@ -63,7 +64,7 @@ printf '#!/bin/bash\necho "$*" >> "%s/opened"\n' "$lab" > "$lab/stubs/open"; chm
 
 # The real script, pointed at the pretend places. It only sees pretend Yawns, so a real one that's open is left alone.
 prepare() {
-    sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$sum/" -e "s/{1..150}/{1..10}/" \
+    sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$sum/" -e "s/{1..150}/{1..10}/" -e "s/--speed-time 20/--speed-time 1/" \
         -e "s|^PATH=|PATH=$1$lab/stubs:|" -e "s|^applications=.*|applications=$lab/Applications|" \
         -e "s|^downloads=.*|downloads=http://127.0.0.1:$(cat "$lab/port")|" -e "s|'=https'|'=http'|g" \
         -e "s|== \*/Yawn.app/|== $lab/*/Yawn.app/|" "$scripts/install.sh"
@@ -103,6 +104,13 @@ for how in corrupt cut missing; do
     expect "keeps the old copy, opens nothing" old_kept
     expect "never opened" [ ! -e "$lab/opened" ]
 done
+
+begin "download stops halfway" stalls; pretend "$lab/Applications" 0.0.1 "$lab/bin/polite"; SECONDS=0; run
+expect "gives up soon" [ $SECONDS -lt 50 ]
+expect "after three tries" [ "$(wc -l < "$lab/requests")" -eq 3 ]
+expect "says why" says "The download failed, see above"
+expect "keeps the old copy, opens nothing" old_kept
+expect "never opened" [ ! -e "$lab/opened" ]
 
 begin "script cut off" good
 size=$(prepare "" | wc -c); prepare "" > "$lab/whole"
