@@ -38,14 +38,17 @@ private final class FakeMac: PowerControl, @unchecked Sendable {
         return locked {
             _changes += 1
             _alwaysGuarded = _alwaysGuarded && _alarm
+            _alwaysMarked = _alwaysMarked && _marker
             if !_broken { _disabled = value }
             return !_broken
         }
     }
     /// The helper's own hang alarm: whether it was running during every change, and whether it runs now.
-    private var _alarm = false, _alwaysGuarded = true
+    private var _alarm = false, _alwaysGuarded = true, _alwaysMarked = true
     var alarm: Bool { get { locked { _alarm } } set { locked { _alarm = newValue } } }
     var alwaysGuarded: Bool { locked { _alwaysGuarded } }
+    /// Whether the marker was there during every change.
+    var alwaysMarked: Bool { locked { _alwaysMarked } }
     func sleepNow() -> Bool { locked { _sleeps.append(_disabled); return !_disabled } }
     private var _lid = false, _delay = 0.0
     /// Closed.
@@ -1508,6 +1511,32 @@ private extension HelperSleepBlocker {
         installer.removeWorks = false
         await #expect(throws: HelperError.leftBehind) { try await HelperSleepBlocker(installer: installer, link: link).uninstall() }
     }
+}
+
+/// The helper's note is there the whole time that sleep is off because of it. If it can't be looked for, it may be there.
+@Test func knowsWhetherTheHelperTurnedSleepOff() throws {
+    let top = NSTemporaryDirectory() + "yawn-test-" + UUID().uuidString
+    defer { chmod(top + "/private/var/db", 0o700); try? FileManager.default.removeItem(atPath: top) }
+    let files = YawnPower.RootFiles(top: top, owner: getuid()), folder = top + "/private/var/db"
+    #expect(!HelperSleepBlocker.mayHaveTurnedSleepOff(files))
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    #expect(!HelperSleepBlocker.mayHaveTurnedSleepOff(files))
+    FileManager.default.createFile(atPath: files.marker, contents: nil)
+    #expect(HelperSleepBlocker.mayHaveTurnedSleepOff(files))
+    try FileManager.default.removeItem(atPath: files.marker)
+    chmod(folder, 0)
+    #expect(HelperSleepBlocker.mayHaveTurnedSleepOff(files))
+}
+
+/// The menu may look in the middle of a change, so the note comes first and goes last.
+@Test func theNoteIsThereWheneverTheHelperTurnedSleepOff() {
+    let mac = FakeMac(), lease = mac.lease(Int.self)
+    #expect(lease.hold(1) && mac.disabled && mac.marker)
+    mac.broken = true
+    #expect(!lease.release(1) && mac.disabled && mac.marker, "sleep isn't back yet")
+    mac.broken = false
+    lease.recover()
+    #expect(!mac.disabled && !mac.marker && mac.alwaysMarked)
 }
 
 @Test func removingOnlyAsksForThePasswordIfTheHelperIsThere() throws {

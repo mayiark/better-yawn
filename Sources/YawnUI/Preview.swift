@@ -17,6 +17,11 @@ import YawnCore
     var phoneTrouble: PhoneTrouble?
     var phoneIsTaken = false
     var codexIsInTerminal = false
+    var sleepIsOffElsewhere = false
+    var knowsSleepIsOff = false { didSet { sleepTrouble = nil } }
+    var sleepTrouble: SleepTrouble?
+    private(set) var sleepTurnedOn = 0
+    func turnSleepBackOn() async { sleepTurnedOn += 1; sleepIsOffElsewhere = false }
     /// What each `run` ends with, one after another. The last one repeats.
     var results: [SetupStep: [StepState]] = [:]
     var delay = Duration.seconds(1)

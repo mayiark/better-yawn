@@ -26,6 +26,10 @@ struct Pieces {
     /// Holds everything Yawn saves.
     var folder: URL
     var sleepIsOff: @MainActor () -> Bool?
+    /// Whether sleep is off because of Yawn, for any user of this Mac. True as well if nobody knows.
+    var sleepIsOffForYawn: @MainActor () -> Bool = { true }
+    /// Has the helper turn sleep back on, whoever turned it off.
+    var allowSleep: @MainActor () async throws -> Void = { throw CancellationError() }
     var open: @MainActor (Place) -> Void
     var forgetPreferences: @MainActor () -> Void
     /// Moves Yawn itself to the Trash. Throws if it can't.
@@ -167,6 +171,9 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var sharing: Task<Void, Never>?
     /// Yawn was just asked to quit for a new version.
     @ObservationIgnored private var quitsForUpdate = false
+    private(set) var sleepTrouble: SleepTrouble?
+    @ObservationIgnored private var isTurningSleepOn = false
+    @ObservationIgnored private var sleepWatch: Task<Void, Never>?
     @ObservationIgnored private var removing: Task<Void, Never>?
     /// The user can't change their mind any more.
     @ObservationIgnored private var removed = false
@@ -317,6 +324,7 @@ struct NoPhone: PhoneLinking {
     /// something in System Settings or in an agent, so this looks.
     func cameToFront() {
         readLoginItem()
+        if sleepTrouble != nil, !sleepIsOffElsewhere { sleepTrouble = nil }
         if removal == .no { Task { await checkSteps() } }     // also finds an agent that was installed later
         checkPhone()
     }
@@ -361,6 +369,7 @@ struct NoPhone: PhoneLinking {
         checker?.cancel()
         watching?.cancel()
         helperCheck?.cancel()
+        sleepWatch?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()
         afterWake?.cancel()
@@ -381,6 +390,58 @@ struct NoPhone: PhoneLinking {
             pieces.quit()
         }
     }
+
+    // MARK: - Sleep turned off by something else
+
+    /// The helper leaves a note before it turns sleep off, and takes it away after sleep is back. So sleep that is off
+    /// before and after looking for that note, without one, is somebody else's. For example another app's, or an old Mac's
+    /// whose settings were moved to this one.
+    var sleepIsOffElsewhere: Bool {
+        access(keyPath: \.sleepIsOffElsewhere)      // macOS tells nobody, but Yawn may have changed it. See `lookAtSleep`.
+        return removal == .no && !quitsForUpdate && pieces.sleepIsOff() == true && !pieces.sleepIsOffForYawn() && pieces.sleepIsOff() == true
+    }
+
+    var knowsSleepIsOff: Bool {
+        get { coordinator.knowsSleepIsOff }
+        set {
+            sleepTrouble = nil
+            if !removed { coordinator.knowsSleepIsOff = newValue }
+        }
+    }
+
+    func turnSleepBackOn() async {
+        guard removal == .no, !isTurningSleepOn else { return }
+        isTurningSleepOn = true
+        defer { isTurningSleepOn = false; lookAtSleep() }
+        sleepWatch?.cancel()
+        sleepTrouble = nil
+        if steps[.keepAwake] != .done {
+            let before = steps[.keepAwake]
+            await run(.keepAwake)
+            // The user only said no to this, so nothing else is missing now.
+            if before == .waiting, steps[.keepAwake] == .needsYou("") { show(.waiting, for: .keepAwake) }
+            guard steps[.keepAwake] == .done, removal == .no else { return }
+        }
+        var worked = true
+        do { try await pieces.allowSleep() } catch { worked = false }
+        guard removal == .no else { return }
+        // What macOS says counts, not what the helper says.
+        if sleepIsOffElsewhere { return sleepTrouble = worked ? .offAgain : .failed }
+        knowsSleepIsOff = false      // if it's ever off again, that is news
+        // An app that wants it off may do that again right away.
+        sleepWatch = Task {
+            for _ in 0..<5 {
+                do { try await pieces.clock.sleep(1) } catch { return }
+                if sleepIsOffElsewhere {
+                    sleepTrouble = .offAgain
+                    return lookAtSleep()
+                }
+            }
+        }
+    }
+
+    /// Has the open menu look again.
+    private func lookAtSleep() { withMutation(keyPath: \.sleepIsOffElsewhere) {} }
 
     // MARK: - Opening at login
 
@@ -437,7 +498,7 @@ struct NoPhone: PhoneLinking {
     /// by itself. `hold` includes the minutes after an agent stopped or the iPhone woke the Mac.
     private var mayUpdate: Bool {
         pieces.updates?.isOn == true && removal == .no && refreshed && !neverHadPassword
-            && running.values.allSatisfy { $0 == 0 } && !pieces.isInUse()
+            && running.values.allSatisfy { $0 == 0 } && !isTurningSleepOn && !pieces.isInUse()
             && [.allowSleep(.agentsDone), .allowSleep(.turnedOff)].contains(status.decision)
             && status.questions.isEmpty && status.mac.lidClosedSince == nil
     }
@@ -754,6 +815,7 @@ struct NoPhone: PhoneLinking {
         checker?.cancel()
         watching?.cancel()
         helperCheck?.cancel()
+        sleepWatch?.cancel()
         reachable?.cancel()
         troubleLasts?.cancel()
         afterWake?.cancel()

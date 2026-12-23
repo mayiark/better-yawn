@@ -18,11 +18,15 @@ struct MenuCard: Equatable {
     /// In the order the keyboard goes through them.
     var choices: [Choice] { [main, later].compactMap { $0 } + others }
 
-    @MainActor init(_ controller: any YawnControlling, enterPassword: @escaping () -> Void, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void) {
+    @MainActor init(_ controller: any YawnControlling, enterPassword: @escaping () -> Void, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void,
+                    turnSleepOn: @escaping () -> Void = {}) {
         let isLeaving = controller.removal != .no       // then only quitting is left
         let setup = controller.needsSetup && !isLeaving ? Choice(title: "Finish setup", press: openSetup) : nil
         (face, words) = controller.menuLook
-        if controller.needsPassword {
+        if controller.asksAboutSleep {
+            main = .init(title: Self.sleepOn, press: turnSleepOn)
+            later = .init(title: "Leave it") { controller.knowsSleepIsOff = true }
+        } else if controller.needsPassword {
             let problem = controller.passwordProblem
             // From another folder nothing would work.
             if problem?.contains("Applications folder") != true {
@@ -35,14 +39,18 @@ struct MenuCard: Equatable {
         } else {
             main = setup
         }
+        // The user chose that, so it's only a quiet offer. Beside something else to do there is no room for it.
+        if controller.sleepIsOffNow, main == nil { later = .init(title: Self.sleepOn, press: turnSleepOn) }
         others = [.init(title: "Settings", press: openSettings), .init(title: "Quit Yawn", press: controller.quit)]
         height = measured
     }
 
+    private static let sleepOn = "Turn sleep back on"
+
     // MARK: Sizes
 
     /// Wider when a second thing to do needs the room.
-    var width: Double { later == nil ? 464 : 492 }
+    var width: Double { main == nil || later == nil ? 464 : 492 }
     /// Bigger when there is more height, and smaller with a battery under it.
     var pillow: Double { extra == .battery ? 168 : min(216, 200 + (height - 204) * 0.27) }
     /// From the middle of the pillow to the right side.
@@ -51,14 +59,14 @@ struct MenuCard: Equatable {
     var seat: Double { height / 2 + (extra == .battery ? 13 : 0) }
     static let room = 238.0, side = 26.0, top = 24.0, bottom = 24.0
     static let title = (size: 24.0, line: 26.0), text = (size: 14.5, line: 19.0)
-    static let gap = 6.0, mainHeight = 40.0, otherHeight = 36.0, aboveMain = 14.0, aboveOthers = 18.0
+    static let gap = 6.0, mainHeight = 40.0, laterHeight = 20.0, otherHeight = 36.0, aboveMain = 14.0, aboveOthers = 18.0
 
     @MainActor private var measured: Double {
         func count(_ text: String, _ size: Double, _ weight: Int) -> Double {
             Double(Lines.lines(text, .fat(size, weight), NSFont.fatTracking(size), Self.room).count)
         }
         let words = count(words.title, Self.title.size, 900) * Self.title.line + Self.gap + count(words.text, Self.text.size, 650) * Self.text.line
-        let height = Self.top + words + (main == nil ? 0 : Self.aboveMain + Self.mainHeight) + Self.aboveOthers + Self.otherHeight + Self.bottom
+        let height = Self.top + words + (main == nil && later == nil ? 0 : Self.aboveMain + (main == nil ? Self.laterHeight : Self.mainHeight)) + Self.aboveOthers + Self.otherHeight + Self.bottom
         return max(204, height)
     }
 
@@ -92,17 +100,21 @@ struct MenuCardView: View, @preconcurrency Equatable {
             Lines(card.words.title, MenuCard.title.size, 900, line: MenuCard.title.line, width: MenuCard.room)
                 .accessibilityAddTraits(.isHeader)
             Lines(card.words.text, MenuCard.text.size, 650, line: MenuCard.text.line, width: MenuCard.room).padding(.top, MenuCard.gap)
-            if let main = card.main {
+            if card.main != nil || card.later != nil {
                 HStack(spacing: 14) {
-                    Button(main.title, action: main.press)
-                        .buttonStyle(FatButton(height: MenuCard.mainHeight, side: 18, size: 15, weight: 850,
-                                               fill: card.face == .sleep ? Brand.yellow : .black, text: card.face == .sleep ? .black : .white))
-                        .modifier(Ring(shows: isSelected(main), distance: 5))
+                    if let main = card.main {
+                        Button(main.title, action: main.press)
+                            .buttonStyle(FatButton(height: MenuCard.mainHeight, side: 18, size: 15, weight: 850,
+                                                   fill: card.face == .sleep ? Brand.yellow : .black, text: card.face == .sleep ? .black : .white))
+                            .modifier(Ring(shows: isSelected(main), distance: 5))
+                    }
                     if let later = card.later {
                         Button(later.title, action: later.press).buttonStyle(QuietButton(size: 14)).fixedSize()
+                            .padding(.leading, card.main == nil ? -4 : 0)       // in line with the words
                             .modifier(Ring(shows: isSelected(later), distance: 3))
                     }
                 }
+                .frame(height: card.main == nil ? MenuCard.laterHeight : MenuCard.mainHeight)
                 .padding(.top, MenuCard.aboveMain)
             }
             Spacer(minLength: 0)
@@ -161,10 +173,11 @@ extension YawnControlling {
 
     /// For the menu and for its icon, so they never disagree.
     var menuLook: (face: MenuBarArt.Face, words: MenuWords) {
-        guard needsPassword else { return (status.face, status.menuWords(settings)) }
+        if asksAboutSleep { return (status.face, .sleepIsOff(sleepTrouble)) }
+        guard needsPassword else { return (status.face, wordsWhileSleepIsOff ?? status.menuWords(settings)) }
         guard oldHelperWorks else { return (.problem, passwordProblem.map { .init(title: MenuWords.password.title, text: $0.curly) } ?? .password) }
         if let passwordProblem { return (status.face, .init(title: MenuWords.update, text: passwordProblem.curly)) }
-        var words = status.menuWords(settings)
+        var words = wordsWhileSleepIsOff ?? status.menuWords(settings)
         words.text += " \(MenuWords.update)."
         return (status.face, words)
     }

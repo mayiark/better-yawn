@@ -114,6 +114,11 @@ import YawnCore
                                                        problem: "Yawn stopped keeping your Mac awake because it can't check the battery or heat."))),
             Shot(name: "Menu: too hot", view: menu(.init(decision: .allowSleep(.heat)))),
             Shot(name: "Menu: low battery", view: menu(.init(decision: .allowSleep(.batteryFloor)))),
+            Shot(name: "Menu: sleep is off", view: AnyView(MenuShot.view(SleepIsOffTests.off()))),
+            Shot(name: "Menu: sleep is off again", view: AnyView(MenuShot.view(SleepIsOffTests.off(trouble: .offAgain)))),
+            Shot(name: "Menu: sleep is off, failed", view: AnyView(MenuShot.view(SleepIsOffTests.off(trouble: .failed)))),
+            Shot(name: "Menu: sleep is off, known", view: AnyView(MenuShot.view(SleepIsOffTests.off(known: true)))),
+            Shot(name: "Menu: sleep is off, known, low battery", view: AnyView(MenuShot.view(SleepIsOffTests.off(.init(decision: .allowSleep(.batteryFloor), mac: .init(onBattery: true, batteryPercent: 9)), known: true)))),
             Shot(name: "Icons", view: AnyView(HStack(spacing: 12) {
                 ForEach([MenuBarArt.Face.work, .needs, .sleep, .problem], id: \.self) { Image(nsImage: MenuBarArt.image($0)) }
             }.padding(8))),

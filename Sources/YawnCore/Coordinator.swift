@@ -64,6 +64,12 @@ public struct SystemClock: TimeKeeping {
         set { saved.setupWasBegun = newValue }
     }
 
+    /// Whether the user has read that something other than Yawn turned sleep off.
+    public var knowsSleepIsOff: Bool {
+        get { saved.knowsSleepIsOff }
+        set { saved.knowsSleepIsOff = newValue }
+    }
+
     /// The day this Mac's model was last sent, counted from 1970 in UTC. Only nil if it surely never was.
     public var lastShared: Int? {
         get { saved.lastShared }
@@ -669,6 +675,7 @@ public struct SystemClock: TimeKeeping {
         var setupWasFinished = false
         var lastShared: Int?
         var stepsThatWorked: Set<String> = []
+        var knowsSleepIsOff = false
         private static let unknownDay = 0
 
         init() {}
@@ -677,6 +684,7 @@ public struct SystemClock: TimeKeeping {
             let saved = try decoder.container(keyedBy: CodingKeys.self)
             settings = try saved.decode(YawnSettings.self, forKey: .settings)       // always there, or the file is damaged
             lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
+            knowsSleepIsOff = (try? saved.decode(Bool.self, forKey: .knowsSleepIsOff)) ?? false
             asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
             madePhoneKeys = (try? saved.decode(Bool.self, forKey: .madePhoneKeys)) ?? false

@@ -46,7 +46,8 @@ extension Pieces {
             shareModel: UsageSender(to: Config.counter, version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?.send,
             isInUse: { HelperSleepBlocker.isAskingForPassword || isInUse(keyWindow: NSApp.keyWindow, windows: NSApp.windows) },
             folder: SavedFiles.folder,
-            sleepIsOff: { MacSensor.sleepIsOff() },
+            sleepIsOff: { MacSensor.sleepIsOff() }, sleepIsOffForYawn: { HelperSleepBlocker.mayHaveTurnedSleepOff() },
+            allowSleep: { do { try await helper.allowSleep() } catch { macOSLog("helper: \(error)"); throw error } },
             open: { open($0) },
             forgetPreferences: {
                 OpenAgain.stop()        // the end of removing Yawn

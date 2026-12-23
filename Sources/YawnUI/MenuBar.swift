@@ -204,6 +204,15 @@ extension PopUpKeeper {
         }, openSettings: { [weak self] in
             self?.closeMenu()
             self?.openSettings()
+        }, turnSleepOn: { [weak self] in
+            guard controller.steps[.keepAwake] != .done else { return _ = Task { await controller.turnSleepBackOn() } }
+            self?.letGo()
+            Task {
+                await YawnPopUp.whileLookingAway(worked: { $0 }) {
+                    await controller.turnSleepBackOn()
+                    return controller.steps[.keepAwake] == .done
+                }
+            }
         })
     }
 

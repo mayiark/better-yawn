@@ -199,6 +199,13 @@ public enum ButtonOwner: Sendable {
     case unknown
 }
 
+/// Why sleep is still off after the user turned it back on.
+public enum SleepTrouble: Sendable {
+    /// It worked, but a moment later sleep was off again, and not because of Yawn.
+    case offAgain
+    case failed
+}
+
 /// Why the iPhone couldn't wake this Mac if it slept now.
 public enum PhoneTrouble: Sendable {
     case noServer
@@ -253,6 +260,14 @@ public enum PhoneTrouble: Sendable {
     func openHelp(for step: SetupStep)
     /// Codex is only there as a Terminal command, without the ChatGPT app.
     var codexIsInTerminal: Bool { get }
+    /// Sleep is turned off on this Mac, and Yawn didn't do that. Looked up each time.
+    var sleepIsOffElsewhere: Bool { get }
+    /// The user has read that and wants to leave it like that.
+    var knowsSleepIsOff: Bool { get set }
+    /// Why sleep is still off after the last `turnSleepBackOn`.
+    var sleepTrouble: SleepTrouble? { get }
+    /// Asks for the password first if there is no helper yet, or an old one.
+    func turnSleepBackOn() async
     var removal: Removal { get }
     /// Whether macOS will ask for the password when Yawn is removed.
     var removingNeedsPassword: Bool { get }

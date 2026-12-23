@@ -50,6 +50,13 @@ public actor HelperSleepBlocker: SleepBlocking {
         self.allowLink = allowLink ?? keepLink
     }
 
+    /// Whether the helper's note is there that it turned sleep off, or can't be looked for.
+    public static func mayHaveTurnedSleepOff() -> Bool { mayHaveTurnedSleepOff(RootFiles()) }
+    static func mayHaveTurnedSleepOff(_ files: RootFiles) -> Bool {
+        var info = stat()
+        return lstat(files.marker, &info) == 0 || errno != ENOENT
+    }
+
     /// Only if there is something to remove.
     public nonisolated var removingNeedsPassword: Bool { installer.leftovers() }
     nonisolated var isInstalled: Bool { installer.status() == .ready }
