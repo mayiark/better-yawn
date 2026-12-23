@@ -9,11 +9,15 @@ import YawnUI
 /// How this copy was started. Anything unexpected, like a test or `swift run`, never gets near the real Mac.
 enum Launch: Equatable {
     case real, demo, refused
+    /// The pretend version, with everything set up and the last page of setup open.
+    case lastPage(iPhone: Bool)
 
     static let bundleID = "sh.starlit.yawn"
 
     init(environment: [String: String], bundleID: String?, bundlePath: String) {
         if environment["YAWN_DEMO"] == "1" { self = .demo }
+        else if environment["YAWN_DEMO"] == "last-page" { self = .lastPage(iPhone: false) }
+        else if environment["YAWN_DEMO"] == "last-page-iphone" { self = .lastPage(iPhone: true) }
         else if bundleID == Self.bundleID, bundlePath.hasSuffix(".app") { self = .real }
         else { self = .refused }
     }
@@ -57,7 +61,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
 @MainActor func quitYawn() { outsideMainQueue { NSApp.terminate(nil) } }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
-    lazy var controller = Controller(Launch.current == .demo ? .demo() : .real())
+    lazy var controller = Controller(Self.pieces(Launch.current))
     private var lock: InstanceLock?
     private var terminateSignal: (any DispatchSourceSignal)?
     var started = false
@@ -75,6 +79,14 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             center.addObserver(self, selector: #selector(cameToFront), name: name, object: nil)
         }
         Task { await start(quietly: quietly) }
+    }
+
+    private static func pieces(_ launch: Launch) -> Pieces {
+        switch launch {
+        case .demo: .demo()
+        case .lastPage(let iPhone): .demo(lastPage: true, iPhone: iPhone)
+        case .real, .refused: .real()
+        }
     }
 
     @objc private func cameToFront() { if started { controller.cameToFront() } }
@@ -100,6 +112,10 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         controller.popUps?.showSetup = { [controller] in YawnWindows.showSetup(controller) }
         YawnMenu.start(controller, controller.popUps)
         await controller.start()
+        if case .lastPage = Launch.current {
+            try? await Task.sleep(for: .seconds(0.5))       // the pretend iPhone needs a moment
+            return YawnWindows.showLastPage(controller)
+        }
         // Later visits to setup go straight to the next step, which may ask for a password. So those only open from the
         // menu, where the user asks for it.
         if !quietly, !controller.hasBegunSetup { YawnWindows.showSetup(controller) }

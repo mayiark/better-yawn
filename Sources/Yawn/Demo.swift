@@ -2,13 +2,16 @@ import AppKit
 import YawnCore
 
 // A pretend Mac for looking at the screens: YAWN_DEMO=1. No hooks, settings, network, power or password windows.
+// YAWN_DEMO=last-page opens the last page of setup. "Set up" works there too, and the pretend iPhone answers after a few
+// seconds. With YAWN_DEMO=last-page-iphone it can already wake the Mac.
 
 extension Pieces {
-    @MainActor static func demo() -> Pieces {
-        let story = DemoStory()
+    /// With `lastPage` everything is set up, and nothing happens in the meantime.
+    @MainActor static func demo(lastPage: Bool = false, iPhone: Bool = false) -> Pieces {
+        let story = DemoStory(scenes: lastPage ? [.init()] : DemoStory.scenes)
         return Pieces(
-            agents: story, hooks: DemoHooks(), installedAgents: { [.claude: .app, .codex: .app] }, sensors: story, blocker: DemoBlocker(story: story),
-            phone: (DemoPhone(), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
+            agents: story, hooks: DemoHooks(installed: lastPage), installedAgents: { [.claude: .app, .codex: .app] }, sensors: story, blocker: DemoBlocker(story: story, installed: lastPage),
+            phone: (DemoPhone(paired: iPhone, answersAfter: lastPage ? 6 : 40), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
             login: DemoLoginItem(), updates: DemoUpdates(),
             shareModel: { print("Demo: would send the Mac's model\($0 ? ", for the first time" : "")"); return true },
             folder: FileManager.default.temporaryDirectory.appending(path: "yawn-demo-\(UUID().uuidString)"),
@@ -28,10 +31,12 @@ struct DemoStory: AgentMonitoring, MacSensing {
         Scene(working: [.claude]), Scene(working: [.claude, .codex]), Scene(waiting: [.codex]), Scene(),
         Scene(working: [.codex], battery: 18), Scene(working: [.claude], broken: true),
     ]
+    private let story: [Scene]
     private let seconds = 12.0
     private let began = Date()
+    init(scenes: [Scene]) { story = scenes }
 
-    var scene: Scene { Self.scenes[Int(Date().timeIntervalSince(began) / seconds) % Self.scenes.count] }
+    var scene: Scene { story[Int(Date().timeIntervalSince(began) / seconds) % story.count] }
 
     func sessions() -> AsyncStream<[AgentSession]> {
         stream { scene in
@@ -73,8 +78,8 @@ final class DemoUpdates: Updating {
 actor DemoBlocker: RemovableBlocking {
     struct Broken: Error {}
     private let story: DemoStory
-    private var installed = false
-    init(story: DemoStory) { self.story = story }
+    private var installed: Bool
+    init(story: DemoStory, installed: Bool) { self.story = story; self.installed = installed }
 
     func status() -> BlockerStatus { !installed ? .notInstalled : story.scene.broken ? .unavailable("Pretend problem") : .ready }
     func prepare() async throws { try await Task.sleep(for: .seconds(2)); installed = true }
@@ -88,6 +93,7 @@ actor DemoBlocker: RemovableBlocking {
 final class DemoHooks: HookInstalling, @unchecked Sendable {
     private let lock = NSLock()
     private var installed: [AgentKind: Date] = [:]
+    init(installed: Bool) { if installed { self.installed = [.claude: .distantPast, .codex: .distantPast] } }
     func status(of agent: AgentKind) -> HookStatus {
         guard let date = lock.withLock({ installed[agent] }) else { return .notInstalled }
         return agent == .codex && Date().timeIntervalSince(date) < 6 ? .needsTrust : .installed
@@ -97,18 +103,24 @@ final class DemoHooks: HookInstalling, @unchecked Sendable {
     func uninstall(for agent: AgentKind) { lock.withLock { installed[agent] = nil } }
 }
 
-/// The pretend iPhone presses the button a while after the code is shown.
+/// The pretend iPhone presses the button a while after the code is shown. If it is `paired`, it did that before.
 final class DemoPhone: PhonePairing, @unchecked Sendable {
     private let lock = NSLock()
-    private var paired = false
+    private var paired: Bool
+    private let wait: Double
     private let stream: AsyncStream<PhoneEvent>, input: AsyncStream<PhoneEvent>.Continuation
-    init() { (stream, input) = AsyncStream.makeStream() }
+    init(paired: Bool, answersAfter wait: Double) {
+        self.paired = paired
+        self.wait = wait
+        (stream, input) = AsyncStream.makeStream()
+        if paired { input.yield(.wake(Date())) }
+    }
 
     var isPaired: Bool { lock.withLock { paired } }
     func pairIfNeeded(replacing: Bool, newKey: Bool) {
         lock.withLock { paired = true }
-        Task { [input] in
-            try? await Task.sleep(for: .seconds(40))
+        Task { [input, wait] in
+            try? await Task.sleep(for: .seconds(wait))
             input.yield(.wake(Date()))
         }
     }

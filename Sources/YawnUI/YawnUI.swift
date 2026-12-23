@@ -48,12 +48,15 @@ public struct YawnKeys: Scene {
 
     public static func showSetup(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false) }
 
+    /// For the pretend version. Everybody else gets there through setup.
+    public static func showLastPage(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false, lastPage: true) }
+
     /// `phoneAgain` opens only the iPhone's page. One setup window is enough, so the one that is already open stays.
-    static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool) {
+    static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool, lastPage: Bool = false) {
         if setup == nil {
             let flow = SetupFlow(controller: controller, phoneAgain: phoneAgain)
             // Coming back to finish: the welcome was already read.
-            if phoneAgain || controller.steps.values.contains(.done) { flow.start() }
+            if lastPage { flow.start(at: .finish) } else if phoneAgain || controller.steps.values.contains(.done) { flow.start() }
             let window = HostWindow(title: "Set up Yawn") { close in
                 SetupView(flow: flow, onClose: { flyOut(flow, close) })
             }

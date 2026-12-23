@@ -178,6 +178,9 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     #expect(launch("sh.starlit.yawn", "/Applications/Yawn.app") == .real)
     #expect(launch("sh.starlit.yawn", "/Applications/Yawn.app", ["YAWN_DEMO": "1"]) == .demo)
     #expect(launch(nil, "/tmp/debug", ["YAWN_DEMO": "1"]) == .demo)
+    #expect(launch(nil, "/tmp/debug", ["YAWN_DEMO": "last-page"]) == .lastPage(iPhone: false))
+    #expect(launch(nil, "/tmp/debug", ["YAWN_DEMO": "last-page-iphone"]) == .lastPage(iPhone: true))
+    #expect(launch(nil, "/tmp/debug", ["YAWN_DEMO": "last"]) == .refused)
     #expect(launch(nil, "/tmp/debug") == .refused)
     #expect(launch("com.apple.dt.xctest.tool", "/usr/bin") == .refused)
     #expect(Launch.current == .refused, "tests must never count as the real app")
@@ -795,6 +798,18 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(app.steps[.claude] == .done)
         _ = await app.remove()
         #expect(!FileManager.default.fileExists(atPath: pieces.folder.path))
+    }
+
+    /// The pretend version that opens the last page of setup.
+    @Test(arguments: [false, true]) func demoOfTheLastPageIsSetUp(iPhone: Bool) async {
+        let pieces = Pieces.demo(lastPage: true, iPhone: iPhone), app = Controller(pieces)
+        #expect(pieces.folder.path.hasPrefix(FileManager.default.temporaryDirectory.path))
+        await app.start()
+        #expect(app.steps[.keepAwake] == .done && app.steps[.claude] == .done && app.steps[.codex] == .done)
+        for _ in 0..<500 where iPhone && app.steps[.phone] != .done { app.cameToFront(); try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(app.steps[.phone] == (iPhone ? .done : .waiting))
+        await app.stop()
+        try? FileManager.default.removeItem(at: pieces.folder)
     }
 }
 

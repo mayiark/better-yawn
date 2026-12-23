@@ -132,12 +132,13 @@ import YawnCore
         start()
     }
 
-    func start() {
+    /// Goes to the first page that isn't done, or to `page`.
+    func start(at page: Page? = nil) {
         closed = false
         if isPhoneAgain { watch(); return go(to: isDone(.keepAwake) ? .phone : .password) }
         for page in [Page.password, .agents, .phone] where !isMissing(page) { stars.insert(page) }
         watch()
-        go(to: next(after: .welcome))
+        go(to: page ?? next(after: .welcome))
     }
 
     func enterPassword() {
