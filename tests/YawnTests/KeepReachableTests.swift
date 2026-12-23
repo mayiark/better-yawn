@@ -14,40 +14,53 @@ private final class FastClock: TimeKeeping, @unchecked Sendable {
 }
 
 private actor Helper {
-    var asked: [KeptConnection?] = [], busy = false, overlapped = false
+    var asked: [KeptConnection?] = [], busy = false, overlapped = false, error: (any Error)?
     func keep(_ connection: KeptConnection?) async throws {
         overlapped = overlapped || busy
         busy = true
         try? await Task.sleep(for: .milliseconds(5))
         busy = false
         asked.append(connection)
-        throw CancellationError()       // a helper that fails must not stop anything
+        if let error { throw error }
     }
+    func set(_ new: (any Error)?) { error = new }
 }
 
-@Test func theHelperHearsAboutEveryConnection() async throws {
-    let first = try #require(KeptConnection(mac: "10.0.0.2", port: 50_001, server: "104.18.0.1", serverPort: 443))
-    let second = try #require(KeptConnection(mac: "10.0.0.2", port: 50_002, server: "104.18.0.1", serverPort: 443))
-    let (stream, input) = AsyncStream<KeptConnection?>.makeStream(), helper = Helper(), clock = FastClock()
-    let task = Task { await keepReachable(stream, clock: clock) { try await helper.keep($0) } }
-    func until(_ done: ([KeptConnection?]) -> Bool) async -> Bool {
-        for _ in 0..<1000 { if done(await helper.asked) { return true }; try? await Task.sleep(for: .milliseconds(2)) }
-        return false
-    }
-    for quick in [nil, second, nil, first] { input.yield(quick); try await Task.sleep(for: .milliseconds(1)) }
-    #expect(await until { $0.filter { $0 == first }.count >= 3 }, "it asks again now and then")
-    input.yield(second)
-    #expect(await until { $0.last == second })
+private actor Heard {
+    var all: [PhoneTrouble?] = []
+    func hear(_ trouble: PhoneTrouble?) { all.append(trouble) }
+    func has(_ trouble: PhoneTrouble?, after count: Int) -> Bool { all.count > count + 1 && all.last == .some(trouble) }
+}
+
+private func connection(_ port: UInt16) throws -> KeptConnection {
+    try #require(KeptConnection(mac: "10.0.0.2", port: port, server: "104.18.0.1", serverPort: 443))
+}
+
+private func until(_ done: () async -> Bool) async -> Bool {
+    for _ in 0..<1000 { if await done() { return true }; try? await Task.sleep(for: .milliseconds(2)) }
+    return false
+}
+
+/// A helper that fails must not stop anything.
+@Test(arguments: [true, false]) func theHelperHearsAboutEveryConnection(works: Bool) async throws {
+    let first = try connection(50_001), second = try connection(50_002)
+    let (stream, input) = AsyncStream<PhoneConnection>.makeStream(), helper = Helper(), clock = FastClock()
+    await helper.set(works ? nil : CancellationError())
+    let task = Task { await keepReachable(stream, clock: clock, tell: { _ in }) { try await helper.keep($0) } }
+    for quick in [.none, .usable(second), .none, .usable(first)] as [PhoneConnection] { input.yield(quick); try await Task.sleep(for: .milliseconds(1)) }
+    #expect(await until { await helper.asked.filter { $0 == first }.count >= 3 }, "it asks again now and then")
+    input.yield(.usable(second))
+    #expect(await until { await helper.asked.last == second })
     let since = await helper.asked.lastIndex { $0 != second }! + 1
-    #expect(await until { $0.count > since + 3 })
+    #expect(await until { await helper.asked.count > since + 3 })
     #expect(await helper.asked[since...].allSatisfy { $0 == second })
-    input.yield(nil)
-    #expect(await until { $0.last == .some(nil) })
+    input.yield(.none)
+    #expect(await until { await helper.asked.last == .some(nil) })
     let count = await helper.asked.count
     try await Task.sleep(for: .milliseconds(100))
     #expect(await helper.asked.count == count, "nothing to remind it of")
-    input.yield(first)
-    #expect(await until { $0.last == first })
+    input.yield(.usable(first))
+    #expect(await until { await helper.asked.last == first })
     task.cancel()
     await task.value
     try await Task.sleep(for: .milliseconds(20))
@@ -55,5 +68,28 @@ private actor Helper {
     try await Task.sleep(for: .milliseconds(100))
     #expect(await helper.asked.count == end)
     #expect(await !helper.overlapped)
-    #expect(clock.waits == [60], "the lid may close soon after the helper or macOS forgot")
+    #expect(clock.waits == [works ? 60 : 20], "the lid may close soon after the helper or macOS forgot")
+}
+
+@Test func itSaysWhatIsInTheWay() async throws {
+    let (stream, input) = AsyncStream<PhoneConnection>.makeStream(), helper = Helper(), heard = Heard()
+    let task = Task { await keepReachable(stream, clock: FastClock(), tell: { await heard.hear($0) }) { try await helper.keep($0) } }
+    func says(_ trouble: PhoneTrouble?, _ what: Comment) async {
+        let before = await heard.all.count
+        #expect(await until { await heard.has(trouble, after: before) }, what)
+    }
+    input.yield(.none)
+    #expect(await until { await heard.all == [.noServer] })
+    input.yield(.unusable)
+    #expect(await until { await heard.all == [.noServer, .network] })
+    input.yield(.usable(try connection(50_001)))
+    await says(nil, "it works")
+    await helper.set(HelperError.noAnswer)
+    await says(.helper, "missing, old or silent")
+    await helper.set(HelperError.refused)
+    await says(.macOS, "macOS said no")
+    await helper.set(HelperError.notOnScreen)
+    await says(nil, "another user is on screen, which says nothing about waking")
+    task.cancel()
+    await task.value
 }

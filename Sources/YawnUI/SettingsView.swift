@@ -86,6 +86,7 @@ struct SettingsView: View {
                 .modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
             if controller.phoneIsPaired { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
+            if let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
             if controller.steps[.phone] != .notNeeded {
                 HStack(spacing: 10) {
                     RowTitle("iPhone").frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)

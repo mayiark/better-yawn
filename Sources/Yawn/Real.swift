@@ -21,8 +21,8 @@ extension Pieces {
     @MainActor static func real() -> Pieces {
         precondition(Launch.current == .real, "Only the real app may touch the Mac.")
         let helper = HelperSleepBlocker(), phone = phone()
-        var reachable: (@Sendable () async -> Void)?
-        if let link = phone?.link { reachable = { await keepReachable(link.liveConnections().map { $0.flatMap(KeptConnection.init) }) { try await helper.keep($0) } } }
+        var reachable: Pieces.KeepReachable?
+        if let link = phone?.link { reachable = { await keepReachable(link.liveConnections().map(PhoneConnection.init), tell: $0) { try await helper.keep($0) } } }
         let hooks = HookInstaller(program: Bundle.main.bundleURL.appending(path: "Contents/MacOS/YawnHook"))
         return Pieces(
             agents: AgentMonitor(hooksWork: { hooks.status(of: $0) == .installed }),
@@ -82,11 +82,23 @@ extension Pieces {
     }
 }
 
+enum PhoneConnection: Equatable {
+    /// `unusable` is one that macOS can't keep during sleep.
+    case none, unusable, usable(KeptConnection)
+
+    init(_ live: LiveConnection?) {
+        guard let live else { self = .none; return }
+        self = KeptConnection(live).map(Self.usable) ?? .unusable
+    }
+}
+
 /// Tells the helper about every new connection of the iPhone link. There only is one while an iPhone is paired and may
-/// wake this Mac. Asks again every minute, because the helper may have been restarted, updated or installed since.
+/// wake this Mac. Asks again every minute, because the helper may have been restarted, updated or installed since, and
+/// sooner if it failed. `tell` hears what keeps the iPhone from waking this Mac, or nil once the helper has the connection.
 func keepReachable<Connections: AsyncSequence>(_ connections: Connections, clock: any TimeKeeping = SystemClock(),
+                   tell: @escaping @Sendable (PhoneTrouble?) async -> Void,
                    _ keep: @escaping @Sendable (KeptConnection?) async throws -> Void) async
-where Connections.Element == KeptConnection? {
+where Connections.Element == PhoneConnection {
     var asking: Task<Void, Never>?
     var news = connections.makeAsyncIterator()
     while let connection = try? await news.next() {
@@ -94,10 +106,20 @@ where Connections.Element == KeptConnection? {
         // One at a time, so an old request never arrives after a new one.
         asking = Task { [asking] in
             await asking?.value
+            guard !Task.isCancelled else { return }
+            guard case .usable(let usable) = connection else {
+                await tell(connection == .none ? .noServer : .network)
+                return _ = try? await keep(nil)
+            }
             while !Task.isCancelled {
-                try? await keep(connection)
-                guard connection != nil else { return }
-                try? await clock.sleep(60)
+                var worked = false, trouble: PhoneTrouble? = .helper
+                do { try await keep(usable); (worked, trouble) = (true, nil) } catch HelperError.refused { trouble = .macOS } catch HelperError.notOnScreen {
+                    // The helper wouldn't do it for this user now, whatever macOS says. Nobody is looking either.
+                    trouble = nil
+                } catch {}
+                if Task.isCancelled { return }
+                await tell(trouble)
+                try? await clock.sleep(worked ? 60 : 20)
             }
         }
     }

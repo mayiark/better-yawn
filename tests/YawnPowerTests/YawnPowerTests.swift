@@ -1017,7 +1017,8 @@ private extension HelperSleepBlocker {
         try await blocker.setBlocked(true)
         #expect(await blocker.status() == .ready)
         installer.current = .notInstalled
-        try await blocker.keep(connection)          // nobody to ask, and that's fine
+        await #expect(throws: HelperError.noAnswer) { try await blocker.keep(connection) }
+        try await blocker.keep(nil)         // nobody to ask, and that's fine
         #expect(await keep.sent.count == 3)
     }
 

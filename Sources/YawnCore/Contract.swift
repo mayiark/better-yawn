@@ -181,6 +181,17 @@ public enum Removal: Equatable, Sendable {
     case left([String])
 }
 
+/// Why the iPhone couldn't wake this Mac if it slept now.
+public enum PhoneTrouble: Sendable {
+    case noServer
+    /// Connected, but not over IPv4 to port 443. macOS only keeps such a connection during sleep.
+    case network
+    /// Missing, too old or silent.
+    case helper
+    /// macOS doesn't keep the connection.
+    case macOS
+}
+
 /// What the screens may ask the app to do. The app and the previews each provide one.
 @MainActor public protocol YawnControlling: AnyObject {
     var status: YawnStatus { get }
@@ -196,6 +207,8 @@ public enum Removal: Equatable, Sendable {
     var phoneLink: URL? { get }
     /// Whether this Mac has keys for an iPhone button.
     var phoneIsPaired: Bool { get }
+    /// Only while the iPhone may wake this Mac, and only once it has lasted a while.
+    var phoneTrouble: PhoneTrouble? { get }
     /// The iPhone button belongs to another Mac, or to an earlier setup of this one. The phone step stops there until
     /// the user agrees to replace that.
     var phoneIsTaken: Bool { get }

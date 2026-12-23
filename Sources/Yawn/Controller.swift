@@ -27,8 +27,10 @@ struct Pieces {
     var trashYawn: @MainActor () throws -> Void
     var quit: @MainActor () -> Void
     var surroundings: (any Surroundings)?
-    /// Has the helper keep the iPhone link's connection alive during sleep, until the task is cancelled.
-    var keepPhoneReachable: (@Sendable () async -> Void)?
+    /// Has the helper keep the iPhone link's connection alive during sleep, until the task is cancelled. Says whenever it
+    /// knows whether that works.
+    typealias KeepReachable = @Sendable (_ tell: @escaping @Sendable (PhoneTrouble?) async -> Void) async -> Void
+    var keepPhoneReachable: KeepReachable?
 }
 
 /// An agent someone only has in the Terminal is approved with other words.
@@ -77,12 +79,16 @@ struct NoPhone: PhoneLinking {
     private(set) var phoneLink: URL?
     private(set) var phoneIsPaired = false
     private(set) var phoneIsTaken = false
+    var phoneTrouble: PhoneTrouble? { phoneIsPaired && settings.wakesFromPhone ? lastingTrouble : nil }
+    private var lastingTrouble: PhoneTrouble?
     var status: YawnStatus { coordinator.status }
     var settings: YawnSettings {
         get { coordinator.settings }
         set {
             if removed { return }       // or the deleted folder would come back
+            let phoneSwitched = newValue.wakesFromPhone != settings.wakesFromPhone
             coordinator.settings = newValue
+            if phoneSwitched { waitForPhone() }
             updatePopUp()
         }
     }
@@ -123,6 +129,9 @@ struct NoPhone: PhoneLinking {
     /// The helper worked before, and still didn't answer after a while.
     @ObservationIgnored private var helperIsLost = false
     @ObservationIgnored private var reachable: Task<Void, Never>?
+    /// Nil if the iPhone can wake this Mac, or nobody knows yet.
+    @ObservationIgnored private var trouble: PhoneTrouble?
+    @ObservationIgnored private var troubleLasts: Task<Void, Never>?
     /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var refreshed = false
@@ -162,7 +171,7 @@ struct NoPhone: PhoneLinking {
         await checkSteps()
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
         popUps?.start()
-        reachable = pieces.keepPhoneReachable.map { keep in Task { await keep() } }
+        reachable = pieces.keepPhoneReachable.map { keep in Task { await keep { await self.phoneHas($0) } } }
         await coordinator.start()
         if !accountCannotUpdate { pieces.updates?.start { [weak self] in self?.update($0) } }
     }
@@ -235,6 +244,7 @@ struct NoPhone: PhoneLinking {
         checker?.cancel()
         helperCheck?.cancel()
         reachable?.cancel()
+        troubleLasts?.cancel()
         updating?.cancel()
         popUps?.stop()
         await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
@@ -328,7 +338,29 @@ struct NoPhone: PhoneLinking {
 
     private func readPairing() {
         let paired = pieces.phone?.link.isPaired == true
-        if phoneIsPaired != paired { phoneIsPaired = paired }
+        if phoneIsPaired != paired { phoneIsPaired = paired; waitForPhone() }
+    }
+
+    private func phoneHas(_ new: PhoneTrouble?) {
+        let old = trouble
+        trouble = new
+        if lastingTrouble != nil, new != nil { lastingTrouble = new } else if (old == nil) != (new == nil) { waitForPhone() }
+    }
+
+    /// Wi-Fi drops now and then, and after a wake it's gone for a moment. So a trouble only counts after 45 s awake.
+    private func waitForPhone() {
+        troubleLasts?.cancel()
+        if lastingTrouble != nil { lastingTrouble = nil }
+        guard trouble != nil else { return }
+        troubleLasts = Task { [clock = pieces.clock] in
+            var waits = 0
+            while waits < 3 {
+                let asleep = clock.timeAsleep
+                do { try await clock.sleep(15) } catch { return }
+                waits = clock.timeAsleep - asleep > 1 ? 0 : waits + 1
+            }
+            if !Task.isCancelled { lastingTrouble = trouble }
+        }
     }
 
     private func state(of step: SetupStep) async -> StepState {
@@ -521,6 +553,7 @@ struct NoPhone: PhoneLinking {
         checker?.cancel()
         helperCheck?.cancel()
         reachable?.cancel()
+        troubleLasts?.cancel()
         pieces.updates?.forget()
         do { if pieces.login.state != .off { try pieces.login.turnOff() } } catch {
             left.append("Remove Yawn in System Settings, under General > Login Items.")

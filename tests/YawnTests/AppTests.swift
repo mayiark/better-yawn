@@ -113,6 +113,37 @@ private struct QuickClock: TimeKeeping {
     func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds >= 8 ? 50 : 1)) }
 }
 
+/// Every wait lasts until the test ends it.
+private final class StoppedClock: TimeKeeping, @unchecked Sendable {
+    private struct State { var waits: [UUID: (seconds: Double, go: CheckedContinuation<Void, any Error>)] = [:], asleep = 0.0 }
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+    var now: Date { Date() }
+    var steady: Double { ProcessInfo.processInfo.systemUptime }
+    var timeAsleep: Double { state.withLock { $0.asleep } }
+    func waiting(_ seconds: Double) -> Int { state.withLock { $0.waits.values.filter { $0.seconds == seconds }.count } }
+    func end(_ seconds: Double, asleep: Double) {
+        let ended = state.withLockUnchecked { state in
+            state.asleep += asleep
+            let ended = state.waits.filter { $0.value.seconds == seconds }
+            ended.keys.forEach { state.waits[$0] = nil }
+            return ended.values.map(\.go)
+        }
+        ended.forEach { $0.resume() }
+    }
+    func sleep(_ seconds: Double) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { go in
+                state.withLockUnchecked { $0.waits[id] = (seconds, go) }
+                if Task.isCancelled { cancel(id) }
+            }
+        } onCancel: { cancel(id) }
+    }
+    private func cancel(_ id: UUID) {
+        state.withLockUnchecked { $0.waits.removeValue(forKey: id)?.go }?.resume(throwing: CancellationError())
+    }
+}
+
 @MainActor private final class World {
     let blocker = Blocker(), hooks = Hooks(), login = Login()
     let folder: URL
@@ -123,9 +154,12 @@ private struct QuickClock: TimeKeeping {
     var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?
     lazy var app = Controller(Pieces(
         agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: blocker,
-        phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: QuickClock(), folder: folder,
+        phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
-        trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 }))
+        trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
+        keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }))
+    let phoneNews = AsyncStream<PhoneTrouble?>.makeStream()
+    var clock: any TimeKeeping = QuickClock()
 
     func needsYou(_ step: SetupStep) -> Bool { if case .needsYou = app.steps[step] { true } else { false } }
     func until(_ done: () async -> Bool) async -> Bool {
@@ -463,6 +497,57 @@ private struct QuickClock: TimeKeeping {
         let again = Task { await w.app.run(.phone) }
         #expect(await w.until { phone.isConnected && w.app.settings.wakesFromPhone })
         again.cancel(); await again.value
+        await w.end()
+    }
+
+    @Test func settingsSayWhenAnIPhoneCannotWakeThisMac() async {
+        let w = World(), phone = Phone(), clock = StoppedClock()
+        (w.phone, w.clock) = (phone, clock)
+        phone.isPaired = true
+        await w.app.start()
+        /// Lets the next wait end, once there is one.
+        func next(asleep: Double = 0) async {
+            #expect(await w.until { clock.waiting(15) == 1 })
+            clock.end(15, asleep: asleep)
+        }
+        func settle() async { try? await Task.sleep(for: .milliseconds(30)) }
+
+        w.phoneNews.continuation.yield(.noServer)
+        await next(); await next()
+        w.phoneNews.continuation.yield(.network)
+        await settle()
+        #expect(w.app.phoneTrouble == nil, "it may only be a moment")
+        await next(asleep: 100)
+        await next(); await next()
+        await settle()
+        #expect(w.app.phoneTrouble == nil, "time asleep doesn't count, and the wait begins again")
+        await next()
+        #expect(await w.until { w.app.phoneTrouble == .network })
+        w.phoneNews.continuation.yield(.noServer)
+        #expect(await w.until { w.app.phoneTrouble == .noServer }, "only the reason changed")
+
+        w.phoneNews.continuation.yield(nil)
+        #expect(await w.until { w.app.phoneTrouble == nil }, "gone at once")
+        await settle()
+        #expect(clock.waiting(15) == 0)
+        w.phoneNews.continuation.yield(.helper)
+        await next(); await next()
+        w.phoneNews.continuation.yield(nil)
+        await settle()
+        #expect(clock.waiting(15) == 0 && w.app.phoneTrouble == nil, "a short drop is never shown")
+
+        w.phoneNews.continuation.yield(.noServer)
+        await next(); await next(); await next()
+        #expect(await w.until { w.app.phoneTrouble == .noServer })
+        w.app.settings.wakesFromPhone = false
+        #expect(w.app.phoneTrouble == nil)
+        await next(); await next(); await next()
+        await settle()
+        #expect(w.app.phoneTrouble == nil, "that is what the user wanted")
+        w.app.settings.wakesFromPhone = true
+        #expect(w.app.phoneTrouble == nil, "it needs a moment to connect")
+        await next(); await next(); await next()
+        #expect(await w.until { w.app.phoneTrouble == .noServer })
         await w.end()
     }
 

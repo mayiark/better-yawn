@@ -34,6 +34,18 @@ extension Heat {
     }
 }
 
+extension PhoneTrouble {
+    /// Shown above the button "Set up again", which asks for the password if the helper is missing.
+    var text: String {
+        switch self {
+        case .noServer: "Your iPhone can’t wake this Mac now, because Yawn isn’t connected to its server."
+        case .network: "Your iPhone can’t wake this Mac on this network."
+        case .helper: "Your iPhone can’t wake this Mac, because Yawn’s helper isn’t running. Click “Set up again”."
+        case .macOS: "Your iPhone can’t wake this Mac now, because macOS doesn’t keep Yawn’s connection during sleep."
+        }
+    }
+}
+
 extension SetupStep {
     /// For the steps about an agent.
     var agent: AgentKind { self == .claude ? .claude : .codex }

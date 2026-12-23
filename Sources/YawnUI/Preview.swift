@@ -12,6 +12,7 @@ import YawnCore
     var steps: [SetupStep: StepState]
     var phoneLink: URL?
     var phoneIsPaired = false
+    var phoneTrouble: PhoneTrouble?
     var phoneIsTaken = false
     var codexIsInTerminal = false
     /// What each `run` ends with, one after another. The last one repeats.

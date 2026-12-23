@@ -54,6 +54,16 @@ import YawnCore
         #expect(!SettingsView(controller: fake).limitsCount)
     }
 
+    @Test(arguments: [PhoneTrouble.noServer, .network, .helper, .macOS]) func saysWhyAnIPhoneCannotWakeTheMac(trouble: PhoneTrouble) throws {
+        let fake = FakeController(steps: [.phone: .done])
+        fake.phoneIsPaired = true
+        let without = NSHostingView(rootView: SettingsView(controller: fake)).fittingSize
+        fake.phoneTrouble = trouble
+        let view = NSHostingView(rootView: SettingsView(controller: fake))
+        #expect(view.fittingSize.width == without.width && (20...50).contains(view.fittingSize.height - without.height), "one or two lines")
+        #expect(trouble.text.hasPrefix("Your iPhone can’t wake this Mac"))
+    }
+
     @Test func thePillowShowsWhatChanged() {
         let stage = SettingsStage(), old = YawnSettings()
         var new = old

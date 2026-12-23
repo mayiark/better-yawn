@@ -117,7 +117,7 @@ public actor HelperSleepBlocker: SleepBlocking {
     /// now and then, because the helper may have been restarted. It ends by itself if Yawn does. A failure means the
     /// iPhone may not wake this Mac, and nothing else.
     public func keep(_ connection: KeptConnection?) async throws {
-        if isInstalled { try await keepLink.send(.keepConnection, connection?.ends) }
+        if isInstalled { try await keepLink.send(.keepConnection, connection?.ends) } else if connection != nil { throw HelperError.noAnswer }
     }
 
     /// For removing Yawn. Releases first, and throws if Yawn's block might still be on or anything is left behind.

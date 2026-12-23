@@ -68,6 +68,13 @@ import YawnCore
         return AnyView(SettingsView(controller: fake))
     }
 
+    static var settingsWithTrouble: AnyView {
+        let fake = FakeController(steps: [.phone: .done])
+        fake.phoneIsPaired = true
+        fake.phoneTrouble = .helper
+        return AnyView(SettingsView(controller: fake))
+    }
+
     static func leaving(_ removal: Removal) -> AnyView {
         let fake = FakeController()
         fake.removal = removal
@@ -90,6 +97,7 @@ import YawnCore
             }.padding(8))),
             Shot(name: "Settings", view: AnyView(SettingsView(controller: FakeController()))),
             Shot(name: "Settings: iPhone", view: settingsWithPhone),
+            Shot(name: "Settings: iPhone trouble", view: settingsWithTrouble),
             Shot(name: "Settings: removing", view: AnyView(SettingsView(controller: FakeController(), asking: true))),
             Shot(name: "Settings: something left", view: leaving(.left(["Delete the Wake Mac shortcut on your iPhone."]))),
         ]
