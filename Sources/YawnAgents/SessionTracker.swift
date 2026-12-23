@@ -36,6 +36,8 @@ struct SessionTracker {
     private var counted: [String: [AgentProcess.Command]] = [:]
     /// When a session's last command ended, and how many did since its last event (`after`).
     private var ended: [String: (at: Moment, after: TimeInterval, times: Int)] = [:]
+    /// Since when a session's requests fail, if nothing has worked since.
+    private var failing: [String: Moment] = [:]
 
     /// `hooked` are the agents whose hooks can be relied on. The events of others are ignored.
     mutating func sessions(events: [AgentEvent], processes: [AgentProcess], hooked: Set<AgentKind>, clock: Clock) -> [AgentSession] {
@@ -65,7 +67,11 @@ struct SessionTracker {
                 }
                 continue
             }
-            live.append(Live(session: AgentSession(id: id, agent: last.agent, state: state.working ? .working : .waitingForUser, since: clock.date(of: state.since)),
+            // Without internet, Codex tries again every minute and never gives up. The wait must not start again each time.
+            let worked = sorted.last { !["PreModelRequest", "ModelRequestFailed"].contains($0.event) }?.awake ?? 0
+            if failing[id].map({ $0.awake < worked }) ?? true { failing[id] = last.event == "ModelRequestFailed" ? last.moment : nil }
+            let since = state.working ? state.since : failing[id] ?? state.since
+            live.append(Live(session: AgentSession(id: id, agent: last.agent, state: state.working ? .working : .waitingForUser, since: clock.date(of: since)),
                              events: sorted, last: last, state: state, process: process,
                              asked: (sorted.last { !late.contains($0.event) } ?? last).awake))
         }
@@ -102,7 +108,11 @@ struct SessionTracker {
         }
 
         var sessions: [AgentSession] = [], counting: [String: [AgentProcess.Command]] = [:]
-        defer { counted = counting; ended = ended.filter { id, _ in live.contains { $0.session.id == id } } }
+        defer {
+            counted = counting
+            ended = ended.filter { id, _ in live.contains { $0.session.id == id } }
+            failing = failing.filter { id, _ in live.contains { $0.session.id == id } }
+        }
         for item in live {
             var session = item.session, silent = clock.age(of: item.last.moment), last = item.last.moment
             var running: Int?

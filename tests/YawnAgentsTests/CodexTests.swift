@@ -93,6 +93,37 @@ private struct Mac {
     }
 }
 
+/// Without internet, Codex tries again after 5, 10, 20 and 40 seconds, and then every minute for as long as it runs.
+@Suite struct CodexOfflineTests {
+    private let before = [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("ModelRequestDone", 9)]
+    /// One try every minute, which fails after 3 seconds.
+    private func tries(from start: Double, to end: Double, by: String? = nil) -> [AgentEvent] {
+        stride(from: start, to: end, by: 63).flatMap { [event("PreModelRequest", $0, by: by), event("ModelRequestFailed", $0 + 3, by: by)] }
+    }
+
+    @Test(arguments: ["s", nil]) func theMacSleepsAfterTheUsualWait(by: String?) throws {
+        var mac = Mac()
+        mac.run(until: 3000, before + tries(from: 20, to: 3000, by: by))
+        let first = try #require(mac.asleep.first)
+        #expect((323...330).contains(first), "5 minutes after the first failure, but it slept at \(first)")
+    }
+
+    @Test func aShortOutageChangesNothing() {
+        var thinking = Mac(), again = Mac()
+        thinking.run(until: 1500, before + tries(from: 20, to: 200) + [event("PreModelRequest", 230)])
+        #expect(thinking.asleep.isEmpty, "the last try got through, and the model thinks")
+        let second = before + tries(from: 20, to: 200) + [event("PreModelRequest", 230), event("ModelRequestDone", 240)] + tries(from: 400, to: 1000)
+        again.run(until: 1000, second)
+        #expect(again.asleep.first == 704, "the next outage has a wait of its own")
+    }
+
+    @Test func aNewMessageStartsAgain() {
+        var mac = Mac()
+        mac.run(until: 600, before + tries(from: 20, to: 250) + [event("UserPromptSubmit", 280, turn: "2")] + tries(from: 281, to: 600))
+        #expect(mac.asleep.first == 584)
+    }
+}
+
 /// With `/goal`, Codex goes on after a Stop, without a prompt.
 @Suite struct CodexGoalTests {
     private let before = [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("ModelRequestDone", 60), event("Stop", 61)]
