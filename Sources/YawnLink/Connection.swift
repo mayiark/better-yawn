@@ -47,7 +47,7 @@ final class Connection: @unchecked Sendable {
 
     private struct Shared { var stopped = false, check = false, outbox: [String] = [] }
     private let shared = OSAllocatedUnfairLock(initialState: Shared())
-    private let waiter = Waiter()
+    private let waiter: Waiter
     private let address: Address
     private let clock: Clock
     private let resolver: Resolver
@@ -75,6 +75,7 @@ final class Connection: @unchecked Sendable {
     init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), log: @escaping @Sendable (String) -> Void = macOSLog,
          onEvent: @escaping @Sendable (Event) -> Bool) {
         self.address = address; self.clock = clock; self.resolver = resolver; self.log = log; self.onEvent = onEvent
+        waiter = Waiter(hearsNetwork: clock.hearsNetwork)
         lastAsleep = clock.asleep()
     }
 

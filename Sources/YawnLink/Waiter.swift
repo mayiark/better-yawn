@@ -12,12 +12,12 @@ final class Waiter {
     private let queue = kqueue()
     private var networkFD: Int32 = -1, networkToken: Int32 = 0
 
-    init() {
+    init(hearsNetwork: Bool = true) {
         // Ticks through sleep, so after a wake it is overdue and fires at once, even with the lid closed.
         // Asking macOS for sleep and wake notices instead would make it wait for our answer before sleeping.
         change(1, EVFILT_TIMER, EV_ADD, UInt32(NOTE_SECONDS) | UInt32(NOTE_MACH_CONTINUOUS_TIME) | UInt32(NOTE_LEEWAY), data: 60, leeway: 5)
         change(1, EVFILT_USER, EV_ADD | EV_CLEAR)
-        if notify_register_file_descriptor(kNotifySCNetworkChange, &networkFD, 0, &networkToken) == NOTIFY_STATUS_OK {
+        if hearsNetwork, notify_register_file_descriptor(kNotifySCNetworkChange, &networkFD, 0, &networkToken) == NOTIFY_STATUS_OK {
             _ = fcntl(networkFD, F_SETFL, O_NONBLOCK)
             change(networkFD, EVFILT_READ, EV_ADD)
         }
@@ -62,6 +62,8 @@ final class Waiter {
 
 /// Time as the connection sees it. Tests replace `asleep` to pretend the Mac slept.
 struct Clock: Sendable {
+    /// False only in tests. Otherwise they fail now and then because the network of the Mac they run on really changed.
+    var hearsNetwork = true
     /// Unix time. The only one that can jump.
     var now: @Sendable () -> Double = { Date().timeIntervalSince1970 }
     /// Seconds awake since the Mac started.

@@ -11,6 +11,7 @@ final class TestClock: Sendable {
     /// Unix time only leaves the real one during a pretended sleep, because the messages' times are real ones.
     var clock: Clock {
         var clock = Clock()
+        clock.hearsNetwork = false
         clock.now = { [state, real = clock.now] in state.withLock { $0.asleep } + real() }
         clock.awake = { [state] in state.withLock { $0.awake } }
         clock.asleep = { [state] in
