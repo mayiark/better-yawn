@@ -195,6 +195,7 @@ import YawnCore
     /// The menu does the same, and setup may be open behind it.
     @Test func goesOnIfItWasDoneInTheMenu() async throws {
         let (fake, flow) = setup([.keepAwake: .done])
+        fake.results = [.claude: [.needsYou("")]]       // or the next page is over before the test looks
         flow.start()
         fake.sleepIsOffElsewhere = false
         try await wait("goes on") { flow.page == .agents }
