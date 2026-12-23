@@ -63,6 +63,7 @@ func canReplace(_ app: URL) -> Bool {
 
     func start(ready: @escaping (@escaping () -> Void) -> Void) {
         self.ready = ready
+        updater.httpHeaders = ["Accept-Language": "*"]     // macOS would fill in the user's languages
         do { try updater.start() } catch { NSLog("Yawn can't update itself: %@", error.localizedDescription) }
     }
 

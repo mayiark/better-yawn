@@ -29,7 +29,13 @@ other=$("$work/tools" key "$work/other-key")
 windows=$("$work/tools" windows)
 
 port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$web" 2> "$work/requests" >/dev/null &
+# Writes down what was asked for, and in which languages.
+python3 -I - "$port" "$web" 2> "$work/requests" >/dev/null <<'PY' &
+import functools, http.server, sys
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_request(self, code="-", size="-"): self.log_message("%s %s languages=%s", self.requestline, code, self.headers["Accept-Language"])
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), functools.partial(Handler, directory=sys.argv[2])).serve_forever()
+PY
 server=$!
 address=http://127.0.0.1:$port
 
@@ -105,6 +111,7 @@ app=$(sed -n 's/^1\.2 started //p' "$seen/log")
 codesign --verify --strict --deep "$seen/Standin.app" && good "the new version is whole"
 [ -z "$(find "$seen/Standin.app" -exec xattr {} + | grep quarantine)" ] && good "macOS won't ask about it" || bad "has a download mark"
 
+check "tells the server no languages, for the feed and the zip" "$(grep GET "$work/requests" | sed 's/.*languages=//' | sort -u) $(grep -c GET "$work/requests")" "* 2"
 sleep 14
 check "is opened only once" "$(grep -c 'started\|twice' "$seen/log")" 2
 
