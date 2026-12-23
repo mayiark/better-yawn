@@ -686,6 +686,23 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// A new Mac got everything from the old one, where an iPhone was set up. Its keys only work there.
+    @Test func aNewMacHasNotHeardFromTheIPhone() async throws {
+        let w = World(), phone = Phone()
+        (w.phone, phone.isFree) = (phone, true)
+        try FileManager.default.createDirectory(at: w.folder, withIntermediateDirectories: true)
+        try Data(#"{"heardFromPhone":true,"setupWasFinished":true,"stepsThatWorked":["phone"]}"#.utf8).write(to: w.folder.appending(path: "state.json"))
+        await w.app.start()
+        #expect(w.app.steps[.phone] == .waiting && !w.app.phoneIsPaired)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) }, "it said that the iPhone had just reached this Mac")
+        #expect(!w.app.phoneIsPaired && w.app.phoneLink != nil)
+        phone.press()
+        await run.value
+        #expect(w.app.steps[.phone] == .done && w.app.phoneIsPaired)
+        await w.end()
+    }
+
     /// Back on the page while the old keys are still going.
     @Test func openingThePageAgainWaitsForTheOldKeysToGo() async {
         let w = World(), phone = Phone()

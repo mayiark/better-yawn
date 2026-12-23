@@ -660,8 +660,8 @@ struct NoPhone: PhoneLinking {
             makesNewKey = false
             let isFirst = !phone.link.isPaired
             try await phone.link.pairIfNeeded(replacing: replacing, newKey: newKey)
-            if replacing { coordinator.forgetPhone() }
-            if replacing || isFirst { madePhoneKeys = !replacing }
+            // Only presses with these keys count. A new Mac may have got the old one's settings, with a press in them.
+            if replacing || isFirst { coordinator.forgetPhone(); madePhoneKeys = !replacing }
             if phoneStepIsOpen { since = pieces.clock.now }
             phoneIsTaken = false
             readPairing()
