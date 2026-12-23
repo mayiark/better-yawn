@@ -705,6 +705,31 @@ private final class Setup {
         #expect(await s.events.states.count { $0 } == 3)
     }
 
+    /// The network is gone in the middle of connecting, so the attempt is given up and the next one works. macOS still tries to
+    /// deliver what the first one said, and after a short sleep it gets there. The relay must not take it for a new connection.
+    @Test func anAttemptThatWasGivenUpNeverArrives() async throws {
+        let s = try Setup()
+        try await s.connect()
+        s.relay.holdUp()
+        let visits = s.relay.visits
+        s.relay.cut()
+        try await s.logged("not connected: closed")
+        try await Task.sleep(for: .milliseconds(100))
+        try await s.pretendAwake(Connection.connectLimit + 0.1)
+        try await s.logged("not connected: timeout")
+        s.relay.hurryUp()
+        try await s.pretendAwake(2)
+        try await s.pretendAwake(Connection.connectLimit)
+        try await s.events.connected(2)
+        #expect(s.relay.visits == visits + 1, "only the one that works")
+        try await s.pretendSleep(60)
+        s.relay.arrive()
+        try await Task.sleep(for: .milliseconds(200))
+        try await s.pretendSleep(60)
+        #expect(try await s.relay.send("wake", s.secrets).status == 200)
+        #expect(s.count("not connected: replaced") == 0)
+    }
+
     /// Long after connecting, being replaced can only mean another Mac or another copy of Yawn, and the newest wins.
     @Test func anotherMacMayTakeOver() async throws {
         let s = try Setup()

@@ -19,8 +19,8 @@ final class LocalRelay: @unchecked Sendable {
         const { frame, readFrames } = await import(new URL("ws.mjs", local));
         const relay = await startLocal();
         const pairs = new Set();
-        let refused = -1, silentOverIPv4 = false;
-        const count = {};
+        let refused = -1, silentOverIPv4 = false, stuck = null;
+        const count = {}, late = [];
         // Whole or not at all, because the tests may be reading it.
         const save = (name, value) => { fs.writeFileSync(dir + "/saving", String(value)); fs.renameSync(dir + "/saving", dir + "/" + name); };
         // Everything that goes to the Mac.
@@ -32,6 +32,7 @@ final class LocalRelay: @unchecked Sendable {
         };
         const door = (client) => {
           client.on("error", () => {});
+          if (Array.isArray(stuck)) return stuck.push(client.pause());
           let unread = Buffer.alloc(0), upgraded = false, isMac = false;
           client.on("data", (data) => {
             unread = Buffer.concat([unread, data]);
@@ -72,9 +73,9 @@ final class LocalRelay: @unchecked Sendable {
           client.pipe(inner);
           inner.on("data", (data) => give(pair, data));
           // The local relay only hangs up on a connection it replaces. The real one says 4000 first.
-          inner.on("end", () => { if (silentOverIPv4) client.write(frame(8, Buffer.from([15, 160]), false)); if (!pair.lost) client.end(); });
+          inner.on("end", () => { if (silentOverIPv4 || stuck) client.write(frame(8, Buffer.from([15, 160]), false)); if (!pair.lost) client.end(); });
         };
-        const plain = net.createServer(door);
+        const plain = net.createServer({ pauseOnConnect: true }, (client) => { door(client); if (!Array.isArray(stuck)) client.resume(); });
         const identity = { key: fs.readFileSync(dir + "/key.pem"), cert: fs.readFileSync(dir + "/cert.pem") };
         const secure = tls.createServer(identity, door);
         const plain6 = net.createServer(door);
@@ -91,6 +92,15 @@ final class LocalRelay: @unchecked Sendable {
           else if (line === "cut" || line === "refuse") { if (line === "refuse") refused = 0; for (const p of pairs) p.client.destroy(); }
           else if (line === "stall") for (const p of pairs) p.held = [];
           else if (line === "unstall") for (const p of pairs) { const held = p.held; p.held = null; held.forEach((data) => give(p, data)); }
+          else if (line === "hold up") stuck = [];
+          else if (line === "hurry up") { late.push(...stuck); stuck = true; }
+          // On this Mac everything has arrived long ago. On a real network a reset means that the rest never does.
+          else if (line === "arrive") for (const client of late.splice(0)) {
+            const all = [];
+            client.on("data", (data) => all.push(data));
+            client.on("end", () => net.connect(Number(new URL(relay.url).port), "127.0.0.1").on("error", () => {}).end(Buffer.concat(all)).resume());
+            client.resume();
+          }
           else if (line === "macs") save("macs", [...relay.macs.values()].reduce((sum, mac) => sum + mac.sockets.size, 0));
           else if (line === "mute") for (const p of pairs) { p.client.unpipe(); p.client.resume(); }
           else if (line === "silent over IPv4") silentOverIPv4 = true;
@@ -177,6 +187,10 @@ final class LocalRelay: @unchecked Sendable {
     func mute() { command("mute") }
     /// Takes the Mac's new connections over IPv4 from now on, but its answers get lost.
     func staySilentOverIPv4() { command("silent over IPv4") }
+    /// New connections get stuck on the way, from `holdUp` until `hurryUp`. What they said until then gets here with `arrive`, however late.
+    func holdUp() { command("hold up") }
+    func hurryUp() { command("hurry up") }
+    func arrive() { command("arrive") }
     /// What the relay does when the Mac has a new connection: sends the requests again that still wait for an answer.
     func resend() { command("resend") }
     /// Closes the Mac's current connection.

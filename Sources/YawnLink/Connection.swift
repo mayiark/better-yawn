@@ -195,7 +195,7 @@ final class Connection: @unchecked Sendable {
         let addresses = try addresses(of: host, port: address.url.port ?? (secure ? 443 : 80), until: limit)
         let fd = try firstToConnect(onlyIPv4 ? addresses.filter(Self.isIPv4) : addresses, until: limit)
         var isUp = false
-        defer { if !isUp { close(fd) } }
+        defer { if !isUp { Self.drop(fd) } }
         let channel: any Channel = secure ? TLSChannel(fd: fd, host: host, anchors: address.anchors) : PlainChannel(fd: fd)
         while try !channel.handshake() { _ = try step([fd], .read, until: limit) }
 
@@ -215,6 +215,14 @@ final class Connection: @unchecked Sendable {
             guard bytes.count <= WebSocket.maxSize else { throw LinkFailure.badData }
             _ = try step([fd], .read, until: limit)
         }
+    }
+
+    /// Closes it so that macOS forgets what wasn't delivered yet. Otherwise the relay could get it much later and take this old
+    /// attempt for the newest connection.
+    private static func drop(_ fd: Int32) {
+        var now = linger(l_onoff: 1, l_linger: 0)
+        setsockopt(fd, SOL_SOCKET, SO_LINGER, &now, socklen_t(MemoryLayout<linger>.size))
+        close(fd)
     }
 
     private static func isIPv4(_ address: Data) -> Bool { address.withUnsafeBytes { $0.load(as: sockaddr.self).sa_family } == AF_INET }
