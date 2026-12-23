@@ -31,6 +31,9 @@ final class Connection: @unchecked Sendable {
     /// How long a working IPv6 connection waits for an IPv4 one.
     static let ipv4HeadStart = 0.5
     static let lookUpLimit = 1.0, connectLimit = 8.0, restTime = 300.0
+    /// How long a connection over IPv6 looks for a way over IPv4. A message has to wait meanwhile, and after `check` the Mac
+    /// may soon sleep.
+    static let ipv4Limit = 1.5
     /// Anything that arrives can wake a closed Mac, so a relay that sends more useless things than this in an hour is left
     /// alone for a while. The real one sends almost none.
     static let junkPerHour = 100
@@ -60,6 +63,12 @@ final class Connection: @unchecked Sendable {
     private var upSince = 0.0
     /// When something useless arrived, in the last hour and on any connection.
     private var junk: [Double] = []
+    private typealias Ready = (channel: any Channel, fd: Int32, early: [UInt8])
+    /// Over IPv4, up already, and next in place of one over IPv6.
+    private var better: Ready?
+    /// The last attempt got as far as the relay. If it was given up after that, the relay may still have let it replace the
+    /// connection that is up.
+    private var reachedRelay = false, replacedItself = false
 
     init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), log: @escaping @Sendable (String) -> Void = macOSLog,
          onEvent: @escaping @Sendable (Event) -> Bool) {
@@ -93,6 +102,7 @@ final class Connection: @unchecked Sendable {
         var failures = 0, lastReplaced = -Double.infinity
         while !isStopped {
             changed = false
+            replacedItself = false
             var refused = false, rest: Double?
             do {
                 try connected { channel, fd, early in
@@ -106,7 +116,8 @@ final class Connection: @unchecked Sendable {
                         _ = onEvent(.down)
                         if clock.uptime - upSince > 60 { failures = 0 }
                     }
-                    do { try listen(channel, fd, early) } catch {
+                    do { try listen(channel, fd, early, isIPv4: !live.mac.address.contains(":")) } catch {
+                        if better != nil { throw error }
                         // Hanging up wakes the Mac too, and so does connecting again.
                         switch error as? LinkFailure {
                         case .closed, .badData, .tls: try countJunk()
@@ -116,12 +127,13 @@ final class Connection: @unchecked Sendable {
                     }
                 }
             } catch {
+                if better != nil { continue }
                 let failure = error as? LinkFailure
                 log("not connected: \(failure.map { "\($0)" } ?? "error")")
                 switch failure {
                 case .replaced:
                     // Otherwise another Mac or another copy of Yawn has the same pairing. The newest wins, so don't fight over it.
-                    let mayBeOurs = clock.uptime - upSince < Self.settling && clock.uptime - lastReplaced > 2 * Self.restTime
+                    let mayBeOurs = replacedItself || clock.uptime - upSince < Self.settling && clock.uptime - lastReplaced > 2 * Self.restTime
                     rest = mayBeOurs ? nil : Self.restTime
                     lastReplaced = clock.uptime
                 case .noisy: rest = Self.restTime
@@ -141,6 +153,7 @@ final class Connection: @unchecked Sendable {
             while !changed, !isStopped, clock.awake() < until { pause(seconds: until - clock.awake()) }
             failures = changed && !refused ? 0 : failures + 1
         }
+        if let better { close(better.fd) }
     }
 
     private var isStopped: Bool { shared.withLock { $0.stopped } }
@@ -169,28 +182,39 @@ final class Connection: @unchecked Sendable {
     // MARK: Connecting
 
     private func connected(_ use: (any Channel, Int32, [UInt8]) throws -> Void) throws {
+        let ready = try better ?? openConnection(until: clock.awake() + Self.connectLimit)
+        better = nil
+        defer { close(ready.fd) }
+        try use(ready.channel, ready.fd, ready.early)
+    }
+
+    private func openConnection(until limit: Double, onlyIPv4: Bool = false) throws -> Ready {
         let secure = address.url.scheme == "https", host = address.url.host() ?? ""
-        let limit = clock.awake() + Self.connectLimit
         let addresses = try addresses(of: host, port: address.url.port ?? (secure ? 443 : 80), until: limit)
-        let fd = try firstToConnect(addresses, until: limit)
-        defer { close(fd) }
+        let fd = try firstToConnect(onlyIPv4 ? addresses.filter(Self.isIPv4) : addresses, until: limit)
+        var isUp = false
+        defer { if !isUp { close(fd) } }
         let channel: any Channel = secure ? TLSChannel(fd: fd, host: host, anchors: address.anchors) : PlainChannel(fd: fd)
         while try !channel.handshake() { _ = try step([fd], .read, until: limit) }
 
         let key = Data(try randomBytes(16)).base64EncodedString()
         try send(WebSocket.upgradeRequest(url: address.url, lane: address.lane, region: address.region, pass: address.pass, key: key), channel, fd)
+        reachedRelay = true
         var bytes: [UInt8] = []
         let blank = Array("\r\n\r\n".utf8)
         while true {
             bytes += try channel.read()
             if let end = bytes.firstRange(of: blank) {
                 guard WebSocket.isUpgraded(String(decoding: bytes[..<end.lowerBound], as: UTF8.self), key: key) else { throw LinkFailure.refused }
-                return try use(channel, fd, Array(bytes[end.upperBound...]))
+                isUp = true
+                return (channel, fd, Array(bytes[end.upperBound...]))
             }
             guard bytes.count <= WebSocket.maxSize else { throw LinkFailure.badData }
             _ = try step([fd], .read, until: limit)
         }
     }
+
+    private static func isIPv4(_ address: Data) -> Bool { address.withUnsafeBytes { $0.load(as: sockaddr.self).sa_family } == AF_INET }
 
     /// Waits for a lookup, but only briefly when an earlier one already found something.
     private func addresses(of host: String, port: Int, until limit: Double) throws -> [Data] {
@@ -232,7 +256,7 @@ final class Connection: @unchecked Sendable {
                 continue
             }
             trying.insert(status.0)
-            if address.withUnsafeBytes({ $0.load(as: sockaddr.self).sa_family }) == AF_INET { ipv4.insert(status.0) }
+            if Self.isIPv4(address) { ipv4.insert(status.0) }
         }
         while !trying.isEmpty {
             // The spare one stays in `trying` until it is used, so it is closed if it isn't.
@@ -262,7 +286,7 @@ final class Connection: @unchecked Sendable {
     // MARK: Connected
 
     /// Sends nothing unless there is an answer to send, a reason to doubt the connection, or a long silence to break.
-    private func listen(_ channel: any Channel, _ fd: Int32, _ early: [UInt8]) throws {
+    private func listen(_ channel: any Channel, _ fd: Int32, _ early: [UInt8], isIPv4: Bool) throws {
         var reader = WebSocket.Reader()
         reader.buffer = early
         var pongLimit: Double?, unanswered = 0, woken = false
@@ -297,6 +321,10 @@ final class Connection: @unchecked Sendable {
                     try send(WebSocket.frame(.text, Array("yawn-ping".utf8)), channel, fd)
                     pongLimit = clock.awake() + Self.pingLimit
                     unanswered += 1
+                    if !isIPv4 {
+                        try moveToIPv4()
+                        if changed { pongLimit = nil }  // the Mac slept or the network changed meanwhile, so ask again
+                    }
                 }
             }
             if let pongLimit, clock.awake() >= pongLimit { throw LinkFailure.timeout }
@@ -308,6 +336,16 @@ final class Connection: @unchecked Sendable {
             if !bytes.isEmpty || news.slept || news.newNetwork { pongLimit = nil }
             reader.buffer += bytes
         }
+    }
+
+    /// Right after joining a network IPv4 may not be there yet, or its first packet may get lost. Without this the
+    /// connection would stay on IPv6, which macOS doesn't keep alive while the Mac sleeps. The old one stays until the new
+    /// one is up, so nothing changes if there is no IPv4 here or if the Mac falls asleep in the middle.
+    private func moveToIPv4() throws {
+        reachedRelay = false
+        better = try? openConnection(until: clock.awake() + Self.ipv4Limit, onlyIPv4: true)
+        if better != nil { throw LinkFailure.interrupted }
+        if reachedRelay { replacedItself = true }
     }
 
     private func countJunk() throws {
