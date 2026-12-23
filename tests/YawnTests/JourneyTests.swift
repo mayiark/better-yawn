@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+import YawnCore
+@testable import Yawn
+@testable import YawnAgents
+@testable import YawnUI
+
+// What people do in an order nobody planned. The screens, the app and the agents' settings are the real ones, in a
+// temporary folder. The rest is pretended.
+
+/// A second takes ten milliseconds.
+private struct FastClock: TimeKeeping {
+    var now: Date { Date() }
+    var steady: Double { ProcessInfo.processInfo.systemUptime * 100 }
+    var timeAsleep: Double { 0 }
+    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds * 10)) }
+}
+
+private struct Quiet: AgentMonitoring, MacSensing, Surroundings {
+    func sessions() -> AsyncStream<[AgentSession]> { AsyncStream { $0.yield([]) } }
+    func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
+    func lidIsClosed() async -> Bool { false }
+    func frontApps() -> AsyncStream<pid_t?> { AsyncStream { $0.yield(50) } }
+    func screenVisible() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
+    func app(of question: AgentQuestion) -> HostApp? { nil }
+    func open(_ app: HostApp) {}
+}
+
+private actor Helper: RemovableBlocking {
+    var error: (any Error)?, now = BlockerStatus.ready
+    func set(_ status: BlockerStatus, _ error: (any Error)? = nil) { now = status; self.error = error }
+    func status() -> BlockerStatus { now }
+    func prepare() throws { if let error { throw error }; now = .ready }
+    func setBlocked(_ blocked: Bool) {}
+    func sleepNow() {}
+    func uninstall() {}
+    nonisolated var asksBeforeUninstall: Bool { false }
+}
+
+private final class Login: LoginItem {
+    var state = LoginItemState.off
+    func turnOn() { state = .on }
+    func turnOff() { state = .off }
+    func openSystemSettings() {}
+}
+
+/// Its iPhone never presses anything.
+private final class Phone: PhonePairing, @unchecked Sendable {
+    var isPaired = false
+    func pairIfNeeded(replacing: Bool, newKey: Bool) { isPaired = true }
+    func unpair() -> Bool? { nil }
+    func events() -> AsyncStream<PhoneEvent> { AsyncStream { _ in } }
+    func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {}
+    func stop() async {}
+    func check() {}
+}
+
+@MainActor private final class Mac {
+    let top = FileManager.default.temporaryDirectory.appending(path: "yawn-journey-\(UUID())")
+    let login = Login(), helper = Helper(), hooks: HookInstaller
+    var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?
+    var settings: URL { top.appending(path: "claude/settings.json") }
+    private(set) var app: Controller!
+
+    init() throws {
+        try FileManager.default.createDirectory(at: top.appending(path: "claude"), withIntermediateDirectories: true)
+        let program = top.appending(path: "YawnHook")
+        try Data("pretend".utf8).write(to: program)
+        let paths = AgentPaths(claude: top.appending(path: "claude"), codex: top.appending(path: "codex"), yawn: top.appending(path: "Yawn"))
+        hooks = HookInstaller(paths: paths, program: program) { _ in throw HookError.codexTooOld }
+    }
+
+    /// Yawn, opened again if it was open.
+    func open() async {
+        await app?.stop()
+        app = Controller(Pieces(agents: Quiet(), hooks: hooks, installedAgents: { self.installed }, sensors: Quiet(), blocker: helper,
+                                phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: FastClock(), folder: top.appending(path: "Yawn"),
+                                sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: Quiet()))
+        await app.start()
+    }
+
+    func setUp() -> SetupFlow {
+        let flow = SetupFlow(controller: app, pace: .init(lookAway: .zero, look: .zero, done: .milliseconds(20), search: .milliseconds(10), listen: .seconds(5)))
+        flow.start()
+        return flow
+    }
+
+    func end() async { await app.stop(); try? FileManager.default.removeItem(at: top) }
+}
+
+@MainActor private func until(_ done: () -> Bool) async -> Bool {
+    for _ in 0..<1000 { if done() { return true }; try? await Task.sleep(for: .milliseconds(2)) }
+    return false
+}
+
+@MainActor struct JourneyTests {
+    @Test(arguments: [false, true]) func closingSetupEarlyIsAnEndToo(theyTurnedItOff: Bool) async throws {
+        let mac = try Mac()
+        mac.phone = Phone()
+        await mac.open()
+        let flow = mac.setUp()
+        #expect(await until { flow.page == .phone })
+        #expect(mac.login.state == .off)
+        if theyTurnedItOff { mac.app.opensAtLogin = true; mac.app.opensAtLogin = false }
+        flow.close()        // the window's red button
+        #expect(mac.app.opensAtLogin == !theyTurnedItOff)
+        if !theyTurnedItOff { mac.app.opensAtLogin = false }
+        for _ in 0..<2 {
+            await mac.open()
+            let again = mac.setUp()
+            #expect(await until { again.page == .phone })
+            again.close()
+            #expect(mac.login.state == .off, "their choice")
+        }
+        await mac.end()
+    }
+
+    @Test func closingItBeforeYawnCanDoAnythingIsNot() async throws {
+        let mac = try Mac()
+        await mac.helper.set(.notInstalled)
+        await mac.open()
+        let flow = mac.setUp()
+        #expect(flow.page == .password)
+        flow.close()
+        #expect(mac.login.state == .off)
+        await mac.end()
+    }
+}

@@ -233,8 +233,10 @@ import YawnCore
         go(to: page)
     }
 
+    /// The window's red button too. If Yawn already does something, that is an end like any other.
     func close() {
         closed = true
+        if !isPhoneAgain, page != .finish, ending == .ready { controller.finishSetup() }
         stop()
         closePhone()
     }
