@@ -3,9 +3,9 @@ import Testing
 import YawnCore
 @testable import YawnAgents
 
-private func event(_ name: String, _ seconds: Double, _ agent: AgentKind, shells: Int? = nil) -> AgentEvent {
+private func event(_ name: String, _ seconds: Double, _ agent: AgentKind, shells: Int? = nil, tasks: Int? = nil, by: String? = nil) -> AgentEvent {
     AgentEvent(agent: agent, session: "s", event: name, time: 1_000_000 + seconds, total: 7000 + seconds, awake: 5000 + seconds,
-               boot: "b", pid: 7, started: 1, shells: agent == .claude ? shells : nil)
+               boot: "b", pid: 7, started: 1, by: by, shells: agent == .claude ? shells : nil, tasks: tasks)
 }
 private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listens: Bool = false) -> AgentProcess.Command {
     .init(pid: pid, started: 5000 + start, cpu: cpu, listens: listens)
@@ -70,6 +70,56 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         let events = [event("UserPromptSubmit", 0, .codex), event("PreModelRequest", 1, .codex), event("ModelRequestDone", 9, .codex)]
         #expect(asleep(.codex, until: 10_000, events) { $0 > 5 ? [command(at: 5)] : [] }.isEmpty)
         #expect(!asleep(.codex, until: 11_000, events) { _ in [command(at: 5)] }.isEmpty)
+    }
+
+    /// The latest event of each kind, as in the folder. A subagent's own are deleted once it stops, but a reminder that
+    /// doesn't say who asks and the chat's reply stay.
+    private static func left(_ events: [AgentEvent], at now: Double) -> [AgentEvent] {
+        var files: [String: AgentEvent] = [:]
+        for event in events where event.awake <= 5000 + now {
+            if event.event == "SubagentStop" { files = files.filter { $0.value.by != event.by } }
+            files[event.event + (event.event == "SubagentStop" ? "" : event.by ?? "")] = event
+        }
+        return Array(files.values)
+    }
+    private mutating func asleep(until end: Double, _ events: [AgentEvent]) -> [Double] {
+        var asleep: [Double] = []
+        while now < end { asleep += self.asleep(.claude, until: now + 2, Self.left(events, at: now + 2)) { _ in [] } }
+        return asleep
+    }
+
+    /// It asked, got its answer and worked on for a while. Now the chat itself goes on.
+    @Test mutating func notWhenASubagentThatAskedEnds() {
+        let events = [event("UserPromptSubmit", 0, .claude), event("PermissionRequest", 60, .claude, by: "one"), event("RequestReminder", 66, .claude),
+                      event("PostToolBatch", 70, .claude, by: "one"), event("SubagentStop", 640, .claude, shells: 0, tasks: 0, by: "one")]
+        #expect(asleep(until: 1500, events).isEmpty)
+    }
+
+    /// The chat replied before, or it asks something itself.
+    @Test(arguments: ["Stop", "PermissionRequest"]) mutating func startsWhenTheLastSubagentEnds(last: String) {
+        let events = [event("UserPromptSubmit", 0, .claude), event(last, 10, .claude, shells: 0, tasks: 1), event("PostToolBatch", 600, .claude, by: "one"),
+                      event("SubagentStop", 640, .claude, shells: 0, tasks: 0, by: "one")]
+        let slept = asleep(until: 1500, events)
+        #expect(slept.first.map { abs($0 - 640 - Self.grace) <= 4 } ?? false)
+    }
+
+    /// The reply came long after the command.
+    @Test(arguments: AgentKind.allCases) mutating func notFromACommandThatEndedBeforeTheReply(agent: AgentKind) {
+        let events = [event("UserPromptSubmit", 0, agent), event("PostToolBatch", 60, agent), event("Stop", 700, agent)]
+        let slept = asleep(agent, until: 1500, events) { $0 < 60 ? [command(at: 2, cpu: $0)] : [] }
+        #expect(slept.first.map { abs($0 - 700 - Self.grace) <= 4 } ?? false)
+    }
+
+    /// The MCP tool it asked for before is done, so nothing may be running.
+    @Test mutating func aToolThatIsDoneDoesNotCount() {
+        let events = [event("UserPromptSubmit", 0, .claude), event("ToolRequest", 10, .claude), event("PostToolBatch", 20, .claude), event("PermissionRequest", 30, .claude)]
+        #expect(asleep(until: 1000, events).first.map { abs($0 - 30 - Self.grace) <= 4 } ?? false)
+    }
+
+    /// Its end says nothing new about a chat that has ended or whose request failed.
+    @Test(arguments: ["SessionEnd", "ModelRequestFailed", "IdleReminder"]) mutating func aSubagentRevivesNothing(last: String) {
+        let events = [event("UserPromptSubmit", 0, .claude), event(last, 10, .claude), event("SubagentStop", 20, .claude, shells: 0, tasks: 0, by: "one")]
+        #expect(asleep(until: 1000, events).filter { $0 > 24 + Self.grace }.count == 338, "all the time")
     }
 
     /// Yawn was opened again and doesn't know how long the agent has been idle. An agent that works shows it within minutes.

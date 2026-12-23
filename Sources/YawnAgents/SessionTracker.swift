@@ -153,7 +153,12 @@ struct SessionTracker {
                 set(false, e); answered()
                 if e.event != "IdleReminder" { now.questions[e.event == "RequestReminder" ? "?" : by] = e.moment }
             case "SubagentStop", "Stop", "StopFailure":
-                if e.by != nil { answered(); now.steps[by] = nil }
+                if e.by != nil, working != nil {
+                    // It worked until now, but its own events are gone. What is left may be an old reminder of its question.
+                    let waits = working == false && now.questions.isEmpty
+                    answered(); now.steps[by] = nil
+                    if waits { set(false, e) } else { working = true }
+                }
                 // It may have been the last one to work while a question is open or after the turn.
                 if working == true, turnOver { set(false, e) }
                 else if working == true, !now.questions.isEmpty, now.tools.isEmpty { set(false, e); now.shells = nil }   // an approved command isn't among them
