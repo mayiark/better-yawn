@@ -69,6 +69,7 @@ struct SessionTracker {
             }
             // Without internet, Codex tries again every minute and never gives up, and Claude's `/loop` begins one turn after
             // another. The wait must not start again each time.
+            failing[id] = failing[id] ?? sorted.last { ["ModelRequestFailed", "StopFailure"].contains($0.event) }?.moment      // the next try may be there already
             let worked = sorted.last { !Self.isAnotherTry($0, sorted) }?.awake ?? 0
             if failing[id].map({ $0.awake < worked }) ?? true { failing[id] = ["ModelRequestFailed", "StopFailure"].contains(last.event) ? last.moment : nil }
             let since = state.working ? state.since : failing[id] ?? state.since
@@ -134,6 +135,13 @@ struct SessionTracker {
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false
             if item.state.open(clock).isEmpty, !item.state.questions.isEmpty, !approved { session.state = .working }
+            // On a network that swallows everything a turn fails so late that the loop's next one begins at once, faster than any user
+            // could write. After two such turns only one that gets through counts. Without a loop it is the user, who tries again at
+            // once or wrote this one while the last was still running.
+            if item.last.event == "UserPromptSubmit", let first = failing[session.id], item.events.contains(where: { $0.event == "Stop" && $0.goesOn == true }),
+               item.events.contains(where: { $0.event == "StopFailure" && $0.awake > first.awake && item.last.awake - $0.awake < 2 }) {
+                session.state = .waitingForUser; session.since = clock.date(of: first)
+            }
             // The wait may be over by the time a second long answer breaks off, and Codex asks again a few seconds later.
             if item.last.event == "ModelRequestFailed", silent < 5, let first = failing[session.id], first.awake < item.last.awake { session.state = .working }
             if let asked = item.state.open(clock).values.min(by: { $0.awake < $1.awake }), !approved {

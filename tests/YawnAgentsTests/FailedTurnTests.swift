@@ -49,6 +49,25 @@ private func event(_ name: String, _ at: Double, goesOn: Bool? = nil) -> AgentEv
         #expect(asleep(until: 1100, loop + failed(at: 300) + after).first == (next == "PostToolBatch" ? 1050 : 1000))
     }
 
+    /// Some networks swallow everything. A turn takes 17 minutes to fail then, and the next one is overdue and begins at once.
+    @Test func aLoopWithoutAPauseLetsTheMacSleep() {
+        func turns(_ count: Int) -> [AgentEvent] { (0..<count).flatMap { [event("UserPromptSubmit", 300 + Double($0) * 1005), event("StopFailure", 1304.9 + Double($0) * 1005)] } }
+        let times = asleep(until: 6000, loop + turns(6))
+        #expect(times.first == 2310 && times.last == 6000 && times.count == 1846, "from the second failure on")
+        let back = turns(2) + [event("UserPromptSubmit", 2310), event("PostToolBatch", 2400), event("Stop", 3300, goesOn: true)]
+        #expect(asleep(until: 3500, loop + back).last { $0 < 3500 } == 2398, "it works again")
+        #expect(asleep(until: 2300, loop + turns(1) + [event("UserPromptSubmit", 1305)]).isEmpty, "the internet is back, and the model thinks for long")
+        #expect(asleep(until: 3500, loop + turns(2) + [event("UserPromptSubmit", 2340)]).last == 2338, "the user wrote something")
+    }
+
+    /// Claude's server is overloaded. The user tries again at once, or wrote something while the last try was still running, and
+    /// closes the lid. This time it works.
+    @Test(arguments: [0.1, 3], [nil, false]) func whoTriesAgainAtOnceIsNoLoop(after pause: Double, goesOn: Bool?) {
+        let chat = [event("UserPromptSubmit", 10), event("Stop", 20, goesOn: goesOn), event("UserPromptSubmit", 30), event("PostToolBatch", 60)]
+        let tries = stride(from: 230.0, to: 700, by: 190).flatMap { [event("StopFailure", $0), event("UserPromptSubmit", $0 + pause)] }
+        #expect(asleep(until: 1000, chat + tries + [event("PostToolBatch", 900)]).allSatisfy { $0 <= 610 + pause })
+    }
+
     @Test func aNewMessageHasItsOwnWait() {
         let chat = [event("UserPromptSubmit", 10), event("Stop", 20, goesOn: false)] + failed(at: 300)
         #expect(asleep(until: 1400, chat + failed(at: 700)).first == 1190, "nothing but the user could have begun it")
