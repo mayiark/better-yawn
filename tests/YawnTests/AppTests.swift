@@ -939,15 +939,23 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
 
     /// Quitting then would freeze Yawn for good. AppleScript lets other things run on the main thread while it waits,
     /// and that is how the wish to quit gets in. This script asks for no password.
-    @MainActor @Test func nothingQuitsYawnWhileThePasswordWindowIsOpen() throws {
-        let delegate = AppDelegate()
-        var answers: [NSApplication.TerminateReply] = []
-        outsideMainQueue { answers.append(delegate.applicationShouldTerminate(.shared)) }
-        try PasswordWindow.execute(PasswordWindow.source("sleep 0.5", explaining: nil))
-        #expect(answers == [.terminateCancel])
-        #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
-        #expect(throws: HelperError.failed(1)) { try PasswordWindow.execute(PasswordWindow.source("exit 1", explaining: nil)) }
-        #expect(!PasswordWindow.isOpen)
+    ///
+    /// In a process of its own, because AppleScript can stop the main thread's run loop seconds later. That would end all
+    /// tests in the middle, and it would look as if they had passed. 7 is only reached at the end.
+    @Test func nothingQuitsYawnWhileThePasswordWindowIsOpen() async {
+        await #expect(processExitsWith: .exitCode(7)) {
+            try await MainActor.run {
+                let delegate = AppDelegate()
+                var answers: [NSApplication.TerminateReply] = []
+                outsideMainQueue { answers.append(delegate.applicationShouldTerminate(.shared)) }
+                try PasswordWindow.execute(PasswordWindow.source("sleep 0.5", explaining: nil))
+                #expect(answers == [.terminateCancel])
+                #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
+                #expect(throws: HelperError.failed(1)) { try PasswordWindow.execute(PasswordWindow.source("exit 1", explaining: nil)) }
+                #expect(!PasswordWindow.isOpen)
+            }
+            exit(7)
+        }
     }
 }
 
