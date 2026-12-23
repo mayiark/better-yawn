@@ -488,7 +488,7 @@ public struct SystemClock: TimeKeeping {
     private func look() async {
         if problems[.release] != nil, (try? await blocker.setBlocked(false)) != nil { releaseConfirmed = true; problems[.release] = nil }
         if holdProblemMayBeOver {
-            goodAnswers = await blocker.status() == .ready ? goodAnswers + 1 : 0
+            goodAnswers = await [.ready, .outdated].contains(blocker.status()) ? goodAnswers + 1 : 0
             // Meanwhile something may need it again, and then only holding counts.
             if goodAnswers > 1, holdProblemMayBeOver { problems[.hold] = nil }
         }

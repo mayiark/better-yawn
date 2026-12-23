@@ -147,8 +147,12 @@ extension YawnControlling {
         }
     }
 
-    /// Nothing is wrong yet. Only the update is missing.
-    var oldHelperWorks: Bool { helperIsOutdated && status.problem == nil }
+    /// Only the update is missing. If something else is wrong that isn't about the helper, the password wouldn't change it.
+    var oldHelperWorks: Bool {
+        guard helperIsOutdated, let problem = status.problem else { return helperIsOutdated }
+        return ["your account is the one on screen", "because it got too hot", "because the battery got too low", "can't see your agents",
+                "Another app may be keeping it awake", "couldn't save your settings"].contains { problem.contains($0) }
+    }
 
     /// What went wrong after the password was entered, or before macOS could ask for it.
     var passwordProblem: String? {

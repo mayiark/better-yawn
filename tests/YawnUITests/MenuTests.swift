@@ -145,6 +145,12 @@ import YawnCore
             #expect(MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}).main?.title == "Turn it on")
             fake.status = .init(problem: "Yawn's helper isn't answering.")
             #expect(fake.menuLook.words == .password, "now it doesn't work either")
+            for (problem, title) in [("Yawn only keeps your Mac awake while your account is the one on screen.", "Someone else is using this Mac"),
+                                     ("Yawn stopped keeping your Mac awake because it got too hot.", "Yawn can’t keep your Mac awake")] {
+                fake.status = .init(problem: problem)
+                let look = fake.menuLook
+                #expect(look.face == .problem && look.words.title == title && look.words.text.hasSuffix(" Yawn’s helper needs an update."), "the password doesn't change that")
+            }
         }
         let failed = controller(.init(decision: .hold(.agentsWorking), workingAgents: [.claude]), [.keepAwake: .failed("macOS didn't allow it.")])
         failed.helperIsOutdated = true

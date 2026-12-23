@@ -945,6 +945,21 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.yawn.status.problem == nil)
     }
 
+    /// An old helper works too.
+    @Test(arguments: [BlockerStatus.ready, .outdated]) func forgetsTheProblemOnceTheBlockerAnswersAgain(status: BlockerStatus) async {
+        let w = await World()
+        await w.agent(.working)
+        w.blocker.failBlock = true
+        w.blocker.state = .unavailable("no answer")
+        await w.wait(45)
+        w.yawn.settings.enabled = false
+        await w.wait(120)
+        #expect(w.yawn.status.problem?.contains("can't keep your Mac awake") == true)
+        w.blocker.state = status
+        await w.wait(120)
+        #expect(w.yawn.status.problem == nil)
+    }
+
     @Test func aBlockerThatComesBackDuringTheReleaseIsUsed() async {
         let w = await World()
         await w.workWithLidClosed()
