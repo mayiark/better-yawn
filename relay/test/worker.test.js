@@ -8,6 +8,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { unstable_readConfig as readConfig } from "wrangler";
 import { frame, readFrames } from "../../tests/server-wake/ws.mjs";
 import { macId } from "../src/protocol.js";
+import { check } from "../check.mjs";
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
 const config = (env) => readConfig({ config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)), env }, { hideWarnings: true });
@@ -131,6 +132,7 @@ test("the public server is a worker of its own, without test settings or a worke
   assert.notEqual(open.name, own.name);
   assert.equal(own.name, "yawn-relay");
   assert.deepEqual([open.workers_dev, open.preview_urls, own.workers_dev, own.preview_urls], [false, false, true, false]);
+  assert.deepEqual([open.routes, own.routes], [[{ pattern: "wake.getyawn.dev", custom_domain: true }], undefined]);
   for (const c of [open, own]) {
     assert.equal("TEST_MODE" in c.vars, false);
     assert.equal(c.observability.enabled, false);
@@ -139,6 +141,14 @@ test("the public server is a worker of its own, without test settings or a worke
   for (const part of ["durable_objects", "migrations"]) assert.deepEqual(open[part], own[part]);
   assert.deepEqual(open.ratelimits.map((l) => [l.name, l.simple]), own.ratelimits.map((l) => [l.name, l.simple]));
   assert.equal(new Set([...open.ratelimits, ...own.ratelimits].map((l) => l.namespace_id)).size, 4);
+});
+test("the check after a deploy finds nothing wrong, and notices test mode or no server", async () => {
+  const bad = async (url) => (await check(url)).filter((r) => !r.ok).map((r) => r.what);
+  assert.deepEqual(await bad(url), []);
+  const own = await start(undefined, { vars: { TEST_MODE: "1" } });
+  assert.deepEqual(await bad(own.url), ["Test mode is off"]);
+  const gone = await bad("http://127.0.0.1:9");
+  assert.equal(gone.length, 5);
 });
 test("test mode can't be turned on for the public server", async () => {
   const status = async (url, path) => (await fetch(new URL(path, url), { headers: { authorization: pass(++count) } })).status;

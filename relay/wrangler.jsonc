@@ -19,9 +19,9 @@
   ],
   "env": {
     // The server for everybody: `wrangler deploy --env public`. A separate worker that ignores TEST_MODE.
-    // It can't be reached until its own domain is added here:
-    // "routes": [{ "pattern": "<name>.<domain>", "custom_domain": true }]
+    // Afterwards `node check.mjs` shows whether it works.
     "public": {
+      "routes": [{ "pattern": "wake.getyawn.dev", "custom_domain": true }],
       "workers_dev": false,
       "vars": { "PUBLIC": "1" },
       "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
