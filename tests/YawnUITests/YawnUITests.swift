@@ -133,6 +133,23 @@ import YawnCore
         #expect(fake.ran.filter { $0 == .phone }.count == 1 && flow.stars.contains(.phone), "the iPhone comes after the late password")
     }
 
+    /// The other one is installed or used for the first time while Codex waits for its approval.
+    @Test func anAgentThatTurnsUpMeanwhileIsConnectedToo() async throws {
+        let fake = fake(done: [.keepAwake, .phone])
+        fake.steps[.claude] = .notNeeded
+        fake.results[.codex] = [.needsYou("Approve it.")]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait("asks") { flow.request != nil }
+        fake.steps[.claude] = .waiting
+        try await wait("connects it") { flow.isDone(.claude) }
+        #expect(flow.page == .agents && flow.request == "Approve it." && fake.ran == [.codex, .claude])
+        fake.steps[.codex] = .done
+        try await wait("finishes") { flow.page == .finish }
+        #expect(flow.connected == [.claude, .codex] && fake.ran == [.codex, .claude], "each only once")
+        flow.close()
+    }
+
     @Test func withoutThePasswordTheIPhoneStaysToDo() async throws {
         let fake = fake(done: [.claude, .codex])
         let flow = SetupFlow(controller: fake, pace: quick)

@@ -55,6 +55,8 @@ import YawnCore
     @ObservationIgnored private var entered = ContinuousClock.now
     @ObservationIgnored private var work: [Task<Void, Never>] = []
     @ObservationIgnored private var asking: Task<Void, Never>?
+    /// The agents this page has begun to connect. None while it still looks for the first one.
+    @ObservationIgnored private var begun: Set<SetupStep> = []
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var closed = false
     /// The last problem or request that VoiceOver read out.
@@ -331,16 +333,23 @@ import YawnCore
         guard !movesOn else { return }
         work.forEach { $0.cancel() }
         work = []
+        begun = []
         switch page {
         case .agents:
             if agents.isEmpty { return search() }
-            for step in agents where !isDone(step) { work.append(Task { [controller] in await controller.run(step) }) }
+            connect()
         case .phone:
             if isPhoneAgain { controller.setUpPhoneAgain(newKey: newKey == .wanted) }
             work.append(Task { [controller] in await controller.run(.phone) })
         case .welcome, .password, .finish: break
         }
         update()
+    }
+
+    private func connect() {
+        for step in agents where !isDone(step) && begun.insert(step).inserted {
+            work.append(Task { [controller] in await controller.run(step) })
+        }
     }
 
     /// Setup continues by itself once an agent is installed.
@@ -366,6 +375,7 @@ import YawnCore
 
     private func update() {
         guard !movesOn, asking == nil else { return }
+        if page == .agents, !begun.isEmpty { connect() }       // one may turn up while another waits for its approval
         switch page {
         case .password where isDone(.keepAwake): finish("Yawn can keep your Mac awake.")
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
