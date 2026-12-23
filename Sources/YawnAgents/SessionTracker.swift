@@ -177,7 +177,9 @@ struct SessionTracker {
         var next: [Limit: Load] = [:]
         for (pid, cpu, share) in all {
             let limit = Limit(pid: pid, share: share)
-            var load = loads[limit] ?? Load(cpu: cpu, at: now, below: now)
+            // An agent seen for the first time may have been idle for hours before Yawn was opened. It gets 5 minutes to
+            // show that it works, or each start of Yawn would give an old turn another hour.
+            var load = loads[limit] ?? Load(cpu: cpu, at: now, below: share == busyAgent ? now - 3300 : now)
             let passed = now - load.at
             if passed > 0 {
                 let keep = exp(-passed / 60)

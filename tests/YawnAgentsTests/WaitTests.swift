@@ -14,6 +14,8 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
 /// The usual 5 minutes, counted from the end of work that went on after the reply. Looks every 2 s, as the monitor does.
 @Suite struct WaitTests {
     private var tracker = SessionTracker(), now = 0.0
+    /// How hard the agent itself works.
+    private var share = 0.0
     private static let grace = YawnSettings().graceMinutes * 60
 
     /// Goes on until `end` and returns the seconds in which Yawn would have let the Mac sleep.
@@ -24,7 +26,7 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
             now += 2
             let clock = Clock(now: Moment(time: 1_000_000 + now, total: 7000 + now, awake: 5000 + now), boot: "b")
             let sessions = tracker.sessions(events: events.filter { $0.awake <= 5000 + now },
-                                            processes: [AgentProcess(agent: agent, pid: 7, started: 1, commands: commands(now))], hooked: [agent], clock: clock)
+                                            processes: [AgentProcess(agent: agent, pid: 7, started: 1, cpu: now * share, commands: commands(now))], hooked: [agent], clock: clock)
             if case .allowSleep = decide(sessions: sessions, phoneSeen: nil, mac: MacState(), settings: YawnSettings(), now: Date(timeIntervalSince1970: 1_000_000 + now)) {
                 asleep.append(now)
             }
@@ -61,5 +63,15 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         let events = [event("UserPromptSubmit", 0, agent), event(last, 1, agent)]
         #expect(asleep(agent, until: 9008, events) { t in t < 4500 ? [command(at: 2, cpu: t)] : t > 4504 && t < 9000 ? [command(10, at: 4503, cpu: t)] : [] }.isEmpty)
         #expect(!asleep(agent, until: 9200, events) { _ in [] }.isEmpty)
+    }
+
+    /// Yawn was opened again and doesn't know how long the agent has been idle. An agent that works shows it within minutes.
+    @Test(arguments: AgentKind.allCases, ["UserPromptSubmit", "ToolRequest"]) mutating func openingYawnDoesNotReviveAnOldTurn(agent: AgentKind, last: String) {
+        now = 4000
+        let slept = asleep(agent, until: 5000, [event("UserPromptSubmit", 0, agent), event(last, 1, agent)]) { _ in [] }
+        #expect(slept.first.map { $0 < 4310 } ?? false && slept.count > 340)
+        // One that streams an answer goes on.
+        tracker = SessionTracker(); now = 4000; share = 0.0025
+        #expect(asleep(agent, until: 5000, [event("UserPromptSubmit", 0, agent)]) { _ in [] }.isEmpty)
     }
 }
