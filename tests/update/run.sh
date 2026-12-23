@@ -138,7 +138,7 @@ app=$(sed -n 's/^1\.2 started //p' "$seen/log"); pack v1.2; feed
 
 try "a removed app stays away" remove '^1\.1 quits'; sleep 5
 check "a removed app stays away" "$(version) $(ls "$seen" | tr '\n' ' ')" "none errors log plan trash.app "
-check "and leaves no download" "$(find "$HOME/Library/Caches/$id" -type f 2>/dev/null | wc -l | tr -d ' ')" 0
+check "and leaves no download and no notes about servers" "$(ls -d "$HOME/Library/Caches/$id" "$HOME/Library/HTTPStorages/$id" 2>/dev/null)" ""
 
 echo "Bad updates"
 pack v1.2; feed; python3 -I - "$web/new.zip" <<'PY'

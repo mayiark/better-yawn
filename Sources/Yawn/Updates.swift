@@ -12,7 +12,7 @@ import Sparkle
     /// `ready` is called when a new version was downloaded and checked. What it gets installs that version: it quits Yawn
     /// and opens the new one. If Yawn didn't quit, it can be used again. Otherwise the version goes in when Yawn quits.
     func start(ready: @escaping (_ install: @escaping () -> Void) -> Void)
-    /// Deletes what was downloaded.
+    /// Deletes what was downloaded, and what macOS noted meanwhile.
     func forget()
 }
 
@@ -68,8 +68,11 @@ func canReplace(_ app: URL) -> Bool {
     }
 
     func forget() {
-        guard let id = bundle.bundleIdentifier else { return }
-        try? FileManager.default.removeItem(at: .cachesDirectory.appending(path: id))
+        guard let id = bundle.bundleIdentifier, !id.isEmpty else { return }
+        // In the second, macOS notes things about the servers Sparkle talked to.
+        for folder in [URL.cachesDirectory, .libraryDirectory.appending(path: "HTTPStorages")] {
+            try? FileManager.default.removeItem(at: folder.appending(path: id))
+        }
     }
 
     /// True means Yawn chooses the moment.
