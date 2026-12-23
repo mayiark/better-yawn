@@ -262,7 +262,7 @@ private final class NapClock: TimeKeeping, @unchecked Sendable {
     var waiting: Int { lock.withLock { sleepers.count } }
     func set(by seconds: Double) { lock.withLock { changed += seconds } }
 
-    func sleep(_ seconds: Double) async throws {
+    @MainActor func sleep(_ seconds: Double) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { wake in
@@ -290,7 +290,7 @@ private final class NapClock: TimeKeeping, @unchecked Sendable {
 }
 
 @MainActor private final class FakeSurroundings: Surroundings {
-    let fronts = AsyncStream<pid_t?>.makeStream(), screens = AsyncStream<Bool>.makeStream()
+    let fronts = Feed<pid_t?>(), screens = Feed<Bool>()
     var opened: [HostApp] = [], lookups = 0
     nonisolated func frontApps() -> AsyncStream<pid_t?> { fronts.stream }
     nonisolated func screenVisible() -> AsyncStream<Bool> { screens.stream }
@@ -306,11 +306,11 @@ private final class NapClock: TimeKeeping, @unchecked Sendable {
     init() async {
         keeper = PopUpKeeper(mac: mac, clock: clock, yawn: yawn)
         keeper.start()
-        mac.fronts.continuation.yield(50)
-        mac.screens.continuation.yield(true)
+        mac.fronts.yield(50)
+        mac.screens.yield(true)
         await wait(5)
     }
-    func settle() async { for _ in 0..<100 { await Task.yield() } }
+    func settle() async { await YawnCoreTests.settle(100) { mac.fronts.isRead && mac.screens.isRead } }
     func wait(_ seconds: Double) async {
         await settle()
         for _ in 0..<Int(seconds * 10) { clock.pass(0.1); await settle() }
@@ -348,12 +348,12 @@ private final class NapClock: TimeKeeping, @unchecked Sendable {
 @MainActor @Test func aNightWithTheLidClosed() async {
     let room = await Room()
     room.lidClosed = true; room.ask("a"); await room.wait(5)
-    room.mac.screens.continuation.yield(false)
+    room.mac.screens.yield(false)
     room.clock.pass(8 * 3600, asleep: true); await room.settle()
     #expect(room.keeper.popUp == nil && room.clock.waiting == 0)
     room.lidClosed = false; room.update(); await room.wait(5)
     #expect(room.keeper.popUp == nil, "still locked")
-    room.mac.screens.continuation.yield(true); await room.wait(2.5)
+    room.mac.screens.yield(true); await room.wait(2.5)
     #expect(room.keeper.popUp != nil)
 }
 

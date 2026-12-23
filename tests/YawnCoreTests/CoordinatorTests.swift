@@ -43,7 +43,7 @@ private final class FakeClock: TimeKeeping, @unchecked Sendable {
     var timeAsleep: Double { lock.withLock { asleep } }
     var waiting: Int { lock.withLock { sleepers.count } }
 
-    func sleep(_ seconds: Double) async throws {
+    @MainActor func sleep(_ seconds: Double) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { wake in
@@ -78,29 +78,21 @@ private final class FakeClock: TimeKeeping, @unchecked Sendable {
     }
 }
 
-/// A stream and the end that feeds it.
-private struct Feed<Value: Sendable>: Sendable {
-    let stream: AsyncStream<Value>, input: AsyncStream<Value>.Continuation
-    init() { (stream, input) = AsyncStream.makeStream() }
-}
 private struct FakeAgents: AgentMonitoring {
-    let feed = Feed<[AgentSession]>()
-    var input: AsyncStream<[AgentSession]>.Continuation { feed.input }
-    func sessions() -> AsyncStream<[AgentSession]> { feed.stream }
+    let input = Feed<[AgentSession]>()
+    func sessions() -> AsyncStream<[AgentSession]> { input.stream }
 }
 private struct FakeSensors: MacSensing {
-    let feed = Feed<MacState>()
-    var input: AsyncStream<MacState>.Continuation { feed.input }
-    func states() -> AsyncStream<MacState> { feed.stream }
+    let input = Feed<MacState>()
+    func states() -> AsyncStream<MacState> { input.stream }
     /// How the lid really is, even before the news of it arrives.
     let closed = OSAllocatedUnfairLock(initialState: false)
-    func lidIsClosed() async -> Bool { closed.withLock { $0 } }
+    @MainActor func lidIsClosed() async -> Bool { closed.withLock { $0 } }
 }
 @MainActor private final class FakePhone: PhoneLinking {
-    let feed = Feed<PhoneEvent>()
-    var input: AsyncStream<PhoneEvent>.Continuation { feed.input }
+    let input = Feed<PhoneEvent>()
     var ask: (@Sendable (PhoneEvent) async -> PhoneReply)?
-    nonisolated func events() -> AsyncStream<PhoneEvent> { feed.stream }
+    nonisolated func events() -> AsyncStream<PhoneEvent> { input.stream }
     var starts = 0
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async { starts += 1; ask = answer }
     func stop() async { ask = nil }
@@ -128,13 +120,15 @@ private struct FakeSensors: MacSensing {
     deinit { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
 
     /// Lets everything that is ready run. News in the middle of a call settles inside another settle, so that one is shorter.
-    func settle(_ turns: Int = 300) async { for _ in 0..<turns { await Task.yield() } }
+    func settle(_ turns: Int = 300) async {
+        await YawnCoreTests.settle(turns) { agents.input.isRead && sensors.input.isRead && phone.input.isRead }
+    }
     /// Time passing normally, second by second.
     func wait(_ seconds: Int) async {
         for second in 1...max(1, seconds) {
             clock.jump(1)
             if second.isMultiple(of: 60) { repeatAgents() }
-            for _ in 0..<12 { await Task.yield() }
+            await settle(12)
         }
         await settle()
     }
