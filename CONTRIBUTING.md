@@ -16,9 +16,10 @@ Only `make-app.sh` downloads something: Sparkle, which installs updates. It chec
     node --test tests/*/*.test.mjs                   # the tools in tests/
     (cd iphone && python3 -m unittest test_shortcuts)
 
-The server and the website also need Cloudflare's own test program, so run `npm ci` in `relay/` once:
+The server, the counter and the website also need Cloudflare's own test program, so run `npm ci` in `relay/` once:
 
     (cd relay && npm ci && npm test)
+    node --test counter/test/counter.test.mjs
     node --test website/test/website.test.mjs
 
 GitHub runs all of these on pull requests.
@@ -32,6 +33,7 @@ GitHub runs all of these on pull requests.
 - `Sources/YawnMac`: lid, battery and heat.
 - `Sources/YawnCrash`: opens Yawn again after a crash.
 - `Sources/YawnLink`: the connection to the server. `relay/`: the server. [docs/relay-protocol.md](docs/relay-protocol.md) says how they talk.
+- `counter/`: a second server, which counts how many Macs use Yawn.
 - `iphone/`: the iPhone shortcut. `website/`: the website. `design/`: the logo and pictures for installing. `scripts/`: packing, installing and releasing.
 
 ## Tests you can leave out

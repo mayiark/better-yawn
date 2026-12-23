@@ -66,7 +66,7 @@ jobs:
         run: scripts/test-install.sh
 
   server:
-    name: Server, website and iPhone shortcut
+    name: Server, counter, website and iPhone shortcut
     # The same rule as above.
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -87,6 +87,11 @@ jobs:
       - name: Server tests
         working-directory: relay
         run: npm test
+
+      # With the same test server.
+      - name: Counter tests
+        if: ${{ !cancelled() }}
+        run: node --test counter/test/counter.test.mjs
 
       # With the same test server and a copy of the website. Needs no Cloudflare account.
       - name: Website tests
