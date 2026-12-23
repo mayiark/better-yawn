@@ -25,7 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define LONGEST (4 * 3600) // it never runs longer than this, whatever happens
+#define LONGEST (10 * 3600) // it never runs longer than this, whatever happens
 
 #ifdef PRETEND // for the self-tests: no root and no request to macOS
 typedef void (*Reply)(DNSServiceRef, DNSServiceErrorType, void *); // never called, just like the real one

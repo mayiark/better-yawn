@@ -20,9 +20,9 @@ export function schedule(mode, start, every = 270) {
   const list = (steps) => steps.map(([lane, seconds], i) => ({ id: `r${i + 1}`, lane, at: Math.round(start + seconds * 1000) }));
   // An early one shows whether a message wakes the Mac at all, the second whether that lasts.
   if (mode === "short") return list([["root", 130], ["user", 280], ["root", 800], ["user", 980]]);
-  // In minutes. Neither connection is always first, and both get short and long waits. The last wait is 52 minutes,
+  // In minutes. Neither connection is always first, and both get short and long waits. The last waits are 52, 70 and 100 minutes,
   // because a real press may come after an hour of nothing.
-  if (mode === "long") return list([["root", 5], ["user", 11], ["user", 22], ["root", 33], ["root", 44], ["user", 54], ["root", 62], ["user", 78], ["user", 130]].map(([lane, m]) => [lane, m * 60]));
+  if (mode === "long") return list([["root", 5], ["user", 11], ["user", 22], ["root", 33], ["root", 44], ["user", 54], ["root", 62], ["user", 78], ["user", 130], ["user", 200], ["user", 300]].map(([lane, m]) => [lane, m * 60]));
   // Halfway between two clock wakes, so a press has to wake the Mac by itself.
   if (mode === "clock") return list(Array.from({ length: CLOCK_WAKES - 2 }, (_, k) => [k % 2 ? "ordinary" : "root", (k + 2.5) * every]));
   throw new Error("unknown mode");

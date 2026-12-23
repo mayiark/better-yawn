@@ -139,14 +139,14 @@ test("does it need root?", () => {
   assert.match(say(bad, bad, { root: false, user: false }), /^NOT KNOWN YET/);
 });
 test("the plans", () => {
-  for (const [mode, longest] of [["short", 11], ["long", 50]]) {
+  for (const [mode, longest] of [["short", 11], ["long", 100]]) {
     const plan = schedule(mode, 0.5), of = (lane) => plan.filter((r) => r.lane === lane);
     assert.ok(plan.every((r, i) => Number.isInteger(r.at) && (i === 0 || r.at - plan[i - 1].at >= 2.5 * M))); // asleep again in between
     for (const lane of ["root", "user"]) assert.ok(of(lane).some((r, i, all) => i && r.at - all[i - 1].at >= 11 * M)); // longer than a quiet connection lasts
     assert.ok(of("user").at(-1).at - of("root").at(-1).at >= 3 * M); // the root part is gone by then
     assert.ok(of("user").some((r, i, all) => i && r.at - all[i - 1].at >= longest * M));
   }
-  assert.ok(schedule("long", 0).at(-1).at <= 130 * M);
+  assert.ok(schedule("long", 0).at(-1).at <= 300 * M);
   for (const r of schedule("clock", 0, 270)) assert.equal((r.at / 1000) % 270, 135);
 });
 test("says what keeps the Mac from sleeping, all at once", () => {
