@@ -351,7 +351,7 @@ private final class Setup {
     }
 
     /// The new key was written, then Yawn stopped, and at the next start iCloud Drive is off. The iPhone has the new key.
-    @Test func aMissingFileDecidesNothing() async throws {
+    @Test(arguments: [false, true]) func aMissingFileDecidesNothing(opensSetup: Bool) async throws {
         let s = try Setup(), file = s.folder.appending(path: PairingFile.name), new = try Secrets.random()
         try await s.link.pair()
         let old = try s.secrets
@@ -360,13 +360,20 @@ private final class Setup {
         await s.start()
         try await s.events.connected(1)
         #expect(try s.secrets == old && s.next.load() == new)
-        await s.link.stop()
 
-        try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
-        let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store, next: s.next)
+        // iCloud Drive is back. Yawn finds out by itself, or when the iPhone step is opened.
+        let link = try PhoneLink(relay: s.relay.plain, pairingFolder: s.folder, supportFolder: s.folder, store: s.store, next: s.next,
+                                 readAgain: opensSetup ? 3600 : 0.2)
+        await s.link.stop()
         let events = Events(link.events())
         await link.start { _ in PhoneReply(battery: 1, charging: false, agents: [], lastSleep: nil) }
         try await events.connected(1)
+        try PairingFile(url: s.relay.plain.absoluteString, key: new.key, pass: new.pass, region: "", lane: "main").write(to: s.folder)
+        if opensSetup { try await link.pair() }
+        for _ in 0..<500 {
+            if s.relay.lastRequest.contains(new.pass), await events.all.last == .connected(true) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(try s.secrets == new && s.next.load() == nil)
         #expect(try await s.relay.send("wake", new).status == 200)
         await link.stop()

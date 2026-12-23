@@ -120,7 +120,8 @@ public final class PhoneLink: PhoneLinking {
                 if isNew { connect() }      // with whichever secrets the file has now
                 throw error
             }
-            let isConnecting = state.withLock { $0.isPaired = true; return $0.connection != nil }
+            // `current` may just have found that newer secrets count than the ones it connected with.
+            let isConnecting = state.withLock { $0.isPaired = true; return $0.connection != nil && $0.key == secrets.key }
             if !isConnecting { connect() }
         }
     }
@@ -215,8 +216,10 @@ public final class PhoneLink: PhoneLinking {
             state.turn += 1
             return state.turn
         }
-        if failed {
-            // That is not the same as not being paired. Wall time, so a wake after a long sleep tries at once.
+        // Not being able to read them is not the same as not being paired. And with new ones still waiting for the pairing
+        // file, the old ones may be what the iPhone no longer has.
+        if failed || (try? next.load()) != nil {
+            // Wall time, so a wake after a long sleep tries at once.
             queue.asyncAfter(wallDeadline: .now() + min(3600, readAgain * pow(2, Double(failures)))) { [weak self] in
                 guard let self, self.state.withLock({ $0.turn == turn && $0.answer != nil }) else { return }
                 connect(failures: failures + 1)
