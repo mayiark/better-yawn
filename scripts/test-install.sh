@@ -6,8 +6,8 @@ set -uo pipefail
 scripts=$(cd "$(dirname "$0")" && pwd -P)
 source "$scripts/app.conf"
 lab=$(cd "$(mktemp -d)" && pwd -P)
-server= sleeper= failures=0
-trap 'kill $server $sleeper 2>/dev/null; chmod -R u+w "$lab"; rm -rf "$lab"' EXIT
+server= sleeper= updater= failures=0
+trap 'kill $server $sleeper $updater 2>/dev/null; chmod -R u+w "$lab"; rm -rf "$lab"' EXIT
 mkdir -p "$lab/files" "$lab/build" "$lab/bin" "$lab/stubs"
 
 # A pretend Yawn: same layout and names, but its programs only wait.
@@ -63,7 +63,7 @@ printf '#!/bin/bash\necho "$*" >> "%s/opened"\n' "$lab" > "$lab/stubs/open"; chm
 
 # The real script, pointed at the pretend places. It only sees pretend Yawns, so a real one that's open is left alone.
 prepare() {
-    sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$sum/" \
+    sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$sum/" -e "s/{1..150}/{1..10}/" \
         -e "s|^PATH=|PATH=$1$lab/stubs:|" -e "s|^applications=.*|applications=$lab/Applications|" \
         -e "s|^downloads=.*|downloads=http://127.0.0.1:$(cat "$lab/port")|" -e "s|'=https'|'=http'|g" \
         -e "s|== \*/Yawn.app/|== $lab/*/Yawn.app/|" "$scripts/install.sh"
@@ -127,9 +127,37 @@ expect "left nothing behind" clean
 begin "old copy won't quit" good; pretend "$lab/Applications" 0.0.1 "$lab/bin/stubborn"
 "$lab/Applications/Yawn.app/Contents/MacOS/Yawn" & sleeper=$!; disown; sleep 0.3; run
 expect "says so" says "still open"
+expect "doesn't open it twice" [ ! -e "$lab/opened" ]
 expect "keeps the old copy" old_kept
 expect "isn't forced" kill -0 $sleeper
 kill -9 $sleeper
+
+# Yawn's own update waits inside the old copy until Yawn has quit, and then takes a moment to put its version there.
+echo '#include <signal.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(int count, char **words) { alarm(60); while (!kill(atoi(words[1]), 0)) usleep(50000); sleep(1); return system(words[2]); }' \
+    | clang -arch arm64 -x c - -o "$lab/bin/autoupdate"
+updating() {   # the program it waits for. Without one it waits for Yawn.
+    local app=$lab/Applications/Yawn.app sparkle=Contents/Frameworks/Sparkle.framework/Versions/B
+    pretend "$lab/Applications" 0.0.1 "$lab/bin/polite"
+    rm -rf "$lab/waiting" "$lab/moved"; pretend "$lab/waiting" 0.0.2 "$lab/bin/polite"
+    mkdir -p "$app/$sparkle"; cp "$lab/bin/autoupdate" "$app/$sparkle/Autoupdate"
+    "$app/Contents/MacOS/Yawn" & sleeper=$!; disown
+    "$app/$sparkle/Autoupdate" "${1:-$sleeper}" "mv '$app' '$lab/moved'; mv '$lab/waiting/Yawn.app' '$app'" & updater=$!; disown
+    sleep 0.3
+}
+begin "an older update is waiting" good; updating; run
+expect "works" [ $result -eq 0 ]
+expect "the older one went in first" [ -d "$lab/moved" ]
+expect "this version stays" is_version "$lab/Applications" "$VERSION"
+expect "left nothing behind" clean
+begin "that update hangs" good; updating $$; run
+expect "says so" says "still installing another update"
+expect "keeps the old copy" is_version "$lab/Applications" 0.0.1
+expect "opens it again" [ "$(cat "$lab/opened")" = "$lab/Applications/Yawn.app" ]
+expect "left nothing behind" clean
+kill $updater
 
 begin "no write access" good; chmod 555 "$lab/Applications"; run
 expect "refused" says "This account can't add apps to"

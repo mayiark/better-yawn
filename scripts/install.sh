@@ -16,7 +16,7 @@ downloads=https://github.com/starlit-sh/yawn/releases/download
 applications=/Applications
 app=$applications/Yawn.app
 
-work= stage= old_moved=
+work= stage= old_moved= closed=
 
 say() { printf '%s\n' "$*"; }
 stop() { printf '\nYawn was not installed. %s\n' "$*" >&2; exit 1; }
@@ -26,6 +26,7 @@ clean_up() {
     trap '' INT TERM HUP
     if [ -n "$old_moved" ] && [ ! -e "$app" ]; then mv "$stage/old.app" "$app" && say "Your old copy is back in place."; fi
     if [ -n "$old_moved" ] && [ ! -e "$app" ]; then say "Your old copy is in $stage"; stage=; fi
+    if [ -n "$closed" ] && [ -e "$app" ]; then open "$app" && say "Yawn is open again."; fi
     if [ -n "$stage" ]; then rm -rf "$stage"; fi
     if [ -n "$work" ]; then rm -rf "$work"; fi
 }
@@ -58,26 +59,38 @@ download() {
     ditto -x -k "$zip" "$work/new" || stop "The download couldn't be unpacked."
 }
 
-# Only this user's Yawn, wherever it was opened from, and nothing else that happens to be called Yawn.
-running() {
-    local pid
-    for pid in $(pgrep -x -U "$(id -u)" Yawn); do
-        [[ $(ps -o comm= -p "$pid") == */Yawn.app/Contents/MacOS/Yawn ]] && echo "$pid"
+# Only this user's Yawn, wherever it was opened from, and nothing else that happens to have the same name.
+running() {   # names of programs inside Yawn.app
+    local name pid
+    for name in "$@"; do
+        for pid in $(pgrep -x -U "$(id -u)" "$name"); do
+            [[ $(ps -o comm= -p "$pid") == */Yawn.app/Contents/*/"$name" ]] && echo "$pid"
+        done
     done
 }
 
 # A plain "please stop" signal. AppleScript would make macOS ask for permission to control Yawn.
 quit_old() {
     local pids tries
-    pids=$(running)
+    pids=$(running Yawn)
     [ -n "$pids" ] || return 0
     say "Asking Yawn to quit..."
     kill -TERM $pids 2>/dev/null
     for tries in {1..50}; do
-        [ -n "$(running)" ] || return 0
+        [ -n "$(running Yawn)" ] || { closed=yes; return 0; }
         sleep 0.2
     done
     stop "Yawn is still open. Quit it from its menu and try again."
+}
+
+# A version that Yawn downloaded by itself goes in when Yawn quits. It must not land on top of this one.
+wait_for_update() {
+    local tries
+    for tries in {1..150}; do
+        [ -n "$(running Autoupdate Updater)" ] || return 0
+        sleep 0.2
+    done
+    stop "Yawn is still installing another update. Try again in a minute."
 }
 
 # The new copy is finished and checked beside the old one first, so swapping them is only two quick renames.
@@ -86,11 +99,14 @@ put_in_place() {
     ditto "$work/new/Yawn.app" "$stage/new.app" || stop "Couldn't copy Yawn to $applications. Is the disk full?"
     codesign --verify --strict --deep "$stage/new.app" || stop "The new copy is damaged. Try again."
     quit_old
+    wait_for_update
+    quit_old    # that update may have opened Yawn again
     if [ -e "$app" ]; then
         old_moved=yes
         mv "$app" "$stage/old.app" || { old_moved=; stop "Couldn't replace the old copy. Drag it to the Trash, then run this again right away."; }
     fi
     mv "$stage/new.app" "$app" || stop "Couldn't put Yawn in $applications."
+    closed=
 }
 
 main() {
