@@ -117,6 +117,7 @@ button {
 button:hover { transform: scale(1.04) }
 button:active { transform: scale(.95) }
 button:focus-visible { outline-color: var(--on-button); outline-offset: -9px; border-radius: 99px }
+@media (scripting: none) { button { display: none } }  /* It couldn't copy anything. */
 .links {
   display: flex;
   gap: calc(3.4 * var(--u));
