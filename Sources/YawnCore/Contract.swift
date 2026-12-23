@@ -118,7 +118,7 @@ extension YawnSettings {
     /// Keeps every setting it can read. A missing, broken or impossible one gets its usual value.
     public init(from decoder: any Decoder) throws {
         self.init()
-        guard let saved = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
         func read<Value: Decodable & Comparable>(_ key: CodingKeys, _ allowed: ClosedRange<Value>, or usual: Value) -> Value {
             guard let value = try? saved.decode(Value.self, forKey: key), allowed.contains(value) else { return usual }
             return value
@@ -128,7 +128,7 @@ extension YawnSettings {
         // Never connect to a server against someone's wish.
         if saved.contains(.wakesFromPhone) { wakesFromPhone = (try? saved.decode(Bool.self, forKey: .wakesFromPhone)) ?? false }
         if saved.contains(.sharesModel) { sharesModel = (try? saved.decode(Bool.self, forKey: .sharesModel)) ?? false }
-        popsUp = (try? saved.decode(Bool.self, forKey: .popsUp)) ?? true
+        if saved.contains(.popsUp) { popsUp = (try? saved.decode(Bool.self, forKey: .popsUp)) ?? false }
         batteryFloor = read(.batteryFloor, 1...100, or: batteryFloor)
         heatLimit = read(.heatLimit, .warm ... .critical, or: heatLimit)
         graceMinutes = read(.graceMinutes, 0...120, or: graceMinutes)

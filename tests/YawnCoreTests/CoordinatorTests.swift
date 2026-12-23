@@ -1405,16 +1405,35 @@ private struct FakeSensors: MacSensing {
         let w = await World(file: file)
         var expected = YawnSettings()
         expected.enabled = false; expected.batteryFloor = 35
-        expected.sharesModel = text.hasSuffix("}")      // off if it may have been turned off
+        if !text.hasSuffix("}") { (expected.sharesModel, expected.wakesFromPhone, expected.popsUp) = (false, false, false) }     // they may have been off
         #expect(YawnSettings().popsUp && YawnSettings().wakesFromPhone && YawnSettings().sharesModel, "on unless turned off")
         #expect(w.yawn.settings == expected)
+    }
+
+    /// Wherever the file is cut off, or one of its bytes got lost, nothing is on that was off.
+    @Test(arguments: [nil, 0, 0xFF] as [UInt8?]) func aDamagedFileTurnsNothingOn(byte: UInt8?) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())"), file = folder.appending(path: "state.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func open() -> Coordinator { Coordinator(agents: FakeAgents(), phone: FakePhone(), sensors: FakeSensors(), blocker: FakeBlocker(), clock: FakeClock(), file: file) }
+        let first = open()
+        first.settings.enabled = false; first.settings.wakesFromPhone = false; first.settings.popsUp = false; first.settings.sharesModel = false
+        first.stepsThatWorked = ["claude"]; first.setupWasFinished = true
+        let whole = try Data(contentsOf: file)
+        #expect(open().settings == first.settings && whole.count > 200)
+        for i in whole.indices {
+            var data = whole
+            if let byte { data[i] = byte } else { data = data.prefix(i) }
+            try data.write(to: file)
+            let settings = open().settings
+            #expect(!settings.enabled && !settings.wakesFromPhone && !settings.popsUp && !settings.sharesModel, "\(String(decoding: data, as: UTF8.self))")
+        }
     }
 
     /// Never sends anything against someone's wish.
     @Test func aBrokenSwitchCountsAsOff() throws {
         for value in ["null", "1", #""on""#] {
-            let settings = try JSONDecoder().decode(YawnSettings.self, from: Data(#"{"sharesModel":\#(value),"wakesFromPhone":\#(value)}"#.utf8))
-            #expect(!settings.sharesModel && !settings.wakesFromPhone)
+            let settings = try JSONDecoder().decode(YawnSettings.self, from: Data(#"{"sharesModel":\#(value),"wakesFromPhone":\#(value),"popsUp":\#(value)}"#.utf8))
+            #expect(!settings.sharesModel && !settings.wakesFromPhone && !settings.popsUp)
         }
     }
 

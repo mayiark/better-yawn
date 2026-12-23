@@ -668,7 +668,7 @@ public struct SystemClock: TimeKeeping {
 
         init(from decoder: any Decoder) throws {
             let saved = try decoder.container(keyedBy: CodingKeys.self)
-            settings = (try? saved.decode(YawnSettings.self, forKey: .settings)) ?? YawnSettings()
+            settings = try saved.decode(YawnSettings.self, forKey: .settings)       // always there, or the file is damaged
             lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
             asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
@@ -685,15 +685,13 @@ public struct SystemClock: TimeKeeping {
             if let saved = try? JSONDecoder().decode(Saved.self, from: data) { self = saved; return }
             // The file is damaged. Pick out every simple `"name": value` that is still whole.
             let text = String(decoding: data, as: UTF8.self)
-            var whole: [Substring: String] = [:]
+            // A switch that can't be read may have been off.
+            var whole = Dictionary(uniqueKeysWithValues: ["enabled", "wakesFromPhone", "popsUp", "sharesModel"].map { ($0, "\"\($0)\":false") })
             for match in text.matches(of: /"(\w+)"\s*:\s*(true|false|-?[0-9]+(?:\.[0-9]+)?|"\w*")\s*[,}]/) {
-                whole[match.1] = "\"\(match.1)\":\(match.2)"
+                whole[String(match.1)] = "\"\(match.1)\":\(match.2)"
             }
-            if whole["enabled"] == nil, text.contains("\"enabled\"") { whole["enabled"] = "\"enabled\":false" }
-            let found = Data("{\(whole.values.joined(separator: ","))}".utf8)
-            if let saved = try? JSONDecoder().decode(Saved.self, from: found) { self = saved }
-            if let found = try? JSONDecoder().decode(YawnSettings.self, from: found) { settings = found }
-            if whole["sharesModel"] == nil { settings.sharesModel = false }     // it may have been off
+            let found = whole.values.joined(separator: ",")
+            if let saved = try? JSONDecoder().decode(Saved.self, from: Data("{\(found),\"settings\":{\(found)}}".utf8)) { self = saved }
             if lastShared == nil { lastShared = Self.unknownDay }               // or this Mac might count as new again
         }
     }
