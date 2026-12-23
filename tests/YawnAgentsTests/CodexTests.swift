@@ -117,6 +117,14 @@ private struct Mac {
         #expect(again.asleep.first == 704, "the next outage has a wait of its own")
     }
 
+    /// Codex asks again after 1 to 4 seconds. The wait since the first time is long over then.
+    @Test func anAnswerThatBreaksOffTwiceIsNotOver() {
+        var mac = Mac()
+        let broken = [(20.0, 400.0), (401, 781), (785, 1165)].flatMap { [event("PreModelRequest", $0), event("ModelRequestFailed", $1)] }
+        mac.run(until: 1900, before + broken + [event("PreModelRequest", 1169), event("ModelRequestDone", 1549), event("Stop", 1550)])
+        #expect(mac.asleep.first == 1850, "5 minutes after the end")
+    }
+
     @Test func aNewMessageStartsAgain() {
         var mac = Mac()
         mac.run(until: 600, before + tries(from: 20, to: 250) + [event("UserPromptSubmit", 280, turn: "2")] + tries(from: 281, to: 600))

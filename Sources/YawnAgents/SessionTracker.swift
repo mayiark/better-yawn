@@ -134,6 +134,8 @@ struct SessionTracker {
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false
             if item.state.open(clock).isEmpty, !item.state.questions.isEmpty, !approved { session.state = .working }
+            // The wait may be over by the time a second long answer breaks off, and Codex asks again a few seconds later.
+            if item.last.event == "ModelRequestFailed", silent < 5, let first = failing[session.id], first.awake < item.last.awake { session.state = .working }
             if let asked = item.state.open(clock).values.min(by: { $0.awake < $1.awake }), !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
             }
