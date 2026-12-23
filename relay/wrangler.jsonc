@@ -1,7 +1,6 @@
 {
-  // Without --env: a server for yourself or for tests, on workers.dev. For a private test only, add
-  // `--var TEST_MODE:1` to `wrangler dev` or `wrangler deploy`. It lets a Mac ask for timed test wakes.
-  // The next deploy without it turns it off again.
+  // Your own server for Yawn. One Mac needs far less than Cloudflare's free plan allows.
+  // Yawn's own server uses the same code with scripts/wake-server.jsonc.
   "name": "yawn-relay",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
@@ -14,26 +13,13 @@
   // Requests a minute, counted roughly and by each Cloudflare location for itself.
   // An address can be a whole office. A Mac and its iPhone need a few, also when the connection is bad. iPhones have a limit of
   // their own, so many Macs that connect again at once don't use up the presses. A network is a whole IPv6 /48.
+  // The numbers only have to differ from those of other workers in the same Cloudflare account.
   "ratelimits": [
-    { "name": "PER_ADDRESS", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } },
-    { "name": "PRESSES_PER_ADDRESS", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } },
-    { "name": "PER_NETWORK", "namespace_id": "1004", "simple": { "limit": 600, "period": 60 } },
-    { "name": "PER_MAC", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
-  ],
-  "env": {
-    // The server for everybody: `wrangler deploy --env public`. A separate worker that ignores TEST_MODE.
-    // Afterwards `node check.mjs` shows whether it works.
-    "public": {
-      "routes": [{ "pattern": "wake.getyawn.dev", "custom_domain": true }],
-      "workers_dev": false,
-      "vars": { "PUBLIC": "1" },
-      "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
-      "ratelimits": [
-        { "name": "PER_ADDRESS", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } },
-        { "name": "PRESSES_PER_ADDRESS", "namespace_id": "2003", "simple": { "limit": 60, "period": 60 } },
-        { "name": "PER_NETWORK", "namespace_id": "2004", "simple": { "limit": 600, "period": 60 } },
-        { "name": "PER_MAC", "namespace_id": "2002", "simple": { "limit": 30, "period": 60 } }
-      ]
-    }
-  }
+    { "name": "PER_ADDRESS", "namespace_id": "929601", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PRESSES_PER_ADDRESS", "namespace_id": "929603", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PER_NETWORK", "namespace_id": "929604", "simple": { "limit": 600, "period": 60 } },
+    { "name": "PER_MAC", "namespace_id": "929602", "simple": { "limit": 30, "period": 60 } }
+  ]
+  // For a private test only, add `--var TEST_MODE:1` to `wrangler dev` or `wrangler deploy`. It lets a Mac ask for timed test
+  // wakes. The next deploy without it turns it off again.
 }

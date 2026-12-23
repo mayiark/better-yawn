@@ -16,13 +16,14 @@ const { Miniflare, convertV4MiniflareOptions } = await import("miniflare");
 const { unstable_readConfig: readConfig } = await import("wrangler");
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
-const config = (env) => readConfig({ config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)), env }, { hideWarnings: true });
+// "public" is Yawn's own server, and nothing is the one people get for themselves.
+const config = (which) => readConfig({ config: fileURLToPath(new URL(which === "public" ? "../../scripts/wake-server.jsonc" : "../wrangler.jsonc", import.meta.url)) }, { hideWarnings: true });
 const running = [];
 let mf, url, count = 0;
 
-// The worker with the settings from wrangler.jsonc. `vars` is what a deploy adds with --var.
-async function start(env, { vars = {}, spy = "" } = {}) {
-  const { ratelimits, vars: own } = config(env);
+// The worker with one of the two settings. `vars` is what a deploy adds with --var.
+async function start(which, { vars = {}, spy = "" } = {}) {
+  const { ratelimits, vars: own } = config(which);
   const module = (path, contents) => ({ type: "ESModule", path: src + path, contents });
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: "relay", host: "127.0.0.1", cf: false, compatibilityDate: "2026-12-01", modulesRoot: src,
@@ -185,11 +186,38 @@ test("the public server is a worker of its own, without test settings or a worke
     assert.equal("TEST_MODE" in c.vars, false);
     assert.equal(c.observability.enabled, false);
   }
-  // What an environment doesn't inherit has to be written twice, so make sure it stays the same.
-  for (const part of ["durable_objects", "migrations"]) assert.deepEqual(open[part], own[part]);
+  assert.equal(open.name, "yawn-relay-public");
+  assert.equal(fs.realpathSync(open.main), fs.realpathSync(own.main));
+  // Written twice, so make sure it stays the same.
+  for (const part of ["durable_objects", "migrations", "compatibility_date"]) assert.deepEqual(open[part], own[part]);
   assert.deepEqual(open.ratelimits.map((l) => [l.name, l.simple]), own.ratelimits.map((l) => [l.name, l.simple]));
   const all = [...open.ratelimits, ...own.ratelimits];
   assert.equal(new Set(all.map((l) => l.namespace_id)).size, all.length);
+});
+// "Deploy to Cloudflare" copies only relay/, and whoever presses it should get nothing of ours.
+test("a server of one's own is complete without the rest of the project, and has nothing of ours in it", () => {
+  const relay = new URL("../", import.meta.url), read = (name) => fs.readFileSync(new URL(name, relay), "utf8");
+  for (const name of ["wrangler.jsonc", "package.json", "src/worker.js", "src/core.js", "src/protocol.js"]) {
+    assert.doesNotMatch(read(name), /getyawn|account_id|\.workers\.dev/, name);
+    for (const [, from] of read(name).matchAll(/^import .* from "(.*)";$/gm)) assert.match(from, /^(\.\/[a-z]+\.js|cloudflare:workers)$/);
+  }
+  const own = config();
+  assert.deepEqual([own.vars, own.routes, own.kv_namespaces, own.d1_databases, own.r2_buckets], [{}, undefined, [], [], []]);
+  assert.deepEqual(own.migrations.flatMap((m) => Object.keys(m)), ["tag", "new_sqlite_classes"], "the free plan has no other kind");
+});
+test("a browser shows that a server of one's own runs, and what to do with its address", async () => {
+  const own = await start();
+  const read = async (url) => (await fetch(url, { headers: { Accept: "text/html" } })).text();
+  assert.match(await read(own.url), /^Yawn relay\n\nIt's running\. In Yawn's Settings on your Mac, click "Use your own server" and paste this address\.\n$/);
+  assert.equal(await read(url), "Yawn relay\n");
+});
+// Sources/YawnLink/Server.swift asks this before it moves to another server.
+test("a made-up press on a server without that Mac gets an answer only a Yawn server gives", async () => {
+  const own = await start();
+  const m = { v: 1, type: "wake", ts: Math.floor(Date.now() / 1000), nonce: "a".repeat(32), lane: "main", proof: "b".repeat(64) };
+  const answer = await fetch(new URL("/send", own.url), { method: "POST", headers: { authorization: pass(++count) }, body: JSON.stringify(m) });
+  const { ok, error } = await answer.json();
+  assert.deepEqual([answer.status, ok, error], [503, false, "mac_not_connected"]);
 });
 test("the check after a deploy finds nothing wrong, and notices test mode or no server", async () => {
   const bad = async (url) => (await check(url)).filter((r) => !r.ok).map((r) => r.what);

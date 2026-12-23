@@ -7,6 +7,11 @@ const json = (status, body) => Response.json(body, { status, headers: { "Cache-C
 const MAX_BODY = 32_768;
 const ROUTES = ["GET /mac", "POST /send"];
 const TEST_ROUTES = ["GET /time", "POST /rounds", "GET /rounds"];
+// What somebody with a server of their own sees in the browser. It says nothing about who uses it.
+const OWN = `Yawn relay
+
+It's running. In Yawn's Settings on your Mac, click "Use your own server" and paste this address.
+`;
 // Marks an object's lines to waiting iPhones. No lane of a Mac can have this name.
 const PRESS = "/press";
 // The public server never takes test settings, not even from a deploy that asks for them.
@@ -50,7 +55,7 @@ async function press(object, url, text) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/") return new Response("Yawn relay\n");
+    if (request.method === "GET" && url.pathname === "/") return new Response(env.PUBLIC ? "Yawn relay\n" : OWN);
     const route = `${request.method} ${url.pathname}`;
     if (!ROUTES.includes(route) && !(testMode(env) && TEST_ROUTES.includes(route))) return json(404, { ok: false, error: "not_found" });
     const tooMany = async (limiter, key) => !(await limiter.limit({ key })).success;

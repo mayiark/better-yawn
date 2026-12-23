@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Is the public server up, and does a press reach a Mac through it?
+// Is a server up, and does a press reach a Mac through it?
 //
-//   node check.mjs [https://<server>]
+//   node check.mjs https://<server>
 //
 // It plays both the Mac and the iPhone, with keys made up for this one run. It reaches nobody's real Mac.
 import crypto from "node:crypto";
@@ -43,7 +43,7 @@ export async function check(server) {
 
   await step("The server answers", async () => {
     const { status, text } = await ask("/", { authorization: null });
-    if (status !== 200 || text !== "Yawn relay\n") throw new Error(`answered ${status} ${text.slice(0, 60)}`);
+    if (status !== 200 || !text.startsWith("Yawn relay\n")) throw new Error(`answered ${status} ${text.slice(0, 60)}`);
   });
   await step("Without a key it refuses", async () => expect(await ask("/send", { body: "{}", authorization: null }), 401, "unauthorized"));
   await step("Test mode is off", async () => expect(await ask("/time"), 404, "not_found"));
@@ -79,7 +79,11 @@ export async function check(server) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const results = await check(process.argv[2] ?? "https://wake.getyawn.dev");
+  if (!process.argv[2]) {
+    console.error("Which server? node check.mjs https://<server>");
+    process.exit(2);
+  }
+  const results = await check(process.argv[2]);
   for (const { what, ok, detail } of results) console.log(`${ok ? "ok   " : "WRONG"}  ${what}${detail ? ` (${detail})` : ""}`);
   process.exit(results.every((r) => r.ok) ? 0 : 1);
 }

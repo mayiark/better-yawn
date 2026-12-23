@@ -47,10 +47,10 @@ Compare proofs in constant time.
 Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never go in a path or query string.
 `region` is optional: one of Cloudflare's location hints (`wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, `apac-ne`, `apac-se`, `oc`, `afr`, `me`). Left out or empty, the object is placed near whoever connects first. Each region is its own object, and so is no region, so the iPhone and the Mac must use the same one.
 
-- `GET /`: plain text, so people can see the relay is up.
+- `GET /`: plain text, so people can see the relay is up. The first line is always `Yawn relay`.
 - `GET /mac?lane=&region=`: WebSocket upgrade for the Mac. A new socket on a lane replaces the old one, which is closed with code 4000. Requests still waiting on that lane are sent again on the new one.
 - `POST /send?region=`: body `{"v":1,"type","ts","nonce","lane","proof"}`, at most 1 KB.
-- `POST /rounds`, `GET /rounds`: timed test wakes and their results. `GET /time?region=`: `{"now":<ms>}`, the object's clock. Both only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on, and the public server (`--env public`) ignores it.
+- `POST /rounds`, `GET /rounds`: timed test wakes and their results. `GET /time?region=`: `{"now":<ms>}`, the object's clock. Both only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on, and the public server (`scripts/wake-server.jsonc`) ignores it.
 
 `type` is always `wake`. Anything else is refused, by the relay and by the Mac.
 The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour. Nothing is saved when the Mac is not connected.

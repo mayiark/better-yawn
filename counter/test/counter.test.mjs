@@ -117,8 +117,8 @@ test("one customer with very many IPv6 addresses can't either", async () => {
   assert.ok(through >= 50 && through <= 100, `${through} went through`);
   assert.equal(await c.send(message(), { headers: { "CF-Connecting-IP": "2001:db8:2::1" } }), 204);
 });
-test("the settings: apart from the wake server, no logs, no second address", () => {
-  const relayConfigs = [undefined, "public"].map((env) => readConfig({ config: root + "relay/wrangler.jsonc", env }, { hideWarnings: true }));
+test("the settings: apart from the wake servers, no logs, no second address", () => {
+  const relayConfigs = ["relay/wrangler.jsonc", "scripts/wake-server.jsonc"].map((file) => readConfig({ config: root + file }, { hideWarnings: true }));
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.equal(config.observability.enabled, false);

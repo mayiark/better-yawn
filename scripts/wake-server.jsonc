@@ -1,0 +1,24 @@
+{
+  // The server for everybody, with the code from relay/. Not in there, because "Deploy to Cloudflare" copies that folder for
+  // people who want a server of their own. From relay/: `npx wrangler deploy --config ../scripts/wake-server.jsonc`.
+  // Afterwards `node check.mjs https://wake.getyawn.dev` shows whether it works.
+  "name": "yawn-relay-public",
+  "main": "../relay/src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "wake.getyawn.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  // No request logs are kept.
+  "observability": { "enabled": false },
+  // It ignores TEST_MODE.
+  "vars": { "PUBLIC": "1" },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MacObject"] }],
+  "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
+  // The same limits as in relay/wrangler.jsonc, which explains them.
+  "ratelimits": [
+    { "name": "PER_ADDRESS", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PRESSES_PER_ADDRESS", "namespace_id": "2003", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PER_NETWORK", "namespace_id": "2004", "simple": { "limit": 600, "period": 60 } },
+    { "name": "PER_MAC", "namespace_id": "2002", "simple": { "limit": 30, "period": 60 } }
+  ]
+}
