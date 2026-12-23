@@ -55,7 +55,8 @@ export default {
     if (!ROUTES.includes(route) && !(testMode(env) && TEST_ROUTES.includes(route))) return json(404, { ok: false, error: "not_found" });
     const tooMany = async (limiter, key) => !(await limiter.limit({ key })).success;
     // The address is only used for this limit. Yawn never stores or logs it.
-    if (await tooMany(env.PER_ADDRESS, limitKey(request.headers.get("CF-Connecting-IP")))) return json(429, { ok: false, error: "rate_limited" });
+    const perAddress = url.pathname === "/send" ? env.PRESSES_PER_ADDRESS : env.PER_ADDRESS;
+    if (await tooMany(perAddress, limitKey(request.headers.get("CF-Connecting-IP")))) return json(429, { ok: false, error: "rate_limited" });
     const id = await macId(request.headers.get("Authorization"));
     if (!id) return json(401, { ok: false, error: "unauthorized" });
     if (await tooMany(env.PER_MAC, id)) return json(429, { ok: false, error: "rate_limited" });

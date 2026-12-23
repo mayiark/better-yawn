@@ -56,7 +56,7 @@ Success:
 
 Failure: `{"ok":false,"error":"<code>","t":{...}}` with a code of `unauthorized`, `bad_request`, `stale`, `replayed`, `rate_limited`, `mac_not_connected` or `mac_timeout`. Before a message gets that far it can also be `not_found` (404, no such address, or test mode is off), `too_big` (413, over 32 KB; a message over 1 KB is a `bad_request`) or `unavailable` (503, the object didn't answer: try again later). An error can come without `t`.
 
-Before anything reaches a Mac's object, the front door also refuses more than 60 requests a minute from one internet address (an IPv6 /64 counts as one) and more than 30 a minute with one pass, connecting included. Both answer `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
+Before anything reaches a Mac's object, the front door also refuses more than 60 presses and 60 other requests a minute from one internet address (an IPv6 /64 counts as one) and more than 30 requests a minute with one pass, connecting included. Both answer `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
 
 ## WebSocket messages, JSON text
 

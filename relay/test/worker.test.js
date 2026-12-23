@@ -188,7 +188,8 @@ test("the public server is a worker of its own, without test settings or a worke
   // What an environment doesn't inherit has to be written twice, so make sure it stays the same.
   for (const part of ["durable_objects", "migrations"]) assert.deepEqual(open[part], own[part]);
   assert.deepEqual(open.ratelimits.map((l) => [l.name, l.simple]), own.ratelimits.map((l) => [l.name, l.simple]));
-  assert.equal(new Set([...open.ratelimits, ...own.ratelimits].map((l) => l.namespace_id)).size, 4);
+  const all = [...open.ratelimits, ...own.ratelimits];
+  assert.equal(new Set(all.map((l) => l.namespace_id)).size, all.length);
 });
 test("the check after a deploy finds nothing wrong, and notices test mode or no server", async () => {
   const bad = async (url) => (await check(url)).filter((r) => !r.ok).map((r) => r.what);
@@ -217,6 +218,15 @@ test("one Mac's limit leaves the others in the office alone, and one address can
   assert.equal(await send(2), 400);
   const others = await allowed(60, (i) => 100 + i);
   assert.ok(others >= 20 && others <= 120, `${others} more for the address`);
+});
+test("many Macs that connect again don't use up an office's presses", async () => {
+  const { url } = await start("public");
+  const ask = async (path, n, method) => (await fetch(new URL(path, url), { method, headers: { authorization: pass(n) }, body: method && "{}" })).status;
+  let macs = 0, presses = 0;
+  while (macs <= 120 && (await ask("/mac", 1000 + macs)) === 426) macs++;
+  assert.ok(macs >= 60 && macs <= 120, `${macs} Macs`);
+  while (presses <= 120 && (await ask("/send", 2000 + presses, "POST")) === 400) presses++;
+  assert.ok(presses >= 60 && presses <= 120, `${presses} presses`);
 });
 test("the object learns nothing about the sender", async () => {
   const spy = `import worker from "./worker.js"; export default worker;
