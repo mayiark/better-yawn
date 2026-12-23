@@ -34,6 +34,8 @@ for file in "$zip" install.sh; do
         --deny-self-hosted-runners --signer-workflow "$repo/.github/workflows/release.yml"
 done
 "$root/scripts/check-app.sh" "$work/$zip" > "$work/report" || { grep FAIL "$work/report"; stop "the app isn't right."; }
+# GitHub's Macs don't have this SDK, so this is the only place where a function macOS 14 lacks would be noticed.
+! grep -q "no macOS 14 SDK here" "$work/report" || stop "this Mac has no macOS 14 SDK, so nobody checked that Yawn still opens on macOS 14."
 # People run this one in Terminal, so it has to be the tag's script, filled in for exactly this zip. As in make-release.sh.
 git -C "$root" show "$tag:scripts/install.sh" | sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(shasum -a 256 < "$work/$zip" | cut -d ' ' -f 1)/" \
     | cmp -s - "$work/install.sh" || stop "install.sh in the draft isn't the one that belongs to this zip."

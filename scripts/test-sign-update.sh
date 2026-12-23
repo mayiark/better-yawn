@@ -89,6 +89,7 @@ begin; echo false > "$lab/draft"; stops "it is already published" "already publi
 begin; stub .build/sparkle/bin/generate_keys 'echo another+key'; stops "this Mac has another key" "isn't the one in app.conf"
 begin; sed -i '' 's/^UPDATE_KEY=.*/UPDATE_KEY=/' "$lab/scripts/app.conf"; stops "app.conf has no key" "UPDATE_KEY in scripts/app.conf is empty"
 begin; stub scripts/check-app.sh 'echo "  FAIL  pretend"; exit 1'; stops "check-app.sh finds something" "the app isn't right"
+begin; stub scripts/check-app.sh 'echo "  note  no macOS 14 SDK here, so the needs of Yawn weren'"'"'t compared with it"'; stops "nobody compared it with macOS 14" "macOS 14 SDK"
 begin; echo x.swift > "$lab/changed"; echo 4 > "$lab/old-helper"; stops "a changed helper with the same version" "its version is still 4"
 begin; { printf 'A%.0s' {1..43}; echo =; } > "$lab/a note.txt"; stops "the secret key lies in the folder" "looks like the secret key"
 begin; touch "$lab/yawn-update-key.txt"; stops "a file with the name of its backup" "looks like the secret key"
