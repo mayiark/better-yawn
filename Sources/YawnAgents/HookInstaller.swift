@@ -3,6 +3,24 @@ import YawnCore
 
 public enum HookError: LocalizedError, Equatable {
     case agentMissing(AgentKind), unreadable(String), readOnly(String), changedMeanwhile(String), hooksTurnedOff(String), hookProgramMissing, codexTooOld
+    /// The path of a file or folder that belongs to somebody else, for example after `sudo claude`.
+    case notAllowed(String), diskFull
+
+    /// What macOS says when it can't read or save a file. Nil if it's something else.
+    init?(_ error: any Error) {
+        if let error = error as? HookError { self = error; return }
+        guard let error = error as? CocoaError else { return nil }
+        switch error.code {
+        case .fileWriteOutOfSpace: self = .diskFull
+        case .fileReadNoPermission: self = .notAllowed(error.filePath ?? "")
+        case .fileWriteNoPermission, .fileWriteVolumeReadOnly:
+            // The folder it should be in, or the one above if that couldn't be made either.
+            var folder = URL(filePath: error.filePath ?? "/").deletingLastPathComponent()
+            while !FileManager.default.fileExists(atPath: folder.path) { folder.deleteLastPathComponent() }
+            self = .notAllowed(folder.path)
+        default: return nil
+        }
+    }
 
     /// Shown to people, who needn't know what a hook is.
     public var errorDescription: String? {
@@ -14,6 +32,8 @@ public enum HookError: LocalizedError, Equatable {
         case .hooksTurnedOff(let file): "A setting in \(Self.name(file)) stops Yawn from knowing when \(file == "settings.json" ? "Claude Code" : "Codex") is working. Change it, then try again."
         case .hookProgramMissing: "Part of Yawn is missing. Download it again."
         case .codexTooOld: "Codex couldn't add Yawn. Update Codex, then try again."
+        case .notAllowed(let path): "Yawn isn't allowed to change \((path as NSString).abbreviatingWithTildeInPath). Give yourself access to it, then try again."
+        case .diskFull: "Your disk is full. Make some space, then try again."
         }
     }
 
@@ -147,7 +167,7 @@ public struct HookInstaller: HookInstalling {
 
     public func install(for agent: AgentKind) throws {
         if heard(agent) == false { try? FileManager.default.removeItem(at: paths.heard(agent)) }     // another try
-        try add(to: agent)
+        do { try add(to: agent) } catch { throw HookError(error) ?? error }
     }
 
     private func add(to agent: AgentKind) throws {
@@ -373,17 +393,26 @@ public struct HookInstaller: HookInstalling {
     private func write(_ data: Data, to file: URL, mode: Int) throws {
         let folder = file.deletingLastPathComponent(), temporary = folder.appending(path: ".yawn-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let failed = CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
+        /// Says why, as far as people can do something about it.
+        func failed(_ reason: Int32) -> CocoaError {
+            let code: CocoaError.Code = switch reason {
+            case EACCES, EPERM: .fileWriteNoPermission
+            case EROFS: .fileWriteVolumeReadOnly
+            case ENOSPC, EDQUOT: .fileWriteOutOfSpace
+            default: .fileWriteUnknown
+            }
+            return CocoaError(code, userInfo: [NSFilePathErrorKey: file.path])
+        }
         let new = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard new >= 0 else { throw failed }
+        guard new >= 0 else { throw failed(errno) }
         do {
             let handle = FileHandle(fileDescriptor: new, closeOnDealloc: true)
             try handle.write(contentsOf: data)
             try handle.synchronize()
-            guard fchmod(new, mode_t(mode)) == 0, rename(temporary.path, file.path) == 0 else { throw failed }
+            guard fchmod(new, mode_t(mode)) == 0, rename(temporary.path, file.path) == 0 else { throw failed(errno) }
         } catch {
             unlink(temporary.path)
-            throw failed
+            throw error
         }
     }
 }

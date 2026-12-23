@@ -179,6 +179,7 @@ struct CodexPlugin: Sendable {
         if isInstalled, isCurrent { return }
         let files = FileManager.default
         if files.fileExists(atPath: config.path), !files.isWritableFile(atPath: config.path) { throw HookError.readOnly(config.lastPathComponent) }
+        guard files.isWritableFile(atPath: paths.codex.path) else { throw HookError.notAllowed(paths.codex.path) }
         // Codex won't run a changed plugin until it's approved again, but keeps the old approvals.
         if files.fileExists(atPath: copy.deletingLastPathComponent().path), !isCurrent { try remove(Self.isApproval) }
         try? files.removeItem(at: source)

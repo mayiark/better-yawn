@@ -1134,8 +1134,47 @@ extension SessionTracker {
     @Test func messagesNeverSayHook() {
         let files = ["settings.json", "hooks.json", "config.toml"]
         let errors = [HookError.agentMissing(.claude), .agentMissing(.codex), .hookProgramMissing]
-            + [.codexTooOld] + files.flatMap { [.unreadable($0), .readOnly($0), .changedMeanwhile($0), .hooksTurnedOff($0)] }
+            + [.codexTooOld, .notAllowed("/x/.claude"), .diskFull] + files.flatMap { [.unreadable($0), .readOnly($0), .changedMeanwhile($0), .hooksTurnedOff($0)] }
         for error in errors { #expect(error.localizedDescription.range(of: "hook", options: .caseInsensitive) == nil) }
+    }
+
+    /// For example after `sudo claude`, which leaves files that belong to somebody else.
+    @Test func saysWhereItMayNotSave() throws {
+        let box = try Sandbox(), files = FileManager.default, file = box.paths.settings(.claude); defer { box.remove() }
+        func with(_ mode: Int, _ url: URL, _ body: () throws -> Void) throws {
+            let before = try #require(try files.attributesOfItem(atPath: url.path)[.posixPermissions])
+            try files.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            defer { try? files.setAttributes([.posixPermissions: before], ofItemAtPath: url.path) }
+            try body()
+        }
+        // Without settings of its own, and with some.
+        try with(0o500, box.paths.claude) {
+            #expect(throws: HookError.notAllowed(box.paths.claude.path)) { try box.installer.install(for: .claude) }
+        }
+        try box.write("{ \"a\": 1 }", .claude)
+        try with(0o500, box.paths.claude) {
+            #expect(throws: HookError.notAllowed(box.paths.claude.path)) { try box.installer.install(for: .claude) }
+        }
+        try with(0, file) {
+            #expect(throws: HookError.notAllowed(file.path)) { try box.installer.install(for: .claude) }
+        }
+        try with(0o500, box.paths.codex) {
+            #expect(throws: HookError.notAllowed(box.paths.codex.path)) { try box.installer.install(for: .codex) }
+        }
+        #expect(try box.text(.claude) == "{ \"a\": 1 }" && files.contentsOfDirectory(atPath: box.paths.claude.path) == ["settings.json"])
+        // Yawn's own folder, which isn't there yet.
+        try files.removeItem(at: box.paths.yawn)
+        try with(0o500, box.paths.yawn.deletingLastPathComponent()) {
+            #expect(throws: HookError.notAllowed(box.paths.yawn.deletingLastPathComponent().path)) { try box.installer.install(for: .claude) }
+        }
+        try box.installer.install(for: .claude)
+    }
+
+    @Test func saysThatTheDiskIsFull() {
+        #expect(HookError(CocoaError(.fileWriteOutOfSpace)) == .diskFull)
+        #expect(HookError(CocoaError(.fileWriteUnknown)) == nil && HookError(HookError.codexTooOld) == .codexTooOld)
+        #expect(HookError.notAllowed(NSHomeDirectory() + "/.claude").localizedDescription
+            == "Yawn isn't allowed to change ~/.claude. Give yourself access to it, then try again.")
     }
 
     @Test func customAgentFolders() throws {
