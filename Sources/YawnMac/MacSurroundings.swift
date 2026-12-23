@@ -120,11 +120,11 @@ final class Listener: NSObject, @unchecked Sendable {
 
 /// Every process with the one that started it.
 struct ProcessTable {
-    struct Entry: Equatable { var parent: pid_t, started: Double, name: String }
+    struct Entry: Equatable { var parent: pid_t, started: Double, name: String, inTerminal = false }
     var entries: [pid_t: Entry]
 
-    /// These keep sessions running outside the terminal window that shows them.
-    static let keepers: Set = ["tmux", "screen", "zellij"]
+    /// These keep sessions running outside the terminal window that shows them. In Terminal, Codex does so with a server of its own.
+    static let keepers: Set = ["tmux", "screen", "zellij", "codex"]
 
     /// Unlike `proc_pidinfo`, this also shows other users' processes. Terminal starts each shell through one of root's.
     static func now() -> ProcessTable {
@@ -137,7 +137,8 @@ struct ProcessTable {
         return ProcessTable(entries: Dictionary(list.prefix(size / stride).map { info in
             let started = info.kp_proc.p_un.__p_starttime
             let name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            return (info.kp_proc.p_pid, Entry(parent: info.kp_eproc.e_ppid, started: Double(started.tv_sec) + Double(started.tv_usec) / 1e6, name: name))
+            return (info.kp_proc.p_pid, Entry(parent: info.kp_eproc.e_ppid, started: Double(started.tv_sec) + Double(started.tv_usec) / 1e6, name: name,
+                                               inTerminal: info.kp_eproc.e_tdev != -1))
         }, uniquingKeysWith: { $1 }))
     }
 
@@ -149,7 +150,8 @@ struct ProcessTable {
         let (found, top) = climb(from: pid, find)
         guard found == nil, let keeper = entries[top], Self.keepers.contains(keeper.name) else { return found }
         // The window that shows it belongs to another process of the same name. Only sure if all of those are in one app.
-        let shown = entries.filter { $0.value.name == keeper.name && $0.key != top }.compactMap { climb(from: $0.key, find).found }
+        // The ChatGPT app has a Codex of its own, which is in no terminal.
+        let shown = entries.filter { $0.value.name == keeper.name && $0.key != top && $0.value.inTerminal }.compactMap { climb(from: $0.key, find).found }
         return shown.allSatisfy { $0 == shown[0] } ? shown.first : nil
     }
 

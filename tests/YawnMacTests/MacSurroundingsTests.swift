@@ -5,9 +5,11 @@ import YawnCore
 
 private func app(_ pid: pid_t, _ name: String) -> HostApp { HostApp(pid: pid, name: name, url: URL(fileURLWithPath: "/\(name).app")) }
 
-/// Process number: the one that started it, and its name.
-private func table(_ processes: [pid_t: (pid_t, String)]) -> ProcessTable {
-    ProcessTable(entries: processes.mapValues { .init(parent: $0.0, started: 5, name: $0.1) })
+/// Process number: the one that started it, and its name. All are in a terminal but those in `outside`.
+private func table(_ processes: [pid_t: (pid_t, String)], outside: Set<pid_t> = []) -> ProcessTable {
+    ProcessTable(entries: Dictionary(uniqueKeysWithValues: processes.map { pid, one in
+        (pid, .init(parent: one.0, started: 5, name: one.1, inTerminal: !outside.contains(pid)))
+    }))
 }
 private func find(_ apps: [pid_t: (HostApp, Bool)]) -> (pid_t) -> (app: HostApp, isNormal: Bool)? { { apps[$0].map { (app: $0.0, isNormal: $0.1) } } }
 
@@ -33,6 +35,17 @@ private func find(_ apps: [pid_t: (HostApp, Bool)]) -> (pid_t) -> (app: HostApp,
     #expect(table(processes).app(of: 32, started: 5, find: apps) == nil, "it could be in either")
     processes[12] = nil; processes[41] = nil
     #expect(table(processes).app(of: 32, started: 5, find: apps) == nil, "no window shows it")
+}
+
+@Test func chatsInCodexsServerInTheBackground() {
+    var processes: [pid_t: (pid_t, String)] = [10: (1, "Terminal"), 11: (10, "zsh"), 12: (11, "codex"), 30: (1, "codex"), 40: (1, "ChatGPT"), 41: (40, "codex")]
+    let apps = find([10: (app(10, "Terminal"), true), 40: (app(40, "ChatGPT"), true), 50: (app(50, "iTerm2"), true)])
+    #expect(table(processes, outside: [30, 40, 41]).app(of: 30, started: 5, find: apps)?.name == "Terminal")
+    #expect(table(processes, outside: [30, 40, 41]).app(of: 41, started: 5, find: apps)?.name == "ChatGPT")
+    processes[50] = (1, "iTerm2"); processes[51] = (50, "codex")
+    #expect(table(processes, outside: [30, 40, 41]).app(of: 30, started: 5, find: apps) == nil, "it could be in either")
+    processes[12] = nil; processes[51] = nil
+    #expect(table(processes, outside: [30, 40, 41]).app(of: 30, started: 5, find: apps) == nil, "no window shows it")
 }
 
 @Test func sessionsWithoutAnApp() {
