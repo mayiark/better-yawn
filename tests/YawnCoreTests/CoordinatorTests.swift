@@ -687,6 +687,7 @@ private struct FakeSensors: MacSensing {
         await w.workWithLidClosed()
         await w.hours(5)
         w.clock.nap(3600)               // nobody looks while the Mac sleeps, and that's fine
+        await w.settle()                // the sleep is noticed before the news of the lid comes
         await w.lid(closed: false); await w.lid(closed: true)
         #expect(w.yawn.status.decision == .hold(.agentsWorking))
         w.blocker.calls = []
