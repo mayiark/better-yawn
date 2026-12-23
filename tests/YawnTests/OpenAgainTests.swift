@@ -92,15 +92,26 @@ import Testing
         #expect(try await opened() == "")
     }
 
+    /// The programs that are running.
+    private static func names() -> [String] {
+        let list = Process(), pipe = Pipe()
+        list.executableURL = URL(filePath: "/bin/ps"); list.arguments = ["-axo", "comm="]; list.standardOutput = pipe
+        guard (try? list.run()) != nil else { return [] }
+        return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).components(separatedBy: "\n")
+    }
+
     /// Someone was faster and opened it by hand.
     @Test func notTwice() async throws {
         let program = folder.appending(path: "Twice.app/Contents/MacOS/Twice"), info = folder.appending(path: "Twice.app/Contents/Info.plist")
         try FileManager.default.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.copyItem(at: URL(filePath: "/bin/sleep"), to: program)
+        try "".write(to: program, atomically: true, encoding: .utf8)
         try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Twice", "CFBundleIdentifier": "test.twice"], format: .xml, options: 0).write(to: info)
+        // Only the name of the app: macOS would tell whoever sits at the Mac that a made-up app is damaged.
         let other = Process()
-        other.executableURL = program; other.arguments = ["30"]
+        other.executableURL = URL(filePath: "/bin/bash"); other.arguments = ["-c", "exec -a \"$0\" /bin/sleep 30", program.path]
         try other.run()
+        let patience = Date.now + 10
+        while !Self.names().contains(program.path) { try #require(Date.now < patience); try await Task.sleep(for: .milliseconds(10)) }
         await #expect(processExitsWith: .signal(SIGABRT)) { await Self.watch(Self.inside.appending(path: "Twice.app")); abort() }
         #expect(try await opened() == "")
         other.terminate()
