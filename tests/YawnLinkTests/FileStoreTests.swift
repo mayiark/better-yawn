@@ -147,4 +147,9 @@ import Testing
         try await link.unpair()
         #expect(!FileManager.default.fileExists(atPath: file.path))
     }
+
+    @Test func theMarkOfThisMacDoesNotGiveItAway() throws {
+        let id = try FileStore.thisMac(), mark = try #require(ThisMac.mark(for: "a"))
+        #expect(mark == ThisMac.mark(for: "a") && mark != ThisMac.mark(for: "b") && !mark.lowercased().contains(id.lowercased()))
+    }
 }

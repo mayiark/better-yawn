@@ -41,6 +41,7 @@ extension Pieces {
             blocker: RealBlocker(helper: helper),
             phone: phone.map { ($0.link, $0.shortcut) },
             login: RealLoginItem(),
+            thisMac: ThisMac.mark(for: "login"),
             updates: updates(at: Bundle.main.bundlePath, realUpdates),
             shareModel: UsageSender(to: Config.counter, version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?.send,
             isInUse: { HelperSleepBlocker.isAskingForPassword || isInUse(keyWindow: NSApp.keyWindow, windows: NSApp.windows) },

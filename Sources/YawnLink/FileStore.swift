@@ -63,6 +63,12 @@ struct FileStore: SecretStore {
     }
 }
 
+/// Tells this Mac from the one a file came from. Hashed, so it doesn't give away which Mac it is.
+public enum ThisMac {
+    /// Nil if macOS doesn't say.
+    public static func mark(for purpose: String) -> String? { (try? FileStore.thisMac()).map { Proof.make(purpose, "yawn-mac\n" + $0) } }
+}
+
 /// Files with secrets. Other users of this Mac can't read them, not even while they are being written.
 enum PrivateFile {
     static func unfinished(_ name: String) -> String { name + ".new" }

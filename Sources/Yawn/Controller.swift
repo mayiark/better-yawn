@@ -13,6 +13,8 @@ struct Pieces {
     /// Nil until there is a server and a shortcut to use.
     var phone: (link: any PhonePairing, shortcut: URL)?
     var login: any LoginItem
+    /// The same every time, and different on every Mac. Nil if nobody knows.
+    var thisMac: String?
     /// Nil if this copy can't update itself.
     var updates: (any Updating)?
     /// Sends this Mac's model, and whether that is the first time. False if it surely never left the Mac. Nil if there is
@@ -102,6 +104,7 @@ struct NoPhone: PhoneLinking {
         set {
             if removed { return }
             coordinator.loginItemWasSet = true
+            coordinator.loginItemMac = nil
             do { if newValue { try pieces.login.turnOn() } else { try pieces.login.turnOff() } } catch {}
             readLoginItem()     // if macOS said no, the switch goes back
             if newValue, pieces.login.state == .turnedOffInSystemSettings { pieces.login.openSystemSettings() }
@@ -303,6 +306,7 @@ struct NoPhone: PhoneLinking {
         updating?.cancel()
         sharing?.cancel()
         popUps?.stop()
+        if !macIsShuttingDown { readLoginItem() }       // it may have been switched off meanwhile
         await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
     }
 
@@ -320,8 +324,18 @@ struct NoPhone: PhoneLinking {
     // MARK: - Opening at login
 
     func readLoginItem() {
-        let on = pieces.login.state == .on
+        let state = pieces.login.state, on = state == .on
         if loginIsOn != on { loginIsOn = on }
+        guard removal == .no, let thisMac = pieces.thisMac else { return }
+        // On another Mac than before, off only means that macOS doesn't know Yawn there yet.
+        let mac = on ? thisMac : state == .off && isOnNewMac ? coordinator.loginItemMac : nil
+        if coordinator.loginItemMac != mac { coordinator.loginItemMac = mac }
+    }
+
+    /// Yawn's files came from another Mac, where it opened at login until the end.
+    private var isOnNewMac: Bool {
+        guard let before = coordinator.loginItemMac, let thisMac = pieces.thisMac else { return false }
+        return before != thisMac
     }
 
     func finishSetup() {
@@ -329,11 +343,11 @@ struct NoPhone: PhoneLinking {
         openAtLoginOnce()
     }
 
-    /// Turns opening at login on, once ever, and only if Yawn can really do something. Setup counts as finished on its
+    /// Turns opening at login on, once ever on each Mac, and only if Yawn can really do something. Setup counts as finished on its
     /// last page, or when every step is done, because people close the window before that. The password may also come
     /// later, so this runs whenever a step may have changed.
     private func openAtLoginOnce() {
-        guard !removed, coordinator.setupWasFinished || isSetUp, !coordinator.loginItemWasSet, steps[.keepAwake] == .done else { return }
+        guard !removed, coordinator.setupWasFinished || isSetUp, !coordinator.loginItemWasSet || isOnNewMac, steps[.keepAwake] == .done else { return }
         if pieces.login.state == .off { try? pieces.login.turnOn() }
         if pieces.login.state != .off { coordinator.loginItemWasSet = true }
         readLoginItem()

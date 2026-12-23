@@ -46,6 +46,12 @@ public struct SystemClock: TimeKeeping {
         set { saved.loginItemWasSet = newValue }
     }
 
+    /// The Mac on which Yawn last saw itself open at login. Nil if it was switched off since.
+    public var loginItemMac: String? {
+        get { saved.loginItemMac }
+        set { saved.loginItemMac = newValue }
+    }
+
     /// Whether the user pressed the button on setup's first screen while that said what Yawn sends. Nothing is sent before.
     public var setupWasBegun: Bool {
         get { saved.setupWasBegun }
@@ -605,6 +611,7 @@ public struct SystemClock: TimeKeeping {
         /// When the iPhone was last used.
         var pressed: Date?
         var loginItemWasSet = false
+        var loginItemMac: String?
         var setupWasBegun = false
         var setupWasFinished = false
         var lastShared: Int?
@@ -625,6 +632,7 @@ public struct SystemClock: TimeKeeping {
             setupWasFinished = (try? saved.decode(Bool.self, forKey: .setupWasFinished)) ?? false
             stepsThatWorked = (try? saved.decode(Set<String>.self, forKey: .stepsThatWorked)) ?? []
             loginItemWasSet = (try? saved.decode(Bool.self, forKey: .loginItemWasSet)) ?? false
+            loginItemMac = try? saved.decode(String.self, forKey: .loginItemMac)
         }
 
         init(_ data: Data) {

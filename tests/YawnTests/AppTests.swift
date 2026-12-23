@@ -147,14 +147,16 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
 @MainActor private final class World {
     let blocker = Blocker(), hooks = Hooks(), login = Login()
     let folder: URL
-    init(folder: URL? = nil) {
+    let thisMac: String?
+    init(folder: URL? = nil, thisMac: String? = nil) {
+        self.thisMac = thisMac
         self.folder = folder ?? FileManager.default.temporaryDirectory.appending(path: "yawn-app-test-\(UUID())")
     }
     var off: Bool? = false, forgot = false, trashed = 0, quits = 0, trashFails = false
     var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?
     lazy var app = Controller(Pieces(
         agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: blocker,
-        phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: clock, folder: folder,
+        phone: phone.map { ($0, URL(filePath: "/")) }, login: login, thisMac: thisMac, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
         trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
         keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }))
@@ -292,6 +294,75 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         again.app.finishSetup()
         #expect(w.login.turnedOn == 1 && again.login.turnedOn == 0 && !again.app.opensAtLogin)
         await w.end(); await again.end()
+    }
+
+    enum Off: CaseIterable { case never, inYawn, inSystemSettings, removedInSystemSettings, whileYawnWasClosed }
+
+    /// Everything of Yawn was copied from the old Mac, and macOS has no login item for it on the new one.
+    @Test(arguments: Off.allCases) func onANewMacItIsAsItWasOnTheOldOne(off: Off) async {
+        let old = World(thisMac: "old")
+        await old.app.start()
+        await old.app.run(.keepAwake)
+        old.app.finishSetup()
+        #expect(old.app.opensAtLogin)
+        switch off {
+        case .never, .whileYawnWasClosed: break
+        case .inYawn: old.app.opensAtLogin = false
+        case .inSystemSettings: old.login.state = .turnedOffInSystemSettings
+        case .removedInSystemSettings: old.login.state = .off
+        }
+        await old.app.stop()
+        if off == .whileYawnWasClosed {
+            let again = World(folder: old.folder, thisMac: "old")
+            await again.app.start()
+            await again.app.stop()
+        }
+        let new = World(folder: old.folder, thisMac: "new")
+        await new.app.start()
+        #expect(new.login.turnedOn == 0, "Yawn can't do anything there yet")
+        await new.app.run(.keepAwake)
+        #expect(new.app.opensAtLogin == (off == .never) && new.login.turnedOn == (off == .never ? 1 : 0))
+        // From here on it is the user's choice again.
+        new.app.opensAtLogin = false
+        new.app.finishSetup()
+        await new.app.stop()
+        for mac in ["new", "old"] {
+            let last = World(folder: old.folder, thisMac: mac)
+            await last.blocker.set(.ready)
+            await last.app.start()
+            last.app.finishSetup()
+            #expect(last.login.turnedOn == 0)
+            await last.app.stop()
+        }
+        await old.end()
+    }
+
+    @Test func switchedOffOnTheNewMacBeforeItWasOn() async {
+        let old = World(thisMac: "old")
+        await old.app.run(.keepAwake)
+        old.app.finishSetup()
+        await old.app.stop()
+        let new = World(folder: old.folder, thisMac: "new")
+        await new.app.start()
+        new.app.opensAtLogin = false
+        await new.app.run(.keepAwake)
+        new.app.finishSetup()
+        #expect(new.login.turnedOn == 0)
+        await new.end()
+    }
+
+    /// Nobody knows whether it was on until the end.
+    @Test(arguments: [nil, "new"]) func aFileThatDoesNotSayWhichMacChangesNothing(thisMac: String?) async {
+        let old = World(thisMac: thisMac == nil ? "old" : nil)
+        await old.app.run(.keepAwake)
+        old.app.finishSetup()
+        await old.app.stop()
+        let new = World(folder: old.folder, thisMac: thisMac)
+        await new.app.start()
+        await new.app.run(.keepAwake)
+        new.app.finishSetup()
+        #expect(new.login.turnedOn == 0)
+        await new.end()
     }
 
     @Test func theSwitchShowsWhatMacOSSays() async {
