@@ -22,8 +22,12 @@ struct MenuCard: Equatable {
         let setup = controller.needsSetup ? Choice(title: "Finish setup", press: openSetup) : nil
         (face, words) = controller.menuLook
         if controller.needsPassword {
-            main = .init(title: "Enter password", press: enterPassword)
-            later = setup
+            let problem = controller.passwordProblem
+            // From another folder nothing would work.
+            if problem?.contains("Applications folder") != true {
+                main = .init(title: problem == nil ? "Enter password" : "Try again", press: enterPassword)
+                later = setup
+            }
         } else if controller.status.decision == .allowSleep(.turnedOff), controller.status.problem == nil {
             main = .init(title: "Turn it on") { controller.settings.enabled = true }
             later = setup
@@ -139,9 +143,14 @@ extension YawnControlling {
         }
     }
 
+    /// What went wrong after the password was entered, or before macOS could ask for it.
+    var passwordProblem: String? {
+        if case .failed(let text) = steps[.keepAwake], !text.isEmpty { text } else { nil }
+    }
+
     /// For the menu and for its icon, so they never disagree.
     var menuLook: (face: MenuBarArt.Face, words: MenuWords) {
-        needsPassword ? (.problem, .password) : (status.face, status.menuWords(settings))
+        needsPassword ? (.problem, passwordProblem.map { .init(title: MenuWords.password.title, text: $0.curly) } ?? .password) : (status.face, status.menuWords(settings))
     }
 }
 
