@@ -122,6 +122,8 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var changed = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
+    /// While the Mac is being sent to sleep: how long it had slept until then, and why the sleep before.
+    @ObservationIgnored private var leaving: (asleep: Double, lastSleep: SleepReason?)?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
 
     /// The blocker needs a renewal every 10 s.
@@ -505,7 +507,10 @@ public struct SystemClock: TimeKeeping {
     private func fallAsleep(after delay: Double = 0, failure: SleepReason? = nil) {
         stopSleeper()
         guard mac?.lidClosedSince != nil, mayAskForSleep else { return }
-        if let failure { saved.lastSleep = failure }
+        leaving = (clock.timeAsleep, saved.lastSleep)
+        // A press that a limit refused is as good a reason as an agent it cut off.
+        let pressed = phoneSeen.map { clock.steady - $0 < settings.phoneMinutes * 60 } ?? false
+        if let failure { saved.lastSleep = pressed ? failure : whySleep(failure, at: clock.now) }
         else if delay == 0, case .allowSleep(let reason) = refresh() { saved.lastSleep = whySleep(reason, at: clock.now) }
         let before = clock.timeAsleep
         sleeper = Task {
@@ -533,6 +538,9 @@ public struct SystemClock: TimeKeeping {
     private func stopSleeper() {
         sleeper?.cancel()
         sleeper = nil
+        // It never slept, for example because the charger was only out for a moment.
+        if let leaving, clock.timeAsleep - leaving.asleep < 1 { saved.lastSleep = leaving.lastSleep }
+        leaving = nil
     }
 
     // MARK: - Remembering

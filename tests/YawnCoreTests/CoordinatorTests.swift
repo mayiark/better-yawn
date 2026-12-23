@@ -419,6 +419,36 @@ private struct FakeSensors: MacSensing {
         }
     }
 
+    /// The blocker's own limit, on the charger too.
+    @Test(arguments: [AgentSession.State.working, .waitingForUser], [false, true]) func anEmptyBatteryOnlyCountsIfItCutSomethingOff(state: AgentSession.State, pressed: Bool) async {
+        let w = await World()
+        w.change { $0.batteryPercent = 8 }
+        w.blocker.refuses = true
+        await w.agent(.claude, state)
+        if pressed { await w.pressWake() }
+        await w.lid(closed: true)
+        await w.wait(5)
+        #expect(w.blocker.calls.last == .sleep)
+        #expect(w.yawn.status.lastSleep == (state == .working || pressed ? .batteryFloor : .agentsDone))
+    }
+
+    /// The charger came loose for a moment.
+    @Test func aSleepThatNeverCameIsForgotten() async {
+        let w = await World()
+        w.change { $0.batteryPercent = 15 }
+        await w.workWithLidClosed()
+        w.blocker.ignoresSleep = true
+        w.change { $0.onBattery = true }
+        await w.settle()
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .batteryFloor)
+        w.change { $0.onBattery = false }
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.yawn.status.lastSleep == nil)
+        await w.lid(closed: false)
+        await w.agent(nil)
+        #expect(w.yawn.status.lastSleep == nil, "the Mac was awake the whole time")
+    }
+
     /// Hours later the Mac wouldn't have stayed awake for the question anyway.
     @Test func anOldQuestionIsNotCutOff() async {
         let w = await World()
