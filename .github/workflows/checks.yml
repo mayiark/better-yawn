@@ -41,7 +41,7 @@ jobs:
 
       # Left out: the two tests with a real Codex. They skip themselves where Codex isn't installed.
       - name: Swift tests
-        run: swift test --skip-build
+        run: scripts/swift-tests.sh --skip-build
 
       # These test the tools in tests/, almost always with a pretend lid, battery and sleep.
       # Left out: the tools' real runs. They need someone to close a MacBook's lid, and some need an iPhone or the password.
