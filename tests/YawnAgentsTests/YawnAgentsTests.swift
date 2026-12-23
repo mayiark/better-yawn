@@ -668,6 +668,28 @@ extension SessionTracker {
         #expect(try FileManager.default.contentsOfDirectory(atPath: box.paths.yawn.path).filter { $0 != "bin" }.isEmpty)
     }
 
+    /// Codex makes such a file for each plugin, and leaves it there when the plugin is removed.
+    @Test(arguments: [true, false]) func onlyYawnsOwnNoteGoes(throughLink: Bool) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        #expect(CodexPlugin.note(for: "/Users/someone/.codex/config.toml") == "692cd414abaf904238315da8ce7b3d03acac00841c5b3c8f6acb2cbe514da443")
+        var real = box.paths.codex
+        if throughLink {
+            real = box.root.appending(path: "real")
+            try FileManager.default.moveItem(at: box.paths.codex, to: real)
+            try FileManager.default.createSymbolicLink(at: box.paths.codex, withDestinationURL: real)
+        }
+        try box.installer.install(for: .codex)
+        try box.approve()
+        let folder = real.appending(path: ".hook-trust"), resolved = try #require(realpath(real.path, nil)); defer { free(resolved) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let others = [CodexPlugin.note(for: "/somewhere/else/config.toml"), "notes.txt"]
+        for name in others + [box.config.path, String(cString: resolved) + "/config.toml"].map(CodexPlugin.note) {
+            try Data("sha256:1".utf8).write(to: folder.appending(path: name))
+        }
+        try box.installer.uninstall(for: .codex)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == Set(others))
+    }
+
     /// A changed plugin would have to be approved again by everyone. If this fails, that must be on purpose.
     @Test func codexPluginStaysTheSame() throws {
         let box = try Sandbox(); defer { box.remove() }

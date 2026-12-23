@@ -200,8 +200,28 @@ struct CodexPlugin: Sendable {
         }
         try remove { Self.isPlugin($0) || Self.isApproval($0) }
         let cache = copy.deletingLastPathComponent()
-        for folder in [cache, source] { try? FileManager.default.removeItem(at: folder) }
+        for left in [cache, source] + notes { try? FileManager.default.removeItem(at: left) }
         rmdir(cache.deletingLastPathComponent().path)       // only if it's empty
+    }
+
+    /// When Codex runs an approved plugin, it notes what is in it, and never deletes that. It follows links only if CODEX_HOME is set.
+    private var notes: [URL] {
+        let folder = paths.codex.path, real = realpath(folder, nil)
+        defer { free(real) }
+        return Set([folder] + [real.map { String(cString: $0) }].compactMap { $0 }).map {
+            paths.codex.appending(path: ".hook-trust/" + Self.note(for: $0 + "/config.toml"))
+        }
+    }
+
+    /// The name of that file: a hash of the settings file's path and the plugin's name, each after its length. So no other
+    /// plugin has the same (codex-rs/hooks/src/engine/plugin_trust.rs, checked with 0.180.0).
+    static func note(for config: String) -> String {
+        var hash = SHA256()
+        for part in [config, id] {
+            withUnsafeBytes(of: UInt64(part.utf8.count).littleEndian) { hash.update(bufferPointer: $0) }
+            hash.update(data: Data(part.utf8))
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private static func isPlugin(_ path: [String]) -> Bool {
