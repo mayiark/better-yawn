@@ -420,7 +420,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
 /// The real app side talking to the real helper side over a real XPC connection, inside this process.
 @Suite struct ConnectionTests {
-    private let mac = FakeMac()
+    private let mac = FakeMac(), keeping = FakeKeeping()
 
     /// The code hash of the process running these tests.
     private static let ownRequirement: String = {
@@ -440,10 +440,11 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
     private func startServer(requirement: String? = ownRequirement, user: uid_t? = getuid(), leaving: Leaving? = nil,
                              allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, Endpoint) {
-        let mac = mac
+        let mac = mac, keeping = keeping
         let queue = DispatchQueue(label: "test.helper")
         let listener = xpc_connection_create(nil, queue)
-        let server = HelperServer(listener: listener, queue: queue, lease: mac.lease(ObjectIdentifier.self), leaving: leaving,
+        let keeper = ConnectionKeeper(isReal: { keeping.isReal($0, $1) }, request: { keeping.request($0, $2) })
+        let server = HelperServer(listener: listener, queue: queue, lease: mac.lease(ObjectIdentifier.self), keeper: keeper, leaving: leaving,
                                   rules: CallerRules(requirement: { requirement }, consoleUser: { user }, allows: allows),
                                   tickEvery: 0.02, watchdog: { mac.alarm = $0 })
         server.start()
@@ -607,7 +608,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
     @Test func anythingButTheKnownNumbersIsDropped() {
         let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
-        for fill in [{ xpc_dictionary_set_uint64($0, "op", 3) }, { xpc_dictionary_set_string($0, "op", "1") },
+        for fill in [{ xpc_dictionary_set_uint64($0, "op", 4) }, { xpc_dictionary_set_string($0, "op", "1") },
                      { xpc_dictionary_set_int64($0, "op", 1) }, { _ in }] as [(xpc_object_t) -> Void] {
             let raw = xpc_connection_create_from_endpoint(endpoint.value)
             xpc_connection_set_event_handler(raw) { _ in }
@@ -619,6 +620,136 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
             xpc_connection_cancel(raw)
         }
         #expect(mac.changes == 0)
+        withExtendedLifetime(server) {}
+    }
+
+    // MARK: Keeping a connection alive during sleep
+
+    private static let ends = YawnPower.ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001)
+    private static var other: YawnPower.ConnectionEnds { var new = ends; new.macPort += 1; return new }
+
+    @Test func oneConnectionIsKeptUntilYawnLetsGo() async throws {
+        let (server, link) = start()
+        try await link.send(.keepConnection, Self.ends)
+        #expect(keeping.asked == ["192.168.1.20:50123 104.18.0.1 for \(getpid())"] && keeping.running == 1)
+        try await link.send(.keepConnection, Self.ends)                 // the reminder every few minutes
+        #expect(keeping.asked.count == 1 && keeping.running == 1)
+        try await link.send(.keepConnection, Self.other)
+        #expect(keeping.asked.count == 2 && keeping.running == 1 && keeping.most == 1)
+        try await link.send(.keepConnection)
+        #expect(keeping.running == 0)
+        #expect(mac.changes == 0 && !mac.alarm)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func itEndsWithYawn() async throws {
+        let (server, first) = start()
+        var link: XPCHelperLink? = first
+        try await link?.send(.keepConnection, Self.ends)
+        _ = consume first
+        link = nil
+        #expect(await eventually { keeping.running == 0 })
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func theNewestYawnWinsAndTheOldOneCannotEndIt() async throws {
+        let (server, endpoint) = startServer()
+        let links = (0..<2).map { _ in XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) } }
+        try await links[0].send(.keepConnection, Self.ends)
+        try await links[1].send(.keepConnection, Self.other)
+        #expect(keeping.running == 1 && keeping.most == 1)
+        try await links[0].send(.keepConnection)
+        #expect(keeping.running == 1)
+        withExtendedLifetime((server, links)) {}
+    }
+
+    @Test func aConnectionThatIsNotYawnsIsRefusedAndTheOldOneEnds() async throws {
+        let (server, link) = start()
+        try await link.send(.keepConnection, Self.ends)
+        keeping.real = false
+        await #expect(throws: HelperError.refused) { try await link.send(.keepConnection, Self.other) }
+        #expect(keeping.asked.count == 1 && keeping.running == 0)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test(arguments: [nil, 0, getuid() + 1])
+    func onlyTheUserAtTheMacCanAskForIt(user: uid_t?) async throws {
+        let (server, link) = start(user: user)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.keepConnection, Self.ends) }
+        #expect(keeping.asked.isEmpty)
+        try await link.send(.keepConnection)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func otherCodeCannotAskForIt() async {
+        for (server, link) in [start(requirement: nil), start(allows: { _ in false })] {
+            await #expect(throws: HelperError.noAnswer) { try await link.send(.keepConnection, Self.ends) }
+            withExtendedLifetime(server) {}
+        }
+        #expect(keeping.asked.isEmpty)
+    }
+
+    /// Whatever macOS does with the request, holding the Mac awake goes on as before.
+    @Test func aRefusalNeverTouchesTheHold() async throws {
+        let (server, link) = start()
+        keeping.refuses = true
+        try await link.send(.hold)
+        await #expect(throws: HelperError.refused) { try await link.send(.keepConnection, Self.ends) }
+        try await link.send(.hold)
+        #expect(mac.disabled && mac.changes == 1)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func aStuckRequestNeverDelaysTheHold() async throws {
+        let (server, endpoint) = startServer()
+        let hold = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let keep = XPCHelperLink(timeout: 0.1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let stuck = DispatchSemaphore(value: 0)
+        keeping.stuck = stuck
+        await #expect(throws: HelperError.noAnswer) { try await keep.send(.keepConnection, Self.ends) }
+        let began = ContinuousClock.now
+        try await hold.send(.hold)
+        try await hold.send(.release)
+        #expect(ContinuousClock.now - began < .seconds(0.5) && !mac.disabled)
+        #expect(await eventually { !mac.alarm })
+        stuck.signal()
+        #expect(await eventually { keeping.asked.count == 1 && keeping.running == 0 }, "its Yawn had already hung up")
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func yawnCanAskAgainAfterMacOSDroppedIt() async throws {
+        let (server, link) = start()
+        try await link.send(.keepConnection, Self.ends)
+        keeping.dropAll()
+        #expect(keeping.running == 0)
+        try await link.send(.keepConnection, Self.ends)
+        #expect(keeping.asked.count == 2 && keeping.running == 1)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func onlyThreeNumbersInRangeNameAConnection() {
+        let (server, endpoint) = startServer()
+        func send(_ fill: (xpc_object_t) -> Void) -> xpc_object_t {
+            let raw = xpc_connection_create_from_endpoint(endpoint.value)
+            xpc_connection_set_event_handler(raw) { _ in }
+            xpc_connection_activate(raw)
+            defer { xpc_connection_cancel(raw) }
+            let message = xpc_dictionary_create_empty()
+            xpc_dictionary_set_uint64(message, "op", 3)
+            for (key, value) in [("mac", 0xC0A8_0114), ("port", 50_123), ("server", 0x6812_0001)] as [(String, UInt64)] {
+                xpc_dictionary_set_uint64(message, key, value)
+            }
+            fill(message)
+            return xpc_connection_send_message_with_reply_sync(raw, message)
+        }
+        #expect(xpc_dictionary_get_bool(send { _ in }, "ok"))
+        for fill in [{ xpc_dictionary_set_value($0, "server", nil) }, { xpc_dictionary_set_value($0, "mac", nil) },
+                     { xpc_dictionary_set_string($0, "server", "example.com") }, { xpc_dictionary_set_int64($0, "port", 50_123) },
+                     { xpc_dictionary_set_uint64($0, "port", 65_536) }, { xpc_dictionary_set_uint64($0, "mac", 1 << 32) },
+                     { xpc_dictionary_set_uint64($0, "server", .max) }] as [(xpc_object_t) -> Void] {
+            #expect(xpc_get_type(send(fill)) == XPC_TYPE_ERROR)
+        }
+        #expect(keeping.asked.count == 1)
         withExtendedLifetime(server) {}
     }
 
@@ -686,6 +817,35 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     }
 }
 
+/// Stands in for macOS and the kernel's list of connections.
+private final class FakeKeeping: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _asked: [String] = [], _running: [Int: () -> Void] = [:], _most = 0, _real = true, _refuses = false, _stuck: DispatchSemaphore?
+    private var process: pid_t = 0
+    var asked: [String] { lock.withLock { _asked } }
+    var running: Int { lock.withLock { _running.count } }
+    /// The most at the same time.
+    var most: Int { lock.withLock { _most } }
+    var real: Bool { get { lock.withLock { _real } } set { lock.withLock { _real = newValue } } }
+    var refuses: Bool { get { lock.withLock { _refuses } } set { lock.withLock { _refuses = newValue } } }
+    var stuck: DispatchSemaphore? { get { lock.withLock { _stuck } } set { lock.withLock { _stuck = newValue } } }
+
+    func isReal(_ ends: ConnectionEnds, _ process: pid_t) -> Bool { lock.withLock { self.process = process; return _real } }
+    func request(_ ends: ConnectionEnds, _ gone: @escaping () -> Void) -> (() -> Void)? {
+        stuck?.wait()
+        func text(_ address: UInt32) -> String { [24, 16, 8, 0].map { String(address >> $0 & 255) }.joined(separator: ".") }
+        return lock.withLock {
+            _asked.append("\(text(ends.mac)):\(ends.macPort) \(text(ends.server)) for \(process)")
+            if _refuses { return nil }
+            let id = _asked.count
+            _running[id] = gone
+            _most = max(_most, _running.count)
+            return { self.lock.withLock { self._running[id] = nil } }
+        }
+    }
+    func dropAll() { lock.withLock { Array(_running.values) }.forEach { $0() } }
+}
+
 /// Stands in for /Applications/Yawn.app and the helper's own files.
 private final class FakeApp: @unchecked Sendable {
     private let lock = NSLock()
@@ -700,6 +860,87 @@ private final class FakeApp: @unchecked Sendable {
         Leaving(lookEvery: every,
                 appIsMissing: { self.lock.withLock { self._looks += 1; return self._missing[min(self._looks, self._missing.count) - 1] } },
                 leave: { self.lock.withLock { self._left += 1; self.refusals -= 1; return self.refusals < 0 } })
+    }
+}
+
+/// The real checks, on real connections inside this process.
+@Suite struct RealConnectionTests {
+    /// A connection from this process to itself, and its two ports.
+    private func connect() throws -> (near: Int32, far: Int32, nearPort: UInt16, farPort: UInt16) {
+        func port(_ socket: Int32) -> UInt16 {
+            var address = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = getsockname(socket, $0, &size) } }
+            return UInt16(bigEndian: address.sin_port)
+        }
+        let listener = socket(AF_INET, SOCK_STREAM, 0), near = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(listener) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET); address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+        let size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        try withUnsafeMutablePointer(to: &address) { address in
+            try address.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                try #require(bind(listener, $0, size) == 0 && listen(listener, 1) == 0)
+                address.pointee.sin_port = port(listener).bigEndian
+                try #require(Darwin.connect(near, $0, size) == 0)
+            }
+        }
+        return (near, accept(listener, nil, nil), port(near), port(listener))
+    }
+
+    @Test func onlyAnOpenConnectionOfThatProcessCounts() throws {
+        let (near, far, nearPort, farPort) = try connect()
+        defer { close(far) }
+        let home: UInt32 = 0x7F00_0001, ends = ConnectionEnds(mac: home, macPort: nearPort, server: home)
+        #expect(ends.belongs(to: getpid(), serverPort: farPort))
+        #expect(!ends.belongs(to: getppid(), serverPort: farPort) && !ends.belongs(to: 0, serverPort: farPort))
+        #expect(!ends.belongs(to: getpid()), "not port 443")
+        for wrong in [ConnectionEnds(mac: home, macPort: nearPort &+ 1, server: home), ConnectionEnds(mac: home + 1, macPort: nearPort, server: home),
+                      ConnectionEnds(mac: home, macPort: nearPort, server: home + 1)] {
+            #expect(!wrong.belongs(to: getpid(), serverPort: farPort))
+        }
+        close(near)
+        #expect(!ends.belongs(to: getpid(), serverPort: farPort))
+    }
+
+    @Test func oddAddressesAreNeverOrdinary() {
+        func ordinary(_ mac: UInt32, _ port: UInt16, _ server: UInt32) -> Bool { ConnectionEnds(mac: mac, macPort: port, server: server).isOrdinary }
+        #expect(ordinary(0xC0A8_0114, 50_000, 0x6812_0001))
+        #expect(!ordinary(0xC0A8_0114, 0, 0x6812_0001))
+        for odd: UInt32 in [0, 0x7F00_0001, 0xE000_00FB, 0xFFFF_FFFF] {
+            #expect(!ordinary(odd, 50_000, 0x6812_0001) && !ordinary(0xC0A8_0114, 50_000, odd))
+        }
+    }
+
+    /// Refusals come every minute, and each one left a socket open until the helper couldn't even start pmset any more.
+    /// This refusal is pretend, but the socket is real. It goes to macOS's Bonjour service and asks for nothing.
+    @Test func aRefusalLeavesNothingOpen() {
+        let ends = ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001)
+        func sockets() -> Int {
+            (0..<Int32(1024)).filter { file in
+                var address = sockaddr_un(), size = socklen_t(MemoryLayout<sockaddr_un>.size)
+                let found = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(file, $0, &size) } }
+                guard found == 0, address.sun_family == sa_family_t(AF_UNIX) else { return false }
+                return withUnsafeBytes(of: address.sun_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }.hasSuffix("mDNSResponder")
+            }.count
+        }
+        var control: DNSServiceRef?
+        #expect(DNSServiceCreateConnection(&control) == kDNSServiceErr_NoError && sockets() == 1, "this can see them")
+        for _ in 0..<5 {
+            let letGo = SleepKeepalive.request(ends, on: .main, gone: {}) { ref, _, _, _, _, _, _ in
+                DNSServiceCreateConnection(ref)
+                return DNSServiceErrorType(kDNSServiceErr_Refused)
+            }
+            #expect(letGo == nil)
+        }
+        #expect(sockets() == 1)
+        DNSServiceRefDeallocate(control)
+    }
+
+    /// Only looks the call up, and never makes it.
+    @Test func aMacOSWithoutTheCallOnlyMeansNo() {
+        #expect(SleepKeepalive.find("DNSServiceSomethingThatIsGone") == nil)
+        #expect(SleepKeepalive.find() != nil, "this macOS has it")
+        #expect(180...240 ~= SleepKeepalive.seconds)
     }
 }
 
@@ -740,7 +981,9 @@ private actor FakeLink: HelperLinking {
     private var version = HelperWire.version
     func set(error: HelperError?) { self.error = error }
     func set(version: UInt64) { self.version = version }
-    func send(_ op: YawnPower.HelperOp) async throws -> UInt64 {
+    var kept: [YawnPower.ConnectionEnds?] = []
+    func send(_ op: YawnPower.HelperOp, _ connection: YawnPower.ConnectionEnds?) async throws -> UInt64 {
+        if op == .keepConnection { kept.append(connection) }
         sent.append(HelperOp(rawValue: op.rawValue)!)
         if let error { throw error }
         if op == .hold, silentTries > 0 {
@@ -752,8 +995,40 @@ private actor FakeLink: HelperLinking {
     }
 }
 
+private extension HelperSleepBlocker {
+    init(installer: any HelperInstalling, link: any HelperLinking) { self.init(installer: installer, link: link, keepLink: FakeLink()) }
+}
+
 @Suite struct BlockerTests {
     private let link = FakeLink()
+
+    /// An older helper hangs up on the new request. That must not end a hold.
+    @Test func keepingAConnectionNeverUsesTheHoldsOwn() async throws {
+        let keep = FakeLink(), installer = FakeInstaller(.ready)
+        let blocker = HelperSleepBlocker(installer: installer, link: link, keepLink: keep)
+        let connection = try #require(KeptConnection(mac: "192.168.1.20", port: 50_123, server: "104.18.0.1", serverPort: 443))
+        try await blocker.setBlocked(true)
+        try await blocker.keep(connection)
+        try await blocker.keep(nil)
+        #expect(await keep.kept == [YawnPower.ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001), nil])
+        #expect(await link.sent == [.hold])
+        await keep.set(error: .noAnswer)
+        await #expect(throws: HelperError.noAnswer) { try await blocker.keep(connection) }
+        try await blocker.setBlocked(true)
+        #expect(await blocker.status() == .ready)
+        installer.current = .notInstalled
+        try await blocker.keep(connection)          // nobody to ask, and that's fine
+        #expect(await keep.sent.count == 3)
+    }
+
+    @Test func onlyIPv4ToPort443CanBeKept() {
+        #expect(KeptConnection(mac: "10.0.0.2", port: 1, server: "104.18.0.1", serverPort: 443) != nil)
+        for (mac, port, server, serverPort) in [("::1", 1, "104.18.0.1", 443), ("10.0.0.2", 1, "2606:4700::1", 443), ("10.0.0.2", 1, "example.com", 443),
+                                                ("10.0.0.2", 1, "104.18.0.1", 80), ("10.0.0.2", 0, "104.18.0.1", 443), ("127.0.0.1", 1, "127.0.0.1", 443),
+                                                ("", 1, "", 443)] as [(String, UInt16, String, UInt16)] {
+            #expect(KeptConnection(mac: mac, port: port, server: server, serverPort: serverPort) == nil)
+        }
+    }
 
     @Test func readyNeedsARealAnswer() async {
         let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)

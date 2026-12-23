@@ -25,7 +25,11 @@ public enum HelperError: LocalizedError, Equatable {
 
 /// Sends one request to the helper. Throws unless the helper says it worked. Returns the helper's version.
 protocol HelperLinking: Sendable {
-    @discardableResult func send(_ op: HelperOp) async throws -> UInt64
+    @discardableResult func send(_ op: HelperOp, _ connection: ConnectionEnds?) async throws -> UInt64
+}
+
+extension HelperLinking {
+    @discardableResult func send(_ op: HelperOp) async throws -> UInt64 { try await send(op, nil) }
 }
 
 /// The helper releases the Mac soon after this connection closes, which macOS does for us if Yawn dies.
@@ -54,16 +58,21 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
 
     deinit { if let connection { xpc_connection_cancel(connection) } }
 
-    @discardableResult func send(_ op: HelperOp) async throws -> UInt64 {
+    @discardableResult func send(_ op: HelperOp, _ ends: ConnectionEnds?) async throws -> UInt64 {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async { self.send(op, continuation) }
+            queue.async { self.send(op, ends, continuation) }
         }
     }
 
-    private func send(_ op: HelperOp, _ continuation: CheckedContinuation<UInt64, any Error>) {
+    private func send(_ op: HelperOp, _ ends: ConnectionEnds?, _ continuation: CheckedContinuation<UInt64, any Error>) {
         let connection = openConnection()
         let message = xpc_dictionary_create_empty()
         xpc_dictionary_set_uint64(message, HelperWire.request, op.rawValue)
+        if let ends {
+            xpc_dictionary_set_uint64(message, HelperWire.mac, UInt64(ends.mac))
+            xpc_dictionary_set_uint64(message, HelperWire.macPort, UInt64(ends.macPort))
+            xpc_dictionary_set_uint64(message, HelperWire.server, UInt64(ends.server))
+        }
         // Both callbacks run on `queue`, and only the first one counts.
         let once = Once()
         let finish: @Sendable (Result<UInt64, HelperError>) -> Void = { [weak self] result in

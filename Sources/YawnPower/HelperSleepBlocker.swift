@@ -23,6 +23,8 @@ func isPresent(_ path: String) -> Bool {
 public actor HelperSleepBlocker: SleepBlocking {
     private let installer: any HelperInstalling
     private let link: any HelperLinking
+    /// Its own connection to the helper, so nothing that goes wrong with this can end a hold.
+    private let keepLink: any HelperLinking
     static let holdTries = 3
 
     private var wantsHold = false
@@ -31,12 +33,14 @@ public actor HelperSleepBlocker: SleepBlocking {
     private var helperAnswered = true, helperIsOld = false
 
     public init() {
-        self.init(installer: AdminInstaller(), link: XPCHelperLink(service: HelperWire.installedLabel))
+        self.init(installer: AdminInstaller(), link: XPCHelperLink(service: HelperWire.installedLabel),
+                  keepLink: XPCHelperLink(service: HelperWire.installedLabel))
     }
 
-    init(installer: any HelperInstalling, link: any HelperLinking) {
+    init(installer: any HelperInstalling, link: any HelperLinking, keepLink: any HelperLinking) {
         self.installer = installer
         self.link = link
+        self.keepLink = keepLink
     }
 
     /// Only if there is something to remove.
@@ -109,6 +113,13 @@ public actor HelperSleepBlocker: SleepBlocking {
         try await link.send(.sleepNow)
     }
 
+    /// Has the helper keep this connection alive while the Mac sleeps, in place of the one before, or let go. Ask again
+    /// now and then, because the helper may have been restarted. It ends by itself if Yawn does. A failure means the
+    /// iPhone may not wake this Mac, and nothing else.
+    public func keep(_ connection: KeptConnection?) async throws {
+        if isInstalled { try await keepLink.send(.keepConnection, connection?.ends) }
+    }
+
     /// For removing Yawn. Releases first, and throws if Yawn's block might still be on or anything is left behind.
     /// Asks for the password again, so say that beside the button. Does nothing if there is nothing to remove.
     public func uninstall() async throws {
@@ -129,6 +140,22 @@ public actor HelperSleepBlocker: SleepBlocking {
         } catch {
             return error as? HelperError == .refused ? .works : .silent
         }
+    }
+}
+
+/// A connection the helper can keep alive during sleep: IPv4, to port 443. That is all that was ever seen to work.
+public struct KeptConnection: Equatable, Sendable {
+    let ends: ConnectionEnds
+
+    public init?(mac: String, port: UInt16, server: String, serverPort: UInt16) {
+        guard serverPort == ConnectionEnds.serverPort, let from = Self.number(mac), let to = Self.number(server) else { return nil }
+        ends = ConnectionEnds(mac: from, macPort: port, server: to)
+        if !ends.isOrdinary { return nil }
+    }
+
+    private static func number(_ text: String) -> UInt32? {
+        var address = in_addr()
+        return inet_pton(AF_INET, text, &address) == 1 ? UInt32(bigEndian: address.s_addr) : nil
     }
 }
 

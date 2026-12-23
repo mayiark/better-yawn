@@ -14,7 +14,7 @@ enum LinkFailure: Error, Equatable {
 /// It uses an ordinary BSD socket because those are what macOS hands to the Wi-Fi chip to wake a sleeping Mac for
 /// (`inpcb_get_ports_used` in Apple's kernel source).
 final class Connection: @unchecked Sendable {
-    enum Event: Equatable { case up, down, message(String) }
+    enum Event: Equatable { case up(LiveConnection), down, message(String) }
     struct Address: Sendable {
         let url: URL
         let lane: String, region: String?, pass: String
@@ -44,7 +44,6 @@ final class Connection: @unchecked Sendable {
     private let address: Address
     private let clock: Clock
     private let resolver: Resolver
-    private let keepAlive: SleepKeepalive.Ask
     /// Returns whether a message was a genuine new one.
     private let onEvent: @Sendable (Event) -> Bool
 
@@ -57,9 +56,8 @@ final class Connection: @unchecked Sendable {
     /// When something useless arrived, in the last hour and on any connection.
     private var junk: [Double] = []
 
-    init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), keepAlive: @escaping SleepKeepalive.Ask = SleepKeepalive.macOS,
-         onEvent: @escaping @Sendable (Event) -> Bool) {
-        self.address = address; self.clock = clock; self.resolver = resolver; self.keepAlive = keepAlive; self.onEvent = onEvent
+    init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), onEvent: @escaping @Sendable (Event) -> Bool) {
+        self.address = address; self.clock = clock; self.resolver = resolver; self.onEvent = onEvent
         lastAsleep = clock.asleep()
     }
 
@@ -92,11 +90,10 @@ final class Connection: @unchecked Sendable {
             var refused = false, rest: Double?
             do {
                 try connected { channel, fd, early in
-                    let keepalive = SleepKeepalive(fd, ask: keepAlive)
-                    defer { keepalive.end() }
+                    let live = try LiveConnection(socket: fd)
                     upSince = clock.uptime
                     shared.withLock { $0.outbox = [] }  // answers to messages from an older connection
-                    _ = onEvent(.up)
+                    _ = onEvent(.up(live))
                     defer {
                         _ = onEvent(.down)
                         if clock.uptime - upSince > 60 { failures = 0 }

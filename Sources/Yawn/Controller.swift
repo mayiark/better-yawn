@@ -27,6 +27,8 @@ struct Pieces {
     var trashYawn: @MainActor () throws -> Void
     var quit: @MainActor () -> Void
     var surroundings: (any Surroundings)?
+    /// Has the helper keep the iPhone link's connection alive during sleep, until the task is cancelled.
+    var keepPhoneReachable: (@Sendable () async -> Void)?
 }
 
 /// An agent someone only has in the Terminal is approved with other words.
@@ -120,6 +122,7 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var helperCheck: Task<Void, Never>?
     /// The helper worked before, and still didn't answer after a while.
     @ObservationIgnored private var helperIsLost = false
+    @ObservationIgnored private var reachable: Task<Void, Never>?
     /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var refreshed = false
@@ -159,6 +162,7 @@ struct NoPhone: PhoneLinking {
         await checkSteps()
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
         popUps?.start()
+        reachable = pieces.keepPhoneReachable.map { keep in Task { await keep() } }
         await coordinator.start()
         if !accountCannotUpdate { pieces.updates?.start { [weak self] in self?.update($0) } }
     }
@@ -230,6 +234,7 @@ struct NoPhone: PhoneLinking {
         await removing?.value       // half removed is worse than a moment later
         checker?.cancel()
         helperCheck?.cancel()
+        reachable?.cancel()
         updating?.cancel()
         popUps?.stop()
         await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
@@ -515,6 +520,7 @@ struct NoPhone: PhoneLinking {
         popUps?.stop()
         checker?.cancel()
         helperCheck?.cancel()
+        reachable?.cancel()
         pieces.updates?.forget()
         do { if pieces.login.state != .off { try pieces.login.turnOff() } } catch {
             left.append("Remove Yawn in System Settings, under General > Login Items.")

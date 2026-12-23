@@ -186,14 +186,14 @@ private struct Installed: HelperInstalling {
 /// The helper of the Yawn before this one.
 private actor OldHelper: HelperLinking {
     private(set) var sent: [HelperOp] = []
-    func send(_ op: HelperOp) -> UInt64 { sent.append(op); return HelperWire.version - 1 }
+    func send(_ op: HelperOp, _ connection: ConnectionEnds?) -> UInt64 { sent.append(op); return HelperWire.version - 1 }
 }
 
 /// Yawn was updated, and an agent is already working when it opens again.
 @MainActor @Test func anOldHelperNeedsThePasswordWhileAnAgentWorks() async {
     let mac = Launches(), old = OldHelper()
     #expect(await mac.popUp(within: 5) == nil)      // the helper worked before
-    mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(), link: old))
+    mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(), link: old, keepLink: old))
     mac.mac = Mac()     // its list of agents can only be read once
     mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
     let found = await mac.popUp(within: 60) { app in
