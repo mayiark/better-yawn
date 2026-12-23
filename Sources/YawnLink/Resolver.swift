@@ -25,7 +25,7 @@ final class Resolver: Sendable {
         }
         if mayRun {
             Thread.detachNewThread { [self] in
-                let found = find(host, port)
+                let found = find(host, port).filter { !Self.isLocal($0) }
                 state.withLock { state in
                     state.running -= 1
                     if !found.isEmpty { state.known = found }
@@ -35,6 +35,23 @@ final class Resolver: Sendable {
             }
         }
         return answer
+    }
+
+    /// The page where a Wi-Fi network asks people to sign in often answers for every name, with an address in that network.
+    /// The server is never there, and macOS would ask the user whether Yawn may connect to devices on their network.
+    static func isLocal(_ address: Data) -> Bool {
+        address.withUnsafeBytes { bytes in
+            switch bytes.count {
+            case MemoryLayout<sockaddr_in>.size:
+                let ip = UInt32(bigEndian: bytes.loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr)
+                return ip >> 24 == 10 || ip >> 20 == 0xAC1 || ip >> 16 == 0xC0A8    // 10.x, 172.16.x to 172.31.x, 192.168.x
+                    || ip >> 16 == 0xA9FE || ip >> 22 == 0x191                      // 169.254.x, 100.64.x to 100.127.x
+            case MemoryLayout<sockaddr_in6>.size:
+                let first = withUnsafeBytes(of: bytes.loadUnaligned(as: sockaddr_in6.self).sin6_addr) { UInt16($0[0]) << 8 | UInt16($0[1]) }
+                return first >> 9 == 0x7E || first >> 6 == 0x3FA                    // fc00::/7, fe80::/10
+            default: return false
+            }
+        }
     }
 
     static let ask: Find = { host, port in

@@ -831,6 +831,22 @@ private final class Setup {
         #expect(ipv4 == "silent" ? result.ms >= headStart && result.ms < headStart + 400 : result.ms < headStart)
     }
 
+    /// Connecting there would make macOS ask the user about their network.
+    @Test func neverConnectsToTheLocalNetwork() async throws {
+        for local in ["10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.1", "169.254.1.1", "100.64.0.1", "100.127.0.1", "fc00::1", "fd12::1", "fe80::1", "febf::1"] {
+            #expect(Resolver.ask(local, 443).allSatisfy(Resolver.isLocal) && Resolver.ask(local, 443).count == 1, "\(local)")
+        }
+        for far in ["9.255.255.255", "11.0.0.1", "172.15.0.1", "172.32.0.1", "192.167.0.1", "192.169.0.1", "169.253.0.1", "100.63.0.1", "100.128.0.1",
+                    "104.18.0.1", "127.0.0.1", "::1", "2606:4700::1", "64:ff9b::1", "fec0::1"] {
+            #expect(Resolver.ask(far, 443).allSatisfy { !Resolver.isLocal($0) } && Resolver.ask(far, 443).count == 1, "\(far)")
+        }
+        let resolver = Resolver { _, port in Resolver.ask("192.168.1.1", port) + Resolver.ask("127.0.0.1", port) }
+        let (answered, done) = AsyncStream<Void>.makeStream()
+        let answer = resolver.look(up: "relay.invalid", port: 443) { done.finish() }
+        for await _ in answered {}
+        #expect(answer.withLock { $0 } == Resolver.ask("127.0.0.1", 443) && resolver.known == Resolver.ask("127.0.0.1", 443))
+    }
+
     @Test func relayMustBeSecure() {
         let folder = URL(filePath: "/nonexistent")
         for url in ["http://example.com", "ftp://127.0.0.1", "relay"] {
