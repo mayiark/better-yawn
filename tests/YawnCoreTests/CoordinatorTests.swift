@@ -379,6 +379,27 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.decision == (charging ? .hold(.phoneInUse) : .allowSleep(.batteryFloor)))
     }
 
+    /// The Mac slept because it was hot, or its battery low. An hour later that is over, but Yawn hasn't heard yet when the press arrives.
+    @Test(arguments: ["heat", "battery"], [false, true]) func aPressAfterTheLimitIsOver(limit: String, heardFirst: Bool) async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        await w.workWithLidClosed()
+        w.change { if limit == "heat" { $0.heat = .critical } else { $0.batteryPercent = 19 } }
+        await w.settle()
+        #expect(w.yawn.status.lastSleep == (limit == "heat" ? .heat : .batteryFloor) && w.blocker.calls.last == .sleep)
+        w.clock.nap(3600)
+        var new = w.mac
+        new.heat = .normal
+        new.batteryPercent = 80
+        w.sensors.fresh.withLock { [new] in $0 = new }
+        // The connection tells about the press first, and asks for the answer right after.
+        if heardFirst { w.phone.input.yield(.wake(w.clock.now)) }
+        let press = await Press(w)
+        #expect(press.reply?.awake == true)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) || w.yawn.status.decision == .hold(.phoneInUse), "\(w.yawn.status.decision)")
+        #expect(await Press(w).reply?.awake == true, "the second press")
+    }
+
     /// A refused press has nothing to promise, so it doesn't wait either.
     @Test func aRefusedPressWhileTheMacFallsAsleepIsAnsweredAtOnce() async {
         let w = await World()
