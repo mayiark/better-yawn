@@ -82,16 +82,25 @@ import Testing
 
     /// The disk seems full halfway, and nothing in the folder can be deleted. So the unfinished copy stays as it was while
     /// it was being written, and must not have been readable for other users of this Mac even then.
-    @Test func theIPhonesFileIsPrivateWhileItIsWritten() throws {
+    ///
+    /// In a process of its own, because the limit is for all of its files.
+    @Test func theIPhonesFileIsPrivateWhileItIsWritten() async {
+        await #expect(processExitsWith: .exitCode(7)) {
+            try FileStoreTests().leavesAnUnfinishedCopy()
+            exit(7)
+        }
+    }
+
+    private func leavesAnUnfinishedCopy() throws {
         defer { cleanUp() }
-        let megabyte = 1 << 20
+        let half = 1 << 16
         try pairing().write(to: root)
         var limit = rlimit()
         getrlimit(RLIMIT_FSIZE, &limit)
         let usual = limit, action = signal(SIGXFSZ, SIG_IGN)
-        limit.rlim_cur = rlim_t(2 * megabyte)
+        limit.rlim_cur = rlim_t(half)
         #expect(chflags(root.path, UInt32(UF_APPEND)) == 0 && setrlimit(RLIMIT_FSIZE, &limit) == 0)
-        #expect(throws: (any Error).self) { try pairing(url: String(repeating: "x", count: 3 * megabyte)).write(to: root) }
+        #expect(throws: (any Error).self) { try pairing(url: String(repeating: "x", count: 2 * half)).write(to: root) }
         limit = usual
         setrlimit(RLIMIT_FSIZE, &limit)
         signal(SIGXFSZ, action)
@@ -99,7 +108,7 @@ import Testing
 
         #expect(try PairingFile.key(in: root) == secrets.key)
         let copy = root.appending(path: PrivateFile.unfinished(PairingFile.name))
-        #expect(try mode(copy) == 0o600 && FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int == 2 * megabyte)
+        #expect(try mode(copy) == 0o600 && FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int == half)
         // The next try cleans it up.
         try pairing().write(to: root)
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [PairingFile.name])

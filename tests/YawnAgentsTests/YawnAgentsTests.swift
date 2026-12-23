@@ -1057,14 +1057,22 @@ extension SessionTracker {
 
     /// The disk seems full halfway, and nothing in the folder can be deleted. So the unfinished copy stays as it was
     /// while it was being written, and must not have been readable for other users of this Mac even then.
-    @Test func unfinishedCopyOfTheSettingsIsPrivate() throws {
+    /// In a process of its own, because the limit is for all of its files.
+    @Test func unfinishedCopyOfTheSettingsIsPrivate() async {
+        await #expect(processExitsWith: .exitCode(7)) {
+            try InstallerTests().leavesAnUnfinishedCopy()
+            exit(7)
+        }
+    }
+
+    private func leavesAnUnfinishedCopy() throws {
         let box = try Sandbox(); defer { box.remove() }
-        let megabyte = 1 << 20, text = "{\"key\": \"" + String(repeating: "SECRET..", count: 3 * megabyte / 8) + "\"}", folder = box.paths.claude.path
+        let half = 1 << 16, text = "{\"key\": \"" + String(repeating: "SECRET..", count: 2 * half / 8) + "\"}", folder = box.paths.claude.path
         try box.write(text, .claude)
         var limit = rlimit()
         getrlimit(RLIMIT_FSIZE, &limit)
         let usual = limit, action = signal(SIGXFSZ, SIG_IGN)
-        limit.rlim_cur = rlim_t(2 * megabyte)
+        limit.rlim_cur = rlim_t(half)
         #expect(chflags(folder, UInt32(UF_APPEND)) == 0 && setrlimit(RLIMIT_FSIZE, &limit) == 0)
         #expect(throws: (any Error).self) { try box.installer.install(for: .claude) }
         limit = usual
@@ -1077,7 +1085,7 @@ extension SessionTracker {
         #expect(copies.count == 1)
         for copy in copies {
             let attributes = try FileManager.default.attributesOfItem(atPath: folder + "/" + copy)
-            #expect(attributes[.posixPermissions] as? Int == 0o600 && attributes[.size] as? Int == 2 * megabyte)
+            #expect(attributes[.posixPermissions] as? Int == 0o600 && attributes[.size] as? Int == half)
         }
         // The next try cleans it up.
         try box.installer.install(for: .claude)
