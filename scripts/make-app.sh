@@ -70,6 +70,9 @@ for bundle in "$built"/*.bundle; do
     cp -R "$bundle" "$app/Contents/Resources/"
 done
 
+# Wake Mac as text, with other words where the user's own key goes.
+python3 -I "$root/iphone/make-shortcuts.py" --template "$app/Contents/Resources/Wake Mac.xml"
+
 swift "$scripts/render-icon.swift" "$out/Yawn.iconset"
 iconutil -c icns "$out/Yawn.iconset" -o "$app/Contents/Resources/Yawn.icns"
 

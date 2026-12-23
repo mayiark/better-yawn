@@ -45,6 +45,10 @@ expect "Yawn that can't load Sparkle is noticed" "Yawn's special rights is '', e
 fresh "$1"; sign runtime "$BUNDLE_ID.hook" --entitlements "$scripts/yawn.entitlements" "$app/Contents/MacOS/YawnHook"; seal
 expect "that right on another program is noticed" "YawnHook's special rights is '{\"com.apple.security.cs.disable-library-validation\":true}', expected ''"
 
+fresh "$1"; perl -pi -e 's/yawn-key-x{55}/"0123456789abcdef" x 4/ge' "$app/Contents/Resources/Wake Mac.xml"; seal
+expect "a Wake Mac with somebody's key is noticed" "Wake Mac has no place for yawn-key-$(printf 'x%.0s' {1..55})
+Wake Mac holds a key or an address"
+
 # From here on as a release.
 mode=
 key=; [ -n "$UPDATE_KEY" ] || key="no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"$'\n'

@@ -43,6 +43,7 @@ MacOS/Yawn
 MacOS/YawnHelper
 MacOS/YawnHook
 Resources/Sparkle-license.txt
+Resources/Wake Mac.xml
 Resources/Yawn.icns
 _CodeSignature/CodeResources"
 # Resource bundles made by SwiftPM are allowed too. Sparkle has its own check below.
@@ -58,6 +59,17 @@ loose=$(find "$app" -perm +022 | first)
 iconutil -c iconset "$contents/Resources/Yawn.icns" -o "$work/icon.iconset" 2>/dev/null
 # Not 10: macOS 26 and newer would put a grey frame around the icon if it had the plain 16 and 32 pixel sizes.
 same "icon sizes" "$(find "$work/icon.iconset" -name '*.png' 2>/dev/null | wc -l | tr -d ' ')" 8
+
+# Yawn puts the user's own key in there. It must only have the words that stand for it, and nobody's key.
+shortcut="$contents/Resources/Wake Mac.xml"
+plutil -lint -s "$shortcut" >/dev/null 2>&1 && grep -q WFWorkflowActions "$shortcut" && good "Wake Mac is well formed" || bad "Wake Mac isn't well formed"
+missing=
+for word in https://yawn-server.invalid "$(printf 'yawn-key-%055d' 0 | tr 0 x)" "$(printf 'yawn-pass-%054d' 0 | tr 0 x)" yawn-time-1 yawn-time-2; do
+    grep -qF -- "$word" "$shortcut" 2>/dev/null || missing="$missing $word"
+done
+[ -z "$missing" ] && good "Wake Mac has every place that Yawn fills in" || bad "Wake Mac has no place for$missing"
+real=$(grep -oE '[0-9a-f]{64}|https://[^<]*' "$shortcut" 2>/dev/null | grep -vF https://yawn-server.invalid | first)
+[ -z "$real" ] && good "Wake Mac holds no key and no address" || bad "Wake Mac holds a key or an address"
 
 echo "Info.plist"
 value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
