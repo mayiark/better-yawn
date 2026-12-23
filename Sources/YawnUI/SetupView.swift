@@ -298,7 +298,7 @@ enum PhoneWords {
     static let works = "Your iPhone just reached your Mac."
     static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
 
-    static let newKey = "Do this if someone else could have your key. The old one stops working right away. Your iPhone gets the new one through iCloud."
+    static let newKey = "Do this if someone else could have your key. The old one stops working right away. Your iPhone gets the new one through iCloud, so remove a lost iPhone from your Apple Account first."
     static let newKeyMade = "The old key stopped working. Your iPhone gets the new one through iCloud, which can take a minute."
 
     static func short(_ part: SetupFlow.PhonePart) -> String {
