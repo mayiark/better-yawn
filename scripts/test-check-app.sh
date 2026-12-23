@@ -1,5 +1,5 @@
 #!/bin/bash
-# Breaks the link between Yawn and its helper on purpose, and expects check-app.sh to notice. Runs and installs nothing.
+# Breaks a built Yawn on purpose, in ways that matter, and expects check-app.sh to notice. Runs and installs nothing.
 #   scripts/test-check-app.sh <Yawn.app>
 set -uo pipefail
 
@@ -12,26 +12,43 @@ app=$lab/Yawn.app
 failures=0
 
 fresh() { rm -rf "$lab/Yawn.app"; ditto "$1" "$app"; }
-sign() { codesign --force --sign - --options "$1" --identifier "$2" "$3" 2>/dev/null; }
+sign() { codesign --force --sign - --options "$1" --identifier "$2" "${@:3}" 2>/dev/null; }
+seal() { sign runtime "$BUNDLE_ID" --entitlements "$scripts/yawn.entitlements" "$app"; }
 # The rest of the app stays valid, so the helper check must be the only one that fails.
 expect() {   # what was done, the only complaint allowed
-    local complaints; complaints=$("$scripts/check-app.sh" "$app" | grep FAIL | sed 's/^ *FAIL *//')
+    local complaints; complaints=$("$scripts/check-app.sh" ${mode---test} "$app" | grep FAIL | sed 's/^ *FAIL *//')
     if [ "$complaints" = "$2" ]; then echo "  ok    $1"; else echo "  FAIL  $1, but it said: ${complaints:-nothing}"; failures=$((failures + 1)); fi
 }
 
 fresh "$1"
 expect "untouched app passes" ""
 
-fresh "$1"; perl -pi -e 's/__yawn_helper/__yawn_nobody/g' "$app/Contents/MacOS/Yawn"; sign runtime "$BUNDLE_ID" "$app"
+fresh "$1"; perl -pi -e 's/__yawn_helper/__yawn_nobody/g' "$app/Contents/MacOS/Yawn"; seal
 expect "missing hash is noticed" "Yawn holds no helper hash, so it would refuse to install the helper"
 
 wrong="Yawn's helper hash doesn't match the helper inside the app"
 hash=$(shasum -a 256 < "$1/Contents/MacOS/YawnHelper" | cut -d ' ' -f 1)
-fresh "$1"; perl -pi -e "s/$hash/'0' x 64/ge" "$app/Contents/MacOS/Yawn"; sign runtime "$BUNDLE_ID" "$app"
+fresh "$1"; perl -pi -e "s/$hash/'0' x 64/ge" "$app/Contents/MacOS/Yawn"; seal
 expect "wrong hash is noticed" "$wrong"
 
-fresh "$1"; sign runtime,kill "$HELPER_ID" "$app/Contents/MacOS/YawnHelper"; sign runtime "$BUNDLE_ID" "$app"
+fresh "$1"; sign runtime,kill "$HELPER_ID" "$app/Contents/MacOS/YawnHelper"; seal
 expect "helper signed again after its hash was taken is noticed" "$wrong"
+
+fresh "$1"; printf x >> "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Resources/ReleaseNotesColorStyle.css"
+sign runtime org.sparkle-project.Sparkle "$app/Contents/Frameworks/Sparkle.framework"; seal
+complaint=$("$scripts/check-app.sh" --test "$app" | grep FAIL)
+case $complaint in *"differs from Sparkle's own release"*) echo "  ok    changed Sparkle is noticed" ;; *) echo "  FAIL  changed Sparkle: ${complaint:-nothing}"; failures=$((failures + 1)) ;; esac
+
+fresh "$1"; sign runtime "$BUNDLE_ID" "$app"
+expect "Yawn that can't load Sparkle is noticed" "Yawn's special rights is '', expected '{\"com.apple.security.cs.disable-library-validation\":true}'"
+
+fresh "$1"; sign runtime "$BUNDLE_ID.hook" --entitlements "$scripts/yawn.entitlements" "$app/Contents/MacOS/YawnHook"; seal
+expect "that right on another program is noticed" "YawnHook's special rights is '{\"com.apple.security.cs.disable-library-validation\":true}', expected ''"
+
+if [ -z "$UPDATE_KEY" ]; then
+    mode=; fresh "$1"
+    expect "a release without a key for updates is noticed" "no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"
+fi
 
 echo
 if [ $failures -eq 0 ]; then echo "All checker tests passed."; else echo "$failures failed."; exit 1; fi

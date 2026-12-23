@@ -18,13 +18,17 @@ fail() { echo "make-app: $*" >&2; exit 1; }
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION in app.conf must look like 1.2.3"
 
 # Without debug info, because it would make the result depend on the name of this folder.
-build=(swift build --package-path "$root" --scratch-path "$out/swift" -c release --arch arm64 -debug-info-format none)
+# Swift has nothing to download. Without the two --disable switches it might still ask for the keychain.
+export YAWN_UPDATES=1
+build=(swift build --disable-keychain --disable-netrc --package-path "$root" --scratch-path "$out/swift" -c release --arch arm64 -debug-info-format none)
 built=$("${build[@]}" --show-bin-path)
-sign() { codesign --force --sign "$sign_as" --options runtime --timestamp=none --identifier "$1" "$2"; }
+# What is signed goes last, after any more options.
+sign() { codesign --force --sign "$sign_as" --options runtime --timestamp=none --identifier "$@"; }
 
 rm -rf "$app" "$out/Yawn.iconset"
 rm -f "$out"/helper-*
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+"$scripts/get-sparkle.sh"
 
 # Builds one program and puts it in the app, ready to be signed. Anything after the name is passed on to Swift.
 add() {
@@ -51,6 +55,16 @@ hash=$(shasum -a 256 < "$app/Contents/MacOS/YawnHelper" | cut -d ' ' -f 1)
 printf '%s' "$hash" > "$out/helper-$hash"
 add Yawn -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __yawn_helper -Xlinker "$out/helper-$hash"
 
+install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/Yawn" 2>/dev/null
+
+# Sparkle without the parts for developers and for sandboxed apps. Its programs stay exactly as Sparkle published them.
+sparkle=$app/Contents/Frameworks/Sparkle.framework
+ditto "$root/.build/sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$sparkle"
+for part in Headers PrivateHeaders Modules XPCServices; do rm -r "$sparkle/$part" "$sparkle/Versions/B/$part"; done
+xattr -cr "$sparkle"
+sign org.sparkle-project.Sparkle "$sparkle"
+cp "$root/.build/sparkle/LICENSE" "$app/Contents/Resources/Sparkle-license.txt"
+
 for bundle in "$built"/*.bundle; do
     [ -e "$bundle" ] || continue
     cp -R "$bundle" "$app/Contents/Resources/"
@@ -58,6 +72,21 @@ done
 
 swift "$scripts/render-icon.swift" "$out/Yawn.iconset"
 iconutil -c icns "$out/Yawn.iconset" -o "$app/Contents/Resources/Yawn.icns"
+
+updates=
+if [ -n "$UPDATE_KEY" ]; then
+    # New versions are looked for and installed silently. The feed and the zip must both be signed, and be for this app.
+    updates="
+	<key>SUFeedURL</key><string>$UPDATE_FEED</string>
+	<key>SUPublicEDKey</key><string>$UPDATE_KEY</string>
+	<key>SUEnableAutomaticChecks</key><true/>
+	<key>SUAutomaticallyUpdate</key><true/>
+	<key>SURequireSignedFeed</key><true/>
+	<key>SURequireFeedBundleIdentifier</key><true/>
+	<key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
+	<key>SUVerifyUpdateBeforeExtraction</key><true/>
+	<key>SUAllowsPackageUpdates</key><false/>"
+fi
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -78,16 +107,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
 	<key>LSUIElement</key><true/>
-	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHighResolutionCapable</key><true/>$updates
 </dict>
 </plist>
 PLIST
 
-# The app is signed last, which seals everything else. The two commands are already signed and stay as they are.
+# The app is signed last, which seals everything else. The two commands and Sparkle are already signed and stay as they are.
 find "$app" -type d -exec chmod 755 {} +
-find "$app" -type f ! -path '*/MacOS/*' -exec chmod 644 {} +
+find "$app" -type f ! -path '*/MacOS/*' ! -path '*/Frameworks/*' -exec chmod 644 {} +
 xattr -cr "$app"
-sign "$BUNDLE_ID" "$app"
+sign "$BUNDLE_ID" --entitlements "$scripts/yawn.entitlements" "$app"
 
-"$scripts/check-app.sh" "$app"
+"$scripts/check-app.sh" --test "$app"
 echo "Built $app"

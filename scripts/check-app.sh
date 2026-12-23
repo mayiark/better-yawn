@@ -1,12 +1,14 @@
 #!/bin/bash
 # Proves that a built Yawn is well formed and safe to publish. Never runs it.
-#   scripts/check-app.sh <Yawn.app or Yawn-x.y.z.zip>
+#   scripts/check-app.sh [--test] <Yawn.app or Yawn-x.y.z.zip>
+# With --test the app may lack the key for updates. What gets published may not.
 # Put extra words that must never be published in PRIVATE_WORDS, separated by commas.
 set -uo pipefail
 
 scripts=$(cd "$(dirname "$0")" && pwd -P)
 source "$scripts/app.conf"
-[ $# -eq 1 ] && [ -e "$1" ] || { echo "usage: scripts/check-app.sh <Yawn.app or .zip>" >&2; exit 2; }
+test=; [ "${1:-}" != --test ] || { test=1; shift; }
+[ $# -eq 1 ] && [ -e "$1" ] || { echo "usage: scripts/check-app.sh [--test] <Yawn.app or .zip>" >&2; exit 2; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -40,14 +42,15 @@ expected="Info.plist
 MacOS/Yawn
 MacOS/YawnHelper
 MacOS/YawnHook
+Resources/Sparkle-license.txt
 Resources/Yawn.icns
 _CodeSignature/CodeResources"
-# Resource bundles made by SwiftPM are allowed too.
-found=$(cd "$app" 2>/dev/null && find . ! -type d ! -path './Contents/Resources/Yawn_*.bundle/*' | sed 's|^\./Contents/||' | LC_ALL=C sort)
+# Resource bundles made by SwiftPM are allowed too. Sparkle has its own check below.
+found=$(cd "$app" 2>/dev/null && find . ! -type d ! -path './Contents/Resources/Yawn_*.bundle/*' ! -path './Contents/Frameworks/Sparkle.framework/*' | sed 's|^\./Contents/||' | LC_ALL=C sort)
 difference=$(diff <(echo "$expected") <(echo "$found") | grep '^[<>]' | sed 's/^</missing/; s/^>/unexpected/')
 [ -z "$difference" ] && good "exactly the expected files" || bad "$difference"
-links=$(find "$app" -type l | first)
-[ -z "$links" ] && good "no links" || bad "has a link: $links"
+links=$(find "$app" -type l ! -path "$contents/Frameworks/Sparkle.framework/*" | first)
+[ -z "$links" ] && good "no links outside Sparkle" || bad "has a link: $links"
 junk=$(find "$app" \( -name .DS_Store -o -name '._*' -o -name '*.swiftmodule' -o -name '*.dSYM' \) | first)
 [ -z "$junk" ] && good "no leftovers" || bad "leftover file: $junk"
 loose=$(find "$app" -perm +022 | first)
@@ -67,6 +70,39 @@ same "no Dock icon" "$(value "$info" LSUIElement)" true
 same "main program" "$(value "$info" CFBundleExecutable)" Yawn
 same "icon" "$(value "$info" CFBundleIconFile)" Yawn
 
+if [ -z "$(value "$info" SUPublicEDKey)" ]; then
+    left=$(plutil -p "$info" | grep '"SU' | first)
+    [ -z "$left" ] || bad "has settings for updates but no key: $left"
+    if [ -n "$test" ]; then note "no key for updates, so this copy can't update itself. Fine for a test, never publish it"
+    else bad "no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"; fi
+else
+    same "update key" "$(value "$info" SUPublicEDKey)" "$UPDATE_KEY"
+    same "update key length" "$(value "$info" SUPublicEDKey | base64 -d 2>/dev/null | wc -c | tr -d ' ')" 32
+    same "update feed" "$(value "$info" SUFeedURL)" "$UPDATE_FEED"
+    for yes in SUEnableAutomaticChecks SUAutomaticallyUpdate SURequireSignedFeed SURequireFeedBundleIdentifier SUVerifyUpdateBeforeExtraction; do
+        same "$yes" "$(value "$info" $yes)" true
+    done
+    same SUAllowsPackageUpdates "$(value "$info" SUAllowsPackageUpdates)" false
+    same SUSignedFeedFailureExpirationInterval "$(value "$info" SUSignedFeedFailureExpirationInterval)" 0
+fi
+
+echo "Sparkle"
+# Everything in it must be what Sparkle published. Only the outer signature is ours, because we left parts out.
+"$scripts/get-sparkle.sh" || bad "Sparkle's release can't be fetched, so there is nothing to compare with"
+listed() {
+    (cd "$1" 2>/dev/null && find . ! -path './Versions/B/_CodeSignature*' | grep -vE '^\./(Versions/B/)?(Headers|PrivateHeaders|Modules|XPCServices)(/|$)' | LC_ALL=C sort | while IFS= read -r file; do
+        if [ -L "$file" ]; then echo "$file -> $(readlink "$file")"; elif [ -d "$file" ]; then echo "$file/"
+        elif [ "$file" = ./Versions/B/Sparkle ]; then
+            # Signed again first, because a signature's size leaves a trace that removing it doesn't undo.
+            cp "$file" "$work/bare"; codesign --force --sign - --identifier bare "$work/bare" 2>/dev/null; codesign --remove-signature "$work/bare"
+            echo "$file $(shasum -a 256 < "$work/bare")"
+        else echo "$file $(stat -f %Lp "$file") $(shasum -a 256 < "$file")"; fi
+    done)
+}
+original=$(listed "$scripts/../.build/sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework")
+difference=$(diff <(echo "$original") <(listed "$contents/Frameworks/Sparkle.framework") | grep '^[<>]' | first)
+[ -n "$original" ] && [ -z "$difference" ] && good "the same as Sparkle's own release" || bad "differs from Sparkle's own release: $difference"
+
 echo "Programs"
 sdk14=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX14*.sdk "$(xcode-select -p)"/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14*.sdk 2>/dev/null | first)
 for name in Yawn YawnHook YawnHelper; do
@@ -74,16 +110,18 @@ for name in Yawn YawnHook YawnHelper; do
     [ -x "$binary" ] || { bad "$name can't be run"; continue; }
     same "$name chip" "$(lipo -archs "$binary")" arm64
     same "$name oldest macOS" "$(vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')" "$MIN_MACOS"
-    outside=$(otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' | first)
-    [ -z "$outside" ] && good "$name uses only parts of macOS" || bad "$name needs $outside"
-    search=$(otool -l "$binary" | awk '/LC_RPATH/ {r = 1} r && $1 == "path" {print $2; r = 0}' | grep -vx /usr/lib/swift | first)
-    [ -z "$search" ] && good "$name looks nowhere else for code" || bad "$name searches $search"
+    outside=$(otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)')
+    if [ $name = Yawn ]; then same "$name's only library that isn't macOS's" "$outside" @rpath/Sparkle.framework/Versions/B/Sparkle
+    else [ -z "$outside" ] && good "$name uses only parts of macOS" || bad "$name needs $outside"; fi
+    search=$(otool -l "$binary" | awk '/LC_RPATH/ {r = 1} r && $1 == "path" {print $2; r = 0}' | grep -vx /usr/lib/swift)
+    if [ $name = Yawn ]; then same "where else $name looks for code" "$search" @executable_path/../Frameworks
+    else [ -z "$search" ] && good "$name looks nowhere else for code" || bad "$name searches $search"; fi
     if [ -n "$sdk14" ]; then
         # Every piece of macOS it can't start without must be listed in Apple's macOS 14 SDK.
         missing=$(perl -e '
             my ($sdk, $binary) = @ARGV; my %need;
             open my $in, "-|", "/usr/bin/dyld_info", "-imports", $binary or die "dyld_info: $!";
-            while (<$in>) { $need{$1} = $1 if /^\s+0x\w+\s+(\S+)/ && !/weak-import/ }
+            while (<$in>) { $need{$1} = $1 if /^\s+0x\w+\s+(\S+)/ && !/weak-import|\(from Sparkle\)/ }
             die "nothing read from $binary\n" unless %need;
             s/^_OBJC_(?:(?:META)?CLASS|IVAR|EHTYPE)_\$_// for values %need;
             my %left = map { $_ => 1 } values %need;
@@ -106,9 +144,9 @@ signed() {
     local details; details=$(codesign -dv "$1" 2>&1)
     same "$2 identifier" "$(sed -n 's/^Identifier=//p' <<<"$details")" "$3"
     grep -q 'flags=.*runtime' <<<"$details" && good "$2 is hardened" || bad "$2 lacks the hardened runtime"
-    [ -z "$(codesign -d --entitlements - --xml "$1" 2>/dev/null)" ] && good "$2 asks for no special rights" || bad "$2 has entitlements"
+    same "$2's special rights" "$(codesign -d --entitlements - --xml "$1" 2>/dev/null | plutil -convert json -o - - 2>/dev/null)" "${4:-}"
 }
-signed "$app" Yawn "$BUNDLE_ID"
+signed "$app" Yawn "$BUNDLE_ID" '{"com.apple.security.cs.disable-library-validation":true}'
 signed "$contents/MacOS/YawnHook" YawnHook "$BUNDLE_ID.hook"
 signed "$contents/MacOS/YawnHelper" YawnHelper "$HELPER_ID"
 # Yawn refuses to install any helper but the one whose SHA-256 is inside its own code.
@@ -150,6 +188,7 @@ while IFS= read -r -d '' file; do
         hit=$(LC_ALL=C grep -aoiF -f "$work/words" "$text" | first)
         [ -z "$hit" ] || { bad "$short contains \"$hit\""; leaks=1; break; }
     done
+    [ "$short" != Contents/Resources/Sparkle-license.txt ] || continue     # names its authors
     hit=$(LC_ALL=C grep -aoE "$email" "$file" | grep -vE '@[23]x\.' | first)
     [ -z "$hit" ] || { bad "$short contains an email address: $hit"; leaks=1; }
 done < <(find "$app" -type f -print0)

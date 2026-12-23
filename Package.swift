@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// Sparkle installs new versions of Yawn. Only scripts/make-app.sh asks for it, after fetching and checking it. Everything
+// else, "swift build" and the tests included, does without and downloads nothing.
+let updates = Context.environment["YAWN_UPDATES"] == "1"
+
 let package = Package(
     name: "Yawn",
     platforms: [.macOS(.v14)],
@@ -13,7 +17,8 @@ let package = Package(
         .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, battery and heat
         .executableTarget(name: "YawnHelper"),                       // root helper, installed with the user's password
         .target(name: "YawnUI", dependencies: ["YawnCore"]),         // menu bar, setup and settings
-        .executableTarget(name: "Yawn", dependencies: ["YawnCore", "YawnAgents", "YawnPower", "YawnUI", "YawnLink", "YawnMac"]),
+        .executableTarget(name: "Yawn", dependencies: ["YawnCore", "YawnAgents", "YawnPower", "YawnUI", "YawnLink", "YawnMac"] + (updates ? ["Sparkle"] : []),
+                          swiftSettings: updates ? [.define("UPDATES")] : []),
         .testTarget(name: "YawnCoreTests", dependencies: ["YawnCore"]),
         .testTarget(name: "YawnAgentsTests", dependencies: ["YawnAgents"]),
         .testTarget(name: "YawnPowerTests", dependencies: ["YawnPower"]),
@@ -21,5 +26,5 @@ let package = Package(
         .testTarget(name: "YawnMacTests", dependencies: ["YawnMac"]),
         .testTarget(name: "YawnUITests", dependencies: ["YawnUI"]),
         .testTarget(name: "YawnTests", dependencies: ["Yawn", "YawnLink", "YawnPower"]),
-    ]
+    ] + (updates ? [.binaryTarget(name: "Sparkle", path: ".build/sparkle/Sparkle.xcframework")] : [])
 )

@@ -52,7 +52,7 @@ jobs:
       - name: Pack the app and check the package
         if: ${{ !cancelled() }}
         run: |
-          scripts/make-release.sh
+          scripts/make-release.sh --test
           scripts/test-check-app.sh .build/package/Yawn.app
 
       # Uses a pretend Yawn and a pretend Applications folder.

@@ -1,8 +1,9 @@
 #!/bin/bash
 # Builds Yawn and packs it for GitHub Releases.
-#   scripts/make-release.sh
+#   scripts/make-release.sh [--test]
 # Makes .build/package/Yawn-<version>.zip, a .sha256 file beside it, and install.sh for that exact zip.
 # All three belong in a GitHub release tagged v<version>.
+# With --test the app may lack the key for updates. Never publish such a zip.
 # The same source and Xcode give the same zip, in any folder.
 set -euo pipefail
 
@@ -10,6 +11,7 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 source "$root/scripts/app.conf"
 out=$root/.build/package
 zip=Yawn-$VERSION.zip
+case $* in ""|--test) ;; *) echo "usage: scripts/make-release.sh [--test]" >&2; exit 2 ;; esac
 
 "$root/scripts/make-app.sh"
 
@@ -24,7 +26,7 @@ shasum -a 256 "$zip" > "$zip.sha256"
 sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(cut -d ' ' -f 1 "$zip.sha256")/" "$root/scripts/install.sh" > install.sh
 
 # The same checks again, on what people will really download.
-report=$("$root/scripts/check-app.sh" "$zip") || { echo "$report"; exit 1; }
+report=$("$root/scripts/check-app.sh" "$@" "$zip") || { echo "$report"; exit 1; }
 echo "Zip: ${report##*$'\n'}"
 echo "Packed $out/$zip"
 cat "$zip.sha256"
