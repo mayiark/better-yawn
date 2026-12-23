@@ -119,4 +119,16 @@ private struct Mac {
         mac.run(from: 2, until: 700) { t in [Mac.process(cpu: t * 0.006)] }
         #expect(mac.slept.isEmpty && mac.last.map(\.state) == [.working])
     }
+
+    /// Two chats in ChatGPT. The older one was left with an MCP question for hours. Closing the newer one doesn't bring it back.
+    @Test func closingAChatDoesNotReviveAnOlderOne() {
+        var mac = Mac()
+        var end = Mac.event("SessionEnd", 4700, .codex, session: "new")
+        end.idle = 400
+        mac.events = [Mac.event("UserPromptSubmit", 1, .codex, session: "old"), Mac.event("ToolRequest", 2, .codex, session: "old"),
+                      Mac.event("UserPromptSubmit", 4000, .codex, session: "new"), Mac.event("Stop", 4300, .codex, session: "new"), end]
+        // The process is busy while the new chat answers.
+        mac.run(until: 9000) { t in [Mac.process(.codex, cpu: min(max(0, t - 4000), 300) * 0.01)] }
+        #expect(stride(from: 4702.0, through: 9000, by: 2).allSatisfy(mac.slept.contains))
+    }
 }

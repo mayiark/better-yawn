@@ -30,6 +30,8 @@ struct SessionTracker {
     /// The session each command belongs to, by its process id. `left` is one that a closed session left running.
     private typealias Owner = (started: TimeInterval, session: String, left: Bool)
     private var owners: [pid_t: Owner] = [:]
+    /// When each process with sessions last had news of one, also if that one has ended since.
+    private var latest: [TimeInterval: TimeInterval] = [:]
     /// The commands that counted at the last look, by session. One that was given up on is no longer in here.
     private var counted: [String: [AgentProcess.Command]] = [:]
     /// When a session's last command ended, and how many did since its last event (`after`).
@@ -50,7 +52,10 @@ struct SessionTracker {
             let sorted = group.sorted { $0.awake < $1.awake }
             guard let last = sorted.last else { continue }
             let process = processes.first(where: last.isFrom)
-            if let process { covered.insert(process.pid) }
+            if let process {
+                covered.insert(process.pid)
+                latest[process.started] = max(last.awake, latest[process.started] ?? 0)
+            }
             let state = Self.replay(sorted)
             // Its program or chat has ended. A script may start the next one in a moment, so the usual wait goes on. Not if
             // it crashed in the middle of a turn. An hour is longer than anyone's wait.
@@ -134,7 +139,8 @@ struct SessionTracker {
             }
             let patience = item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
-            if running ?? 0 == 0, item.process.map({ newest[$0.pid] != session.id || quietTime($0.pid, busyAgent) > patience }) ?? true {
+            // That one may have been closed, which doesn't make it the work of another.
+            if running ?? 0 == 0, item.process.map({ item.last.awake < latest[$0.started] ?? 0 || quietTime($0.pid, busyAgent) > patience }) ?? true {
                 // A question stays, or its answer would be noticed late and the closed Mac might be asleep by then. A day is enough, and only while its agent runs.
                 if min(silent, clock.age(of: last)) > (session.question == nil || item.process == nil ? 2 : 24) * 3600 { continue }
                 // No event ever came to say the turn ended: Claude has none for some cases, and hooks can fail.
@@ -309,6 +315,7 @@ struct SessionTracker {
             next[limit] = load
         }
         loads = next
+        latest = latest.filter { started, _ in processes.contains { $0.started == started } }
         outputs = Dictionary(commands.map { command in
             (command.pid, outputs[command.pid].flatMap { $0.time == command.output ? $0 : nil } ?? (command.output, now))
         }, uniquingKeysWith: { $1 })
