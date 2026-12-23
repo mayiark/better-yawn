@@ -13,8 +13,8 @@ import YawnCore
 
     static func setup(_ page: SetupFlow.Page, _ steps: [SetupStep: StepState] = [:], looksAway: Bool = false, movesOn: Bool = false,
                       taken: Bool = false, inTerminal: Bool = false, isAdmin: Bool = true, shares: Bool? = nil,
-                      trouble: PhoneTrouble? = nil, isOff: Bool = false, scale: Double = 1) -> AnyView {
-        let order: [SetupFlow.Page] = [.password, .agents, .phone]
+                      trouble: PhoneTrouble? = nil, isOff: Bool = false, sleepTrouble: SleepTrouble? = nil, scale: Double = 1) -> AnyView {
+        let order: [SetupFlow.Page] = [.password, .sleep, .agents, .phone]
         var all: [SetupStep: StepState] = [:]
         let before = Set(order.prefix { $0 != page })
         if page != .welcome, page != .finish {
@@ -27,6 +27,8 @@ import YawnCore
         fake.sharesModel = shares
         fake.phoneTrouble = trouble
         fake.settings.enabled = !isOff
+        fake.sleepIsOffElsewhere = page == .sleep
+        fake.sleepTrouble = sleepTrouble
         let flow = SetupFlow(controller: fake, page: page)
         flow.isAdmin = isAdmin
         flow.showForPicture(looksAway: looksAway, movesOn: movesOn, stars: movesOn ? before.union([page]) : before)
@@ -47,6 +49,9 @@ import YawnCore
             Moment(picture: "wrongplace", view: setup(.password, [.keepAwake: .failed(wrongPlace)], scale: scale)),
             Moment(picture: "wrongsomehow", view: setup(.password, [.keepAwake: .failed("")], scale: scale)),
             Moment(picture: "noadmin", view: setup(.password, isAdmin: false, scale: scale)),
+            Moment(picture: "nosleep", view: setup(.sleep, scale: scale)),
+            Moment(picture: "nosleepagain", view: setup(.sleep, sleepTrouble: .offAgain, scale: scale)),
+            Moment(picture: "nosleepfailed", view: setup(.sleep, sleepTrouble: .failed, scale: scale)),
             Moment(picture: "both", view: setup(.agents, [.claude: .done, .codex: codex], scale: scale)),
             Moment(picture: "bothdone", view: setup(.agents, [.claude: .done, .codex: .done], movesOn: true, scale: scale)),
             Moment(picture: "claude", view: setup(.agents, [.claude: .done, .codex: .notNeeded], scale: scale)),

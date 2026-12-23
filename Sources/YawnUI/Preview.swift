@@ -21,7 +21,13 @@ import YawnCore
     var knowsSleepIsOff = false { didSet { sleepTrouble = nil } }
     var sleepTrouble: SleepTrouble?
     private(set) var sleepTurnedOn = 0
-    func turnSleepBackOn() async { sleepTurnedOn += 1; sleepIsOffElsewhere = false }
+    /// Why it stays off.
+    var sleepEnds: SleepTrouble?
+    func turnSleepBackOn() async {
+        sleepTurnedOn += 1
+        sleepTrouble = sleepEnds
+        if sleepEnds == nil { sleepIsOffElsewhere = false }
+    }
     /// What each `run` ends with, one after another. The last one repeats.
     var results: [SetupStep: [StepState]] = [:]
     var delay = Duration.seconds(1)

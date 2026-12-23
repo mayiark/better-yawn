@@ -6,6 +6,8 @@ enum SetupPicture: Hashable {
     /// macOS is asking for the password. Yawn looks away, and stays completely still.
     case asking
     case allowed, wrongPassword, notAllowed
+    /// Something else keeps the Mac awake, also with the lid closed.
+    case noSleep
     /// The agents this Mac has. Codex is only plugged in once it's approved.
     case agents(claude: Bool, codex: Bool, approved: Bool)
     case noAgents
@@ -200,6 +202,7 @@ struct SetupScene: View {
         case .allowed: [.x: 554, .y: 228, .size: 288, .tilt: -3, .left: 1, .right: 1, .boxY: 394, .check: 1]
         case .wrongPassword: [.x: 554, .y: 228, .size: 288, .tilt: 3, .right: 1, .boxY: 394, .lookX: -0.4, .lookY: 1]
         case .notAllowed: [.x: 554, .y: 228, .size: 288, .tilt: -2, .boxY: 394]
+        case .noSleep: [.x: 516, .y: 250, .size: 288, .tilt: 3, .left: 1, .right: 1, .laptop: 424, .lid: 0.15, .code: 0, .lookX: -0.5, .lookY: 0.6]
         case .agents(let claude, let codex, let approved): agents(claude ? true : nil, codex ? approved : nil)
         case .noAgents: agents(nil, nil)
         case .phone: [.x: 512, .y: 113, .size: 236, .tilt: 2, .laptop: 436, .lid: 1, .phoneY: 366]

@@ -98,3 +98,121 @@ import YawnCore
         }
     }
 }
+
+/// The same in setup, right after the password.
+@MainActor struct SleepInSetupTests {
+    private func setup(_ steps: [SetupStep: StepState] = [:], only: [AgentKind]? = nil) -> (FakeController, SetupFlow) {
+        let fake = FakeController(steps: steps)
+        fake.delay = .milliseconds(1)
+        fake.sleepIsOffElsewhere = true
+        return (fake, SetupFlow(controller: fake, pace: SetupFlowTests().quick, only: only))
+    }
+    private func wait(_ what: Comment, until done: () -> Bool) async throws { try await SetupFlowTests().wait(what, until: done) }
+
+    @Test(arguments: [true, false]) func comesAfterThePasswordAndGoesOn(turnsItOn: Bool) async throws {
+        let (fake, flow) = setup()
+        flow.start()
+        #expect(flow.page == .password && flow.pages == [.password, .sleep, .agents, .phone])
+        flow.enterPassword()
+        try await wait("the page") { flow.page == .sleep }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(flow.page == .sleep && fake.sleepTurnedOn == 0 && flow.stars == [.password], "it waits for an answer")
+        if turnsItOn { flow.turnSleepBackOn(); flow.turnSleepBackOn() } else { flow.leaveSleepOff() }
+        try await wait("goes on") { flow.page != .sleep }
+        #expect(flow.pages.count == 4, "the stars stay where they are")
+        try await wait("finishes") { flow.page == .finish }
+        #expect(fake.sleepTurnedOn == (turnsItOn ? 1 : 0) && fake.knowsSleepIsOff == !turnsItOn && fake.sleepIsOffElsewhere == !turnsItOn)
+        #expect(flow.stars == (turnsItOn ? [.password, .sleep, .agents, .phone] : [.password, .agents, .phone]))
+        #expect(fake.ran.count == 4, "no page came twice")
+    }
+
+    @Test func nobodyElseSeesIt() async throws {
+        for (off, known) in [(false, false), (true, true)] {
+            let (fake, flow) = setup()
+            fake.sleepIsOffElsewhere = off
+            fake.knowsSleepIsOff = known
+            flow.start()
+            #expect(flow.pages == [.password, .agents, .phone])
+            flow.enterPassword()
+            var pages: Set<SetupFlow.Page> = []
+            try await wait("finishes") { pages.insert(flow.page); return flow.page == .finish }
+            #expect(!pages.contains(.sleep) && flow.pages == [.password, .agents, .phone])
+        }
+    }
+
+    /// The button needs the helper. The menu still offers it.
+    @Test func notWithoutThePasswordAndNotWhenOnlyAnAgentIsConnectedAgain() async throws {
+        let (_, flow) = setup()
+        flow.start()
+        flow.skip()
+        #expect(flow.page == .agents)
+        let (_, again) = setup([.keepAwake: .done, .codex: .done, .phone: .done], only: [.claude])
+        again.start()
+        #expect(again.page == .agents && !again.pages.contains(.sleep))
+        try await wait("finishes") { again.page == .finish }
+    }
+
+    @Test(arguments: [SleepTrouble.offAgain, .failed]) func saysWhyItIsStillOff(trouble: SleepTrouble) async throws {
+        let (fake, flow) = setup([.keepAwake: .done])
+        var said: [String] = []
+        flow.announce = { said.append($0) }
+        fake.sleepEnds = trouble
+        flow.start()
+        #expect(flow.page == .sleep, "nothing else is missing before it")
+        for times in 1...2 {
+            flow.turnSleepBackOn()
+            try await wait("says so") { said.count == times }
+        }
+        let text = MenuWords.sleepIsOff(trouble).text
+        #expect(said == [text, text] && flow.page == .sleep)
+        #expect(Accessible.elements(SetupView(flow: flow, settled: true) {}).map(\.label).filter { !$0.isEmpty }
+            == ["Sleep is turned off on this Mac", text, "Turn sleep back on", "Leave it"])
+        flow.leaveSleepOff()
+        #expect(flow.page == .agents && fake.knowsSleepIsOff)
+        flow.close()
+    }
+
+    /// The page is already gone by then, so it comes once more, and setup goes on where it was.
+    @Test func comesBackIfAnotherAppTurnsItOffAgain() async throws {
+        let (fake, flow) = setup([.keepAwake: .done])
+        fake.results = [.codex: [.needsYou("Approve it.")], .phone: [.needsYou("")]]
+        flow.start()
+        flow.turnSleepBackOn()
+        try await wait("goes on") { flow.page == .agents }
+        #expect(flow.stars.contains(.sleep))
+        fake.sleepIsOffElsewhere = true
+        fake.sleepTrouble = .offAgain
+        flow.skip()
+        #expect(flow.page == .sleep)
+        #expect(!flow.stars.contains(.sleep))
+        flow.leaveSleepOff()
+        #expect(flow.page == .phone, "the agents were skipped, and stay skipped")
+        flow.skip()
+        #expect(flow.page == .finish)
+    }
+
+    /// The menu does the same, and setup may be open behind it.
+    @Test func goesOnIfItWasDoneInTheMenu() async throws {
+        let (fake, flow) = setup([.keepAwake: .done])
+        flow.start()
+        fake.sleepIsOffElsewhere = false
+        try await wait("goes on") { flow.page == .agents }
+        flow.close()
+    }
+
+    /// Someone who didn't want to enter it at first, and did on the last page.
+    @Test func comesAlsoAfterALatePassword() async throws {
+        let (fake, flow) = setup()
+        fake.results = [.phone: [.needsYou("")]]
+        flow.start()
+        flow.skip()
+        try await wait("the end") { flow.page == .finish }
+        #expect(flow.ending == .notAllowed)
+        flow.enterPassword()
+        try await wait("the page") { flow.page == .sleep }
+        flow.turnSleepBackOn()
+        try await wait("the iPhone is next") { flow.page == .phone }
+        #expect(!fake.sleepIsOffElsewhere)
+        flow.close()
+    }
+}

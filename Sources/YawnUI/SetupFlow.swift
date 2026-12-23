@@ -5,7 +5,12 @@ import YawnCore
 /// Walks through setup. It starts everything it can by itself, waits for the app's answer, and moves on when a page is
 /// done. Only the password waits for a button. Leaving a page cancels what it started.
 @MainActor @Observable final class SetupFlow {
-    enum Page: Hashable { case welcome, password, agents, phone, finish }
+    enum Page: Hashable {
+        case welcome, password
+        /// Only if something other than Yawn turned sleep off.
+        case sleep
+        case agents, phone, finish
+    }
 
     enum PhonePart: Int, CaseIterable { case add, automate, press }
 
@@ -66,6 +71,8 @@ import YawnCore
     @ObservationIgnored private var wasUpdate = false
     /// The user went back to one page from the last one, so that comes next again.
     @ObservationIgnored private var cameFromEnd = false
+    /// What comes after the page about sleep. Nil until that page came.
+    private var afterSleep: Page?
     /// `controller` waits for a new press, although the iPhone step was done before.
     @ObservationIgnored private var phoneIsOpen = false
 
@@ -118,8 +125,8 @@ import YawnCore
     /// The pages with a progress star.
     var pages: [Page] {
         if isPhoneAgain { return [] }
-        let all: [Page] = controller.steps[.phone] == .notNeeded ? [.password, .agents] : [.password, .agents, .phone]
-        return all.filter { $0 == page || !canWait($0) }
+        let all: [Page] = controller.steps[.phone] == .notNeeded ? [.password, .sleep, .agents] : [.password, .sleep, .agents, .phone]
+        return all.filter { $0 == page || !canWait($0) && ($0 != .sleep || isMissing(.sleep) || afterSleep != nil) }
     }
 
     /// What went wrong on this page.
@@ -128,7 +135,7 @@ import YawnCore
         case .password, .finish: [.keepAwake]
         case .agents: agents
         case .phone: [.phone]
-        case .welcome: []
+        case .welcome, .sleep: []
         }
         for step in steps { if case .failed(let text) = controller.steps[step] { return text } }
         return nil
@@ -142,7 +149,7 @@ import YawnCore
         let step: SetupStep? = switch page {
         case .agents: agents.first { if case .needsYou = controller.steps[$0] { true } else { false } }
         case .phone: .phone
-        case .welcome, .password, .finish: nil
+        case .welcome, .password, .sleep, .finish: nil
         }
         if let step, case .needsYou(let text) = controller.steps[step] { return text }
         return nil
@@ -162,7 +169,7 @@ import YawnCore
         if isPhoneAgain { watch(); return go(to: isDone(.keepAwake) ? .phone : .password) }
         for page in [Page.password, .agents, .phone] where !isMissing(page) { stars.insert(page) }
         watch()
-        go(to: page ?? next(after: .welcome))
+        if let page { go(to: page) } else { goOn(to: next(after: .welcome)) }
     }
 
     func enterPassword() {
@@ -190,6 +197,23 @@ import YawnCore
                 skip()
             }
         }
+    }
+
+    func turnSleepBackOn() {
+        guard page == .sleep, asking == nil else { return }
+        said = nil      // it may end the same way
+        asking = Task { [controller] in
+            await controller.turnSleepBackOn()
+            guard !Task.isCancelled else { return }
+            asking = nil
+            update()
+        }
+    }
+
+    func leaveSleepOff() {
+        guard page == .sleep, asking == nil else { return }
+        controller.knowsSleepIsOff = true
+        leave()
     }
 
     /// Runs what failed on this page again.
@@ -273,16 +297,17 @@ import YawnCore
 
     // MARK: - Moving on
 
-    /// An iPhone can't wake a Mac without the helper, so that page only comes after the password.
-    private func isNeeded(_ page: Page) -> Bool { isMissing(page) && (page != .phone || isDone(.keepAwake)) && !canWait(page) }
+    /// The helper wakes the Mac for an iPhone and turns sleep back on, so those pages only come after the password.
+    private func isNeeded(_ page: Page) -> Bool { isMissing(page) && (![.phone, .sleep].contains(page) || isDone(.keepAwake)) && !canWait(page) }
 
     private func canWait(_ page: Page) -> Bool {
-        isConnectAgain && isMissing(page) && (page == .phone || page == .password && controller.oldHelperWorks)
+        isConnectAgain && isMissing(page) && (page == .phone || page == .sleep || page == .password && controller.oldHelperWorks)
     }
 
     private func isMissing(_ page: Page) -> Bool {
         switch page {
         case .password: !isDone(.keepAwake) && controller.steps[.keepAwake] != .notNeeded
+        case .sleep: controller.sleepIsOffElsewhere && !controller.knowsSleepIsOff
         case .agents: !agentsAreDone
         case .phone: !isDone(.phone) && controller.steps[.phone] != .notNeeded
         case .welcome, .finish: true
@@ -304,9 +329,18 @@ import YawnCore
         if cameFromEnd {
             cameFromEnd = false
             closePhone()
-            return go(to: .finish)
+            return goOn(to: .finish)
         }
-        go(to: next(after: isLate && page == .password ? .agents : page))
+        if page == .sleep { return go(to: afterSleep ?? next(after: .password)) }
+        goOn(to: next(after: isLate && page == .password ? .agents : page))
+    }
+
+    /// The page about sleep comes first. Another app may turn it off again a little later, and then it comes once more.
+    private func goOn(to page: Page) {
+        guard isNeeded(.sleep) else { return go(to: page) }
+        afterSleep = page
+        stars.remove(.sleep)
+        go(to: .sleep)
     }
 
     private func go(to page: Page) {
@@ -341,7 +375,7 @@ import YawnCore
         case .phone:
             if isPhoneAgain { controller.setUpPhoneAgain(newKey: newKey == .wanted) }
             work.append(Task { [controller] in await controller.run(.phone) })
-        case .welcome, .password, .finish: break
+        case .welcome, .password, .sleep, .finish: break
         }
         update()
     }
@@ -364,7 +398,7 @@ import YawnCore
     }
 
     private func watch() {
-        withObservationTracking { _ = controller.steps } onChange: { [weak self] in
+        withObservationTracking { _ = (controller.steps, controller.sleepIsOffElsewhere) } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.closed else { return }
                 self.watch()
@@ -378,6 +412,9 @@ import YawnCore
         if page == .agents, !begun.isEmpty { connect() }       // one may turn up while another waits for its approval
         switch page {
         case .password where isDone(.keepAwake): finish("Yawn can keep your Mac awake.")
+        case .sleep where !controller.sleepIsOffElsewhere:
+            stars.insert(.sleep)
+            leave()
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
         case .phone where isDone(.phone): finish(PhoneWords.works)
         case .phone where controller.steps[.phone] == .notNeeded: leave()
@@ -385,7 +422,8 @@ import YawnCore
             newKey = .made
             show(.press, after: PhoneWords.newKeyMade)      // the iPhone has nothing to add, only to try
         default:
-            let news = problem.map { $0.isEmpty ? Self.failed : $0 } ?? (page == .agents ? request.map { "\(SetupView.approve) \($0)" } : nil)
+            let trouble = page == .sleep ? controller.sleepTrouble.map { MenuWords.sleepIsOff($0).text } : nil
+            let news = trouble ?? problem.map { $0.isEmpty ? Self.failed : $0 } ?? (page == .agents ? request.map { "\(SetupView.approve) \($0)" } : nil)
             if let news, news != said { announce(news) }
             said = news
         }

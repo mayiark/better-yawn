@@ -25,7 +25,7 @@ struct MenuCard: Equatable {
         (face, words) = controller.menuLook
         if controller.asksAboutSleep {
             main = .init(title: Self.sleepOn, press: turnSleepOn)
-            later = .init(title: "Leave it") { controller.knowsSleepIsOff = true }
+            later = .init(title: Self.leaveIt) { controller.knowsSleepIsOff = true }
         } else if controller.needsPassword {
             let problem = controller.passwordProblem
             // From another folder nothing would work.
@@ -45,7 +45,7 @@ struct MenuCard: Equatable {
         height = measured
     }
 
-    private static let sleepOn = "Turn sleep back on"
+    static let sleepOn = "Turn sleep back on", leaveIt = "Leave it"
 
     // MARK: Sizes
 

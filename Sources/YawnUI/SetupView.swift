@@ -63,6 +63,7 @@ struct SetupView: View {
         switch flow.page {
         case .welcome: return .welcome
         case .password: return flow.movesOn ? .allowed : flow.problem == nil ? .password : .wrongPassword
+        case .sleep: return .noSleep
         case .agents: return flow.agents.isEmpty ? .noAgents : .agents(claude: hasClaude, codex: hasCodex, approved: flow.agentsAreDone)
         case .phone: return flow.movesOn ? .phoneDone : flow.controller.phoneIsTaken ? .phoneTaken : .phone
         case .finish:
@@ -83,6 +84,7 @@ struct SetupView: View {
         case .phone: "phone \(flow.controller.phoneIsTaken) \(flow.problem != nil) \(flow.asksAboutNewKey)"
         // While Yawn looks away its old words stay.
         case .password: "password \(flow.problem != nil && !flow.movesOn)"
+        case .sleep: "sleep \(flow.controller.sleepTrouble as Any)"
         case .finish: "finish \(flow.ending)"
         case .welcome: "welcome"
         }
@@ -92,6 +94,7 @@ struct SetupView: View {
         switch flow.page {
         case .welcome: welcome
         case .password: password
+        case .sleep: sleep
         case .agents: agents
         case .phone: phone
         case .finish: if flow.ending == .notAllowed { notAllowed } else { notConnected }
@@ -127,6 +130,18 @@ struct SetupView: View {
                     main("Enter password") { flow.enterPassword() }
                     notNow
                 }
+            }
+        }
+    }
+
+    private var sleep: some View {
+        let words = MenuWords.sleepIsOff(flow.controller.sleepTrouble)
+        return Screen {
+            title(words.title)
+            text(words.text)
+            buttons(gap: 8) {
+                main(MenuCard.sleepOn) { flow.turnSleepBackOn() }
+                Button(MenuCard.leaveIt) { flow.leaveSleepOff() }.buttonStyle(QuietButton()).fixedSize()
             }
         }
     }
