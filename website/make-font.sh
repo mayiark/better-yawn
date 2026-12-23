@@ -5,7 +5,7 @@
 #   curl -Lo flex.ttf 'https://github.com/google/fonts/raw/fa826bb2a3e26df8c1bee99351fc0d039aeed7d2/ofl/googlesansflex/GoogleSansFlex%5BROND,opsz,slnt,wdth,wght%5D.ttf'
 #   ./make-font.sh flex.ttf
 set -euo pipefail
-letters='ABCDFGHIMOPSVWYabcdefghiklmnoprstuvwxy14,.'
+letters='ABCDFGHIMOPSTVWYabcdefghiklmnoprstuvwxy1247,.'
 echo "a9ac770798857d5e8ac593ced42b22e40a7c08cec98319f92b0eccc2783a77ba  $1" | shasum -a 256 -c -
 cut=$(mktemp)
 trap 'rm -f "$cut"' EXIT
