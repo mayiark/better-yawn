@@ -923,7 +923,7 @@ struct NoPhone: PhoneLinking {
 
     func openHelp(for step: SetupStep) {
         switch step {
-        case .keepAwake, .phone: break      // macOS's own password window or the code on the screen is all there is
+        case .keepAwake, .phone: break      // macOS's own password window or the iPhone's page is all there is
         case .claude: pieces.open(.claude)
         case .codex: pieces.open(.codex)
         }

@@ -4,7 +4,8 @@ import IOKit
 /// The secrets in a file that only this user can read.
 ///
 /// Not in the keychain: an app without a paid signature counts as a new app after every update, so macOS could ask for a
-/// password then. Little is lost, because the shortcut or the pairing file holds the same key, and it can only wake this Mac.
+/// password then. Little is lost, because the shortcut or the pairing file holds the same key, and
+/// nobody can open or run anything with it.
 struct FileStore: SecretStore {
     private struct Saved: Codable {
         let key, pass, mac: String

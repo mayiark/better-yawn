@@ -103,7 +103,7 @@ public struct YawnSettings: Codable, Equatable, Sendable {
     public var batteryFloor = 20
     public var heatLimit = Heat.serious
     public var graceMinutes = 5.0
-    /// How long a wake or an "I'm here" from the iPhone keeps the Mac awake by itself.
+    /// How long a wake from the iPhone keeps the Mac awake by itself.
     public var phoneMinutes = 5.0
     /// Whether Yawn pops up when an agent needs an answer.
     public var popsUp = true
