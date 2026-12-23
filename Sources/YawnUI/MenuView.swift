@@ -77,7 +77,7 @@ struct MenuCard: Equatable {
 
     // Both around the middle of a pillow that is 118 wide.
     @MainActor static func drawHeat(in context: GraphicsContext) {
-        Drop.draw(in: context.at(-37, -17))
+        Drop.draw(in: context.at(-42, -19))        // over the corner, or a thin strip of it shows beside the drop
         Drop.draw(in: context.at(-22, -30, scale: 0.72))
     }
 
@@ -87,6 +87,9 @@ struct MenuCard: Equatable {
         func box(_ x: Double, _ y: Double, _ width: Double, _ height: Double, _ corner: Double, _ color: Color) {
             c.fill(Path(roundedRect: .init(x: x, y: y, width: width, height: height), cornerRadius: corner), with: .color(color))
         }
+        // Its line, like the pillow's. On black it can't be seen.
+        box(85, 91, 30, 26, 11, .black)
+        box(1, 81, 100, 46, 16, .black)
         box(90, 96, 20, 16, 6, .white)
         box(6, 86, 90, 36, 11, .white)
         box(13, 93, 76, 22, 6, .black)
