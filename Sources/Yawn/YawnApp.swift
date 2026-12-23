@@ -57,10 +57,11 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
 @MainActor func quitYawn() { outsideMainQueue { NSApp.terminate(nil) } }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
-    private(set) lazy var controller = Controller(Launch.current == .demo ? .demo() : .real())
+    lazy var controller = Controller(Launch.current == .demo ? .demo() : .real())
     private var lock: InstanceLock?
     private var terminateSignal: (any DispatchSourceSignal)?
-    private var started = false, quitting = false, answered = false
+    var started = false
+    private var quitting = false, answered = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)   // no Dock icon, also outside an app bundle
@@ -116,10 +117,11 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         if HelperSleepBlocker.isAskingForPassword { return .terminateCancel }
         guard started else { return .terminateNow }
         guard !quitting else { return .terminateLater }
-        quitting = true
         // macOS gives a reason only when it is logging out, restarting or shutting down.
         let quitReason: AEKeyword = 0x7768_793F     // "why?"
         let macOSAsked = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: quitReason) != nil
+        if controller.updateCameTooLate(macOSAsked: macOSAsked) { return .terminateCancel }
+        quitting = true
         Task { await controller.stop(macIsShuttingDown: macOSAsked); answer() }
         // The helper lets go by itself as soon as Yawn is gone, so a stuck release must not block quitting.
         // The installer waits 10 seconds.

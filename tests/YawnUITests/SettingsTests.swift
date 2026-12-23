@@ -20,6 +20,18 @@ import YawnCore
         }
     }
 
+    @Test func theUpdateSwitchIsHiddenIfYawnCannotUpdateItself() throws {
+        let fake = FakeController()
+        let without = try Shots.render(SettingsView(controller: fake), .light).height
+        for state in [true, false] {
+            fake.updatesItself = state
+            #expect(try Shots.render(SettingsView(controller: fake), .light).height > without)
+        }
+        fake.updatesItself = nil
+        fake.accountCannotUpdate = true
+        #expect(try Shots.render(SettingsView(controller: fake), .light).height > without, "says why instead")
+    }
+
     @Test func aSmallScreenScrollsInsteadOfCuttingOff() throws {
         let view = SettingsView(controller: FakeController(), tallest: 500).environment(\.textScale, 1.3)
         #expect(NSHostingView(rootView: view).fittingSize.height == 500)

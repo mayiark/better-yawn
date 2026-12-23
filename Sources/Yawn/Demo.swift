@@ -9,7 +9,7 @@ extension Pieces {
         return Pieces(
             agents: story, hooks: DemoHooks(), installedAgents: { [.claude: .app, .codex: .app] }, sensors: story, blocker: DemoBlocker(story: story),
             phone: (DemoPhone(), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
-            login: DemoLoginItem(),
+            login: DemoLoginItem(), updates: DemoUpdates(),
             folder: FileManager.default.temporaryDirectory.appending(path: "yawn-demo-\(UUID().uuidString)"),
             sleepIsOff: { false },
             open: { print("Demo: would open \($0)") },
@@ -59,6 +59,13 @@ final class DemoLoginItem: LoginItem {
     func turnOn() { state = .on }
     func turnOff() { state = .off }
     func openSystemSettings() {}
+}
+
+/// There never is a new version.
+final class DemoUpdates: Updating {
+    var isOn = true, canInstall = true
+    func start(ready: @escaping (@escaping () -> Void) -> Void) {}
+    func forget() {}
 }
 
 /// "Installed" a few seconds after setup asks.

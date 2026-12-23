@@ -1,0 +1,140 @@
+import Foundation
+#if UPDATES
+import Sparkle
+#endif
+
+/// New versions of Yawn.
+@MainActor protocol Updating: AnyObject {
+    /// Off means Yawn doesn't even look for new versions. One that was already downloaded is thrown away.
+    var isOn: Bool { get set }
+    /// Whether this account may replace Yawn.
+    var canInstall: Bool { get }
+    /// `ready` is called when a new version was downloaded and checked. What it gets installs that version: it quits Yawn
+    /// and opens the new one. If Yawn didn't quit, it can be used again. Otherwise the version goes in when Yawn quits.
+    func start(ready: @escaping (_ install: @escaping () -> Void) -> Void)
+    /// Deletes what was downloaded.
+    func forget()
+}
+
+/// Nil without a public key in Info.plist. Then there are no updates, and no switch for them.
+@MainActor func realUpdates() -> (any Updating)? {
+    #if UPDATES
+    SparkleUpdates(.main)
+    #else
+    nil
+    #endif
+}
+
+/// Sparkle puts a new app in the place of the old one, so the folder counts too. Otherwise it would need an
+/// administrator's password every time.
+func canReplace(_ app: URL) -> Bool {
+    [app, app.deletingLastPathComponent()].allSatisfy { FileManager.default.isWritableFile(atPath: $0.path) }
+}
+
+#if UPDATES
+/// Sparkle finds, checks and installs them. The feed's address and the key are in Info.plist, see scripts/make-app.sh.
+@MainActor final class SparkleUpdates: NSObject, Updating, SPUUpdaterDelegate {
+    private let bundle: Bundle
+    private lazy var screens = NoScreens(keeps: { [unowned self] in isOn })
+    private lazy var updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: screens, delegate: self)
+    private var ready: (@escaping () -> Void) -> Void = { _ in }
+    /// Installs the version that waits, if there is one.
+    private var waiting: (() -> Void)?
+    /// A version waits that nobody wants any more.
+    private var isUnwanted = false
+
+    init?(_ bundle: Bundle) {
+        guard let key = bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String, !key.isEmpty else { return nil }
+        self.bundle = bundle
+    }
+
+    var isOn: Bool {
+        get { updater.automaticallyChecksForUpdates }
+        set {
+            updater.automaticallyChecksForUpdates = newValue
+            guard !newValue, let install = waiting else { return }
+            waiting = nil
+            isUnwanted = true
+            install()       // only ends Sparkle's work, because of `updaterShouldRelaunchApplication`
+        }
+    }
+
+    var canInstall: Bool { canReplace(bundle.bundleURL) }
+
+    func start(ready: @escaping (@escaping () -> Void) -> Void) {
+        self.ready = ready
+        do { try updater.start() } catch { NSLog("Yawn can't update itself: %@", error.localizedDescription) }
+    }
+
+    func forget() {
+        guard let id = bundle.bundleIdentifier else { return }
+        try? FileManager.default.removeItem(at: .cachesDirectory.appending(path: id))
+    }
+
+    /// True means Yawn chooses the moment.
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock install: @escaping () -> Void) -> Bool {
+        guard isOn else { isUnwanted = true; return false }
+        waiting = install
+        ready { [weak self] in self?.lookAfterwards(); install() }
+        return true
+    }
+
+    /// If not, Sparkle doesn't install now, but still would when Yawn quits.
+    func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool { isOn }
+
+    /// Sparkle only opens Yawn again if the new version went in, which it can't if its download was deleted meanwhile.
+    /// So something outside Yawn looks after Yawn has quit. It gives up if Yawn doesn't quit.
+    private func lookAfterwards() {
+        let look = Process()
+        look.executableURL = URL(filePath: "/bin/sh")
+        look.arguments = ["-c", """
+            tries=0
+            while kill -0 "$1"; do tries=$((tries + 1)); [ $tries -lt 10 ] || exit; sleep 1; done
+            sleep 10
+            ps -xo comm= | grep -qxF "$2" || open -g "$0"
+            """, bundle.bundlePath, "\(getpid())", bundle.executablePath ?? bundle.bundlePath]
+        look.standardError = FileHandle.nullDevice
+        try? look.run()
+    }
+
+    /// Sparkle only throws a version away when it is asked about it. With one waiting, looking for updates asks nobody
+    /// else, and `NoScreens` says no. Sparkle also remembers that no, which must not count once updates are on again.
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor check: SPUUpdateCheck, error: (any Error)?) {
+        waiting = nil
+        if isUnwanted {
+            isUnwanted = false
+            updater.checkForUpdatesInBackground()
+        } else {
+            UserDefaults.standard.removeObject(forKey: "SUSkippedVersion")
+        }
+    }
+}
+
+/// Sparkle's windows, none of which Yawn shows. What Sparkle can't do without asking is left for later.
+private final class NoScreens: NSObject, SPUUserDriver {
+    private let keeps: () -> Bool
+    init(keeps: @escaping () -> Bool) { self.keeps = keeps }
+
+    func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
+        reply(.init(automaticUpdateChecks: false, sendSystemProfile: false))
+    }
+    func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        reply(keeps() ? .dismiss : .skip)
+    }
+    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) { reply(.dismiss) }
+    func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) { acknowledgement() }
+    func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) { acknowledgement() }
+    func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) { acknowledgement() }
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {}
+    func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
+    func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) {}
+    func showDownloadInitiated(cancellation: @escaping () -> Void) {}
+    func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {}
+    func showDownloadDidReceiveData(ofLength length: UInt64) {}
+    func showDownloadDidStartExtractingUpdate() {}
+    func showExtractionReceivedProgress(_ progress: Double) {}
+    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {}
+    func dismissUpdateInstallation() {}
+}
+#endif

@@ -32,12 +32,24 @@ extension Pieces {
             blocker: RealBlocker(helper: helper),
             phone: phone.map { ($0.link, $0.shortcut) },
             login: RealLoginItem(),
+            updates: updates(at: Bundle.main.bundlePath, realUpdates),
+            isInUse: { HelperSleepBlocker.isAskingForPassword || isInUse(keyWindow: NSApp.keyWindow, windows: NSApp.windows) },
             folder: SavedFiles.folder,
             sleepIsOff: { MacSensor.sleepIsOff() },
             open: { open($0) },
             forgetPreferences: { UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID) },
             trashYawn: { try Trash.move(Bundle.main.bundleURL) },
             quit: quitYawn, surroundings: MacSurroundings())
+    }
+
+    /// Only in Applications. Anywhere else, every new version would ask again to be moved there.
+    @MainActor static func updates(at bundlePath: String, _ make: () -> (any Updating)?) -> (any Updating)? {
+        MoveToApplications.isNeeded(bundlePath: bundlePath) ? nil : make()
+    }
+
+    /// Setup and settings have a title bar. The open menu has the keyboard.
+    @MainActor static func isInUse(keyWindow: NSWindow?, windows: [NSWindow]) -> Bool {
+        keyWindow != nil || windows.contains { ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled) }
     }
 
     private static func phone() -> (link: PhoneLink, shortcut: URL)? {

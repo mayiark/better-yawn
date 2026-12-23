@@ -94,6 +94,11 @@ struct SettingsView: View {
                 }
             }
             switched("Open Yawn when your Mac starts", Binding { controller.opensAtLogin } set: { controller.opensAtLogin = $0 })
+            if let updates = controller.updatesItself {
+                switched("Update Yawn automatically", Binding { updates } set: { controller.updatesItself = $0 })
+            } else if controller.accountCannotUpdate {
+                Lines("Yawn can’t update itself from this account.", 13, 600, line: 17, width: column)
+            }
             Group {
                 heading("Let it sleep anyway when", 22).padding(EdgeInsets(top: 15, leading: 0, bottom: 2, trailing: 0))
                 choice("Battery drops to", \.batteryFloor, [10, 15, 20, 30, 40, 50]) { "\($0)%" }

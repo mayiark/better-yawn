@@ -187,6 +187,10 @@ public enum Removal: Equatable, Sendable {
     var settings: YawnSettings { get set }
     /// Whether macOS opens Yawn at login. Always what macOS says, because people can change it in System Settings too.
     var opensAtLogin: Bool { get set }
+    /// Whether Yawn installs new versions of itself. Nil if this copy can't.
+    var updatesItself: Bool? { get set }
+    /// Yawn would install new versions of itself, but this account may not change the app.
+    var accountCannotUpdate: Bool { get }
     var steps: [SetupStep: StepState] { get }
     /// The link behind the iPhone QR code, once there is one.
     var phoneLink: URL? { get }

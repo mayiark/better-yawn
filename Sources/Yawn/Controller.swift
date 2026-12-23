@@ -13,6 +13,10 @@ struct Pieces {
     /// Nil until there is a server and a shortcut to use.
     var phone: (link: any PhonePairing, shortcut: URL)?
     var login: any LoginItem
+    /// Nil if this copy can't update itself.
+    var updates: (any Updating)?
+    /// Whether one of Yawn's windows, its menu or the password window is open.
+    var isInUse: @MainActor () -> Bool = { false }
     var clock: any TimeKeeping = SystemClock()
     /// Holds everything Yawn saves.
     var folder: URL
@@ -91,6 +95,16 @@ struct NoPhone: PhoneLinking {
         }
     }
     private var loginIsOn = false
+    var updatesItself: Bool? {
+        get { updatesAreOn }
+        set {
+            guard !removed, let newValue, let updates = pieces.updates, updates.canInstall else { return }
+            updates.isOn = newValue
+            updatesAreOn = updates.isOn
+        }
+    }
+    private var updatesAreOn: Bool?
+    let accountCannotUpdate: Bool
     private(set) var removal = Removal.no
     var removingNeedsPassword: Bool { pieces.blocker.asksBeforeUninstall }
     /// Someone who did a step once doesn't need the welcome again, even if something stopped working.
@@ -109,6 +123,9 @@ struct NoPhone: PhoneLinking {
     /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var refreshed = false
+    @ObservationIgnored private var updating: Task<Void, Never>?
+    /// Yawn was just asked to quit for a new version.
+    @ObservationIgnored private var quitsForUpdate = false
     @ObservationIgnored private var removing: Task<Void, Never>?
     /// The user can't change their mind any more.
     @ObservationIgnored private var removed = false
@@ -124,6 +141,8 @@ struct NoPhone: PhoneLinking {
         self.pieces = pieces
         popUps = pieces.surroundings.map { PopUpKeeper(mac: $0, clock: pieces.clock) }
         steps = Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .waiting) })
+        accountCannotUpdate = pieces.updates?.canInstall == false
+        updatesAreOn = accountCannotUpdate ? nil : pieces.updates?.isOn
         coordinator = Coordinator(agents: pieces.agents, phone: pieces.phone?.link ?? NoPhone(), sensors: pieces.sensors,
                                   blocker: pieces.blocker, clock: pieces.clock, file: pieces.folder.appending(path: "state.json"))
     }
@@ -141,6 +160,7 @@ struct NoPhone: PhoneLinking {
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
         popUps?.start()
         await coordinator.start()
+        if !accountCannotUpdate { pieces.updates?.start { [weak self] in self?.update($0) } }
     }
 
     private func updatePopUp() {
@@ -210,6 +230,7 @@ struct NoPhone: PhoneLinking {
         await removing?.value       // half removed is worse than a moment later
         checker?.cancel()
         helperCheck?.cancel()
+        updating?.cancel()
         popUps?.stop()
         await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
     }
@@ -246,6 +267,37 @@ struct NoPhone: PhoneLinking {
         if pieces.login.state != .off { coordinator.loginItemWasSet = true }
         readLoginItem()
     }
+
+    // MARK: - Updating
+
+    /// Installs a new version once three looks in a row found nothing going on. If Yawn didn't quit, it tries again.
+    private func update(_ install: @escaping () -> Void) {
+        updating?.cancel()
+        updating = Task {
+            var quiet = 0
+            while true {
+                do { try await pieces.clock.sleep(20) } catch { return }
+                quitsForUpdate = false
+                quiet = mayUpdate ? quiet + 1 : 0
+                guard quiet == 3 else { continue }
+                quiet = 0
+                quitsForUpdate = true
+                install()
+            }
+        }
+    }
+
+    /// Nothing is going on that a restart of Yawn would disturb. Without any setup yet, the new version would open setup
+    /// by itself. `hold` includes the minutes after an agent stopped or the iPhone woke the Mac.
+    private var mayUpdate: Bool {
+        pieces.updates?.isOn == true && removal == .no && refreshed && hasBegunSetup
+            && running.values.allSatisfy { $0 == 0 } && !pieces.isInUse()
+            && [.allowSleep(.agentsDone), .allowSleep(.turnedOff)].contains(status.decision)
+            && status.questions.isEmpty && status.mac.lidClosedSince == nil
+    }
+
+    /// Yawn is asked to quit for a new version, but something began a moment ago. Logging out is never held up.
+    func updateCameTooLate(macOSAsked: Bool = false) -> Bool { !macOSAsked && quitsForUpdate && !mayUpdate }
 
     // MARK: - Setup
 
@@ -463,6 +515,7 @@ struct NoPhone: PhoneLinking {
         popUps?.stop()
         checker?.cancel()
         helperCheck?.cancel()
+        pieces.updates?.forget()
         do { if pieces.login.state != .off { try pieces.login.turnOff() } } catch {
             left.append("Remove Yawn in System Settings, under General > Login Items.")
         }

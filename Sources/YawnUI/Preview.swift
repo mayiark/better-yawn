@@ -7,6 +7,8 @@ import YawnCore
     var status: YawnStatus
     var settings = YawnSettings()
     var opensAtLogin = true
+    var updatesItself: Bool?
+    var accountCannotUpdate = false
     var steps: [SetupStep: StepState]
     var phoneLink: URL?
     var phoneIsPaired = false
