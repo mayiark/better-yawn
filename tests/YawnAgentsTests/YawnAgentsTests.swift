@@ -403,6 +403,25 @@ extension SessionTracker {
         #expect(Set(AgentEvent.read(from: box.paths.events).map(\.event.by)) == [nil, "one", "two"])
     }
 
+    /// npm and Homebrew delete the old Claude Code or Codex during an update, also while somebody works with it.
+    @Test(arguments: [(AgentKind.claude, "claude.exe"), (.codex, "codex")]) func anAgentIsStillThereAfterItsUpdate(agent: AgentKind, name: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-updated-\(UUID())"), program = folder.appending(path: name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.copyItem(at: Self.hook, to: program)        // any program will do
+        let run = Process()
+        run.executableURL = program; run.standardInput = Pipe()
+        try run.run()
+        kill(run.processIdentifier, SIGSTOP)                                // or it would end after 2 seconds
+        func found() -> AgentProcess? { ProcessSnapshot.now().first { $0.pid == run.processIdentifier } }
+        let before = found()
+        try FileManager.default.removeItem(at: folder)
+        let after = found()
+        kill(run.processIdentifier, SIGKILL); run.waitUntilExit()
+        #expect(before?.agent == agent && after?.agent == agent && after?.started == before?.started)
+        #expect(found() == nil)
+    }
+
     /// An event that lands in the middle of a look must not make its agent pass for one without hooks.
     @Test func eventInTheMiddleOfALook() async throws {
         let box = try Sandbox(); defer { box.remove() }

@@ -62,8 +62,9 @@ enum ProcessSnapshot {
 
     private static func path(of pid: pid_t) -> String {
         var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        return String(decoding: buffer.prefix(Int(max(0, length))), as: UTF8.self)
+        let length = Int(proc_pidpath(pid, &buffer, UInt32(buffer.count)))
+        // An update deletes the program's file while it runs. Then only the block still says how it was started.
+        return length > 0 ? String(decoding: buffer.prefix(length), as: UTF8.self) : withArguments(of: pid, path(in:)) ?? ""
     }
 
     /// `withEnded` adds the children it waited for until they ended.
@@ -117,15 +118,24 @@ enum ProcessSnapshot {
         }.max()
     }
 
-    /// Whether one of a program's arguments contains `text`. macOS only gives them together with the program's environment,
-    /// which may hold passwords. So nothing in there is made into text, and all of it is wiped right after.
-    static func hasArgument(_ text: String, _ pid: pid_t) -> Bool {
+    /// macOS only gives a program's arguments together with its environment, which may hold passwords. So nothing in there
+    /// but the path is made into text, and all of it is wiped right after. Nil if the program is gone.
+    private static func withArguments<Result>(of pid: pid_t, _ look: (UnsafeRawBufferPointer) -> Result) -> Result? {
         var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
-        guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 0 else { return false }
+        guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
         let block = UnsafeMutableRawBufferPointer.allocate(byteCount: size, alignment: 8)
         defer { memset_s(block.baseAddress!, block.count, 0, block.count); block.deallocate() }
-        guard sysctl(&name, 3, block.baseAddress!, &size, nil, 0) == 0 else { return false }
-        return hasArgument(text, in: UnsafeRawBufferPointer(rebasing: block.prefix(size)))
+        guard sysctl(&name, 3, block.baseAddress!, &size, nil, 0) == 0 else { return nil }
+        return look(UnsafeRawBufferPointer(rebasing: block.prefix(size)))
+    }
+
+    /// Whether one of a program's arguments contains `text`.
+    static func hasArgument(_ text: String, _ pid: pid_t) -> Bool { withArguments(of: pid) { hasArgument(text, in: $0) } ?? false }
+
+    /// The program's path, which comes after the number of arguments.
+    static func path(in block: UnsafeRawBufferPointer) -> String {
+        guard block.count > 4, let end = block[4...].firstIndex(of: 0) else { return "" }
+        return String(decoding: block[4..<end], as: UTF8.self)
     }
 
     /// The block has the number of arguments, the program's path, zeros up to a multiple of 8, the arguments, and then the

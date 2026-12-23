@@ -50,6 +50,17 @@ func mended(_ bytes: [UInt8]) -> [UInt8] {
     return result
 }
 
+/// How a program was started. An update deletes its file while it runs, and then macOS has no other path for it.
+/// The block also holds the program's environment, so only the path is read and all of it is wiped. As in ProcessSnapshot.
+func startedPath(_ pid: pid_t) -> String {
+    var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
+    guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return "" }
+    let block = UnsafeMutableRawBufferPointer.allocate(byteCount: size, alignment: 8)
+    defer { memset_s(block.baseAddress!, block.count, 0, block.count); block.deallocate() }
+    guard sysctl(&name, 3, block.baseAddress!, &size, nil, 0) == 0, size > 4, let end = block[4..<size].firstIndex(of: 0) else { return "" }
+    return String(decoding: block[4..<end], as: UTF8.self)
+}
+
 /// The agent that ran this hook, usually with a shell in between.
 func findAgent() -> (pid: pid_t, started: Double)? {
     var pid = getppid()
@@ -58,7 +69,7 @@ func findAgent() -> (pid: pid_t, started: Double)? {
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
         let length = Int(proc_pidpath(pid, &path, UInt32(path.count)))
-        let file = String(decoding: path.prefix(max(0, length)), as: UTF8.self)
+        let file = length > 0 ? String(decoding: path.prefix(length), as: UTF8.self) : startedPath(pid)
         // The same test as ProcessSnapshot.agent(at:).
         if ["/claude", "/claude.exe", "/.claude-wrapped", "/codex", "/.codex-wrapped"].contains(where: file.hasSuffix) || file.contains("/claude/versions/") {
             return (pid, Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)

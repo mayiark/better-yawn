@@ -32,6 +32,14 @@ import Testing
         #expect(has("wanted", block(count: 1, [String(repeating: "wante", count: 100_000) + "wanted", "PASSWORD=secret"])), "a long one")
     }
 
+    @Test func onlyThePathIsRead() {
+        func path(_ bytes: [UInt8]) -> String { bytes.withUnsafeBytes { ProcessSnapshot.path(in: $0) } }
+        #expect(path(block(count: 1, path: "/x/claude", ["claude", "PASSWORD=secret"])) == "/x/claude")
+        #expect(path(block(count: -1, path: "", ["claude"])) == "" && path([1, 0, 0, 0]) == "" && path([]) == "")
+        #expect(path(Array(repeating: 0xff, count: 40)) == "", "no end")
+        #expect(path([1, 0, 0, 0, 0xff, 0x2f, 0]) == "\u{fffd}/", "no text")
+    }
+
     /// The real thing, with two lengths of path.
     @Test(arguments: ["/bin/sh", "/bin/bash"]) func realPrograms(path: String) throws {
         let run = Process(), pipe = Pipe()
