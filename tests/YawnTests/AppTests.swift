@@ -1399,7 +1399,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         w.phone = phone
         w.hooks.fails = true
         try FileManager.default.createDirectory(at: w.folder, withIntermediateDirectories: true)
-        for name in ["iphone.json", "iphone-next.json", "messages.json", "events", "claude-settings.backup"] { try Data().write(to: w.folder.appending(path: name)) }
+        for name in ["iphone.json", "iphone-next.json", "messages.json", "server.txt", "events", "claude-settings.backup"] { try Data().write(to: w.folder.appending(path: name)) }
         await w.app.remove()
         #expect(try FileManager.default.contentsOfDirectory(atPath: w.folder.path) == ["claude-settings.backup"])
         guard case .left(let left) = w.app.removal else { Issue.record("nothing left?"); return }

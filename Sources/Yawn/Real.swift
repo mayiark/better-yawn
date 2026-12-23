@@ -40,6 +40,7 @@ extension Pieces {
             sensors: MacSensor(),
             blocker: RealBlocker(helper: helper),
             phone: phone.map { ($0.link, $0.shortcut) },
+            servers: phone?.link,
             ownShortcut: phone.flatMap { phone in
                 Bundle.main.url(forResource: "Wake Mac", withExtension: "xml").map { OwnShortcut(phone.link, template: $0, open: openInShortcuts) }
             },
@@ -188,6 +189,7 @@ struct RealLoginItem: LoginItem {
 }
 
 extension OwnShortcut: ShortcutMaking {}
+extension PhoneLink: ServerChoosing {}
 
 extension PhoneLink: PhonePairing {
     func makeKeys(new: Bool) async throws -> Bool { try await makeKeys(replacing: new) }

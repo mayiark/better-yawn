@@ -12,7 +12,7 @@ extension Pieces {
         return Pieces(
             agents: story, hooks: DemoHooks(installed: lastPage), installedAgents: { [.claude: .app, .codex: .app] }, sensors: story, blocker: DemoBlocker(story: story, installed: lastPage),
             phone: (DemoPhone(paired: iPhone, answersAfter: lastPage ? 12 : 40), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
-            ownShortcut: DemoShortcut(),
+            servers: DemoServers(), ownShortcut: DemoShortcut(),
             login: DemoLoginItem(), updates: DemoUpdates(),
             shareModel: { print("Demo: would send the Mac's model\($0 ? ", for the first time" : "")"); return true },
             folder: FileManager.default.temporaryDirectory.appending(path: "yawn-demo-\(UUID().uuidString)"),
@@ -102,6 +102,19 @@ final class DemoHooks: HookInstalling, @unchecked Sendable {
     func install(for agent: AgentKind) { lock.withLock { installed[agent] = installed[agent] ?? Date() } }
     func refresh() {}
     func uninstall(for agent: AgentKind) { lock.withLock { installed[agent] = nil } }
+}
+
+/// Every server answers, except one called "wrong".
+final class DemoServers: ServerChoosing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var own: URL?
+    var ownServer: URL? { lock.withLock { own } }
+    func server(at typed: String) async throws -> URL? {
+        try? await Task.sleep(for: .seconds(1))
+        if typed.contains("wrong") { throw ServerProblem.noAnswer }
+        return typed.isEmpty ? nil : URL(string: typed)
+    }
+    func use(_ server: URL?) { lock.withLock { own = server } }
 }
 
 /// "Added" a few seconds after setup asks.

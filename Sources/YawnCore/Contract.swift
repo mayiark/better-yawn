@@ -268,6 +268,11 @@ public enum PhoneTrouble: Sendable {
     func useCodeForPhone()
     /// When the iPhone last woke this Mac, since Yawn was opened.
     var lastPhonePress: Date? { get }
+    /// The user's own server, or empty for Yawn's. Nil if this copy can't choose.
+    var ownServer: String? { get }
+    /// Moves to the server at this address, or with nothing in it back to Yawn's, but only if one answers there. The iPhone
+    /// has to be set up again then. Otherwise nothing changes, and this says why.
+    func useServer(_ address: String) async -> ServerProblem?
     /// Whether an iPhone is set up: this Mac has its keys, and a press has arrived.
     var phoneIsPaired: Bool { get }
     /// Only while the iPhone may wake this Mac, and only once it has lasted a while. Also before the first press.

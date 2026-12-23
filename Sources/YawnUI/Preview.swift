@@ -22,6 +22,13 @@ import YawnCore
     private(set) var usedCode = 0
     func shortcutWasAdded() { phoneShortcut = .added }
     func useCodeForPhone() { usedCode += 1; shortcuts = [.code] }
+    var ownServer: String?
+    /// What the next address leads to.
+    var serverProblem: ServerProblem?
+    func useServer(_ address: String) async -> ServerProblem? {
+        if serverProblem == nil { ownServer = address; phoneIsPaired = false }
+        return serverProblem
+    }
     var phoneIsPaired = false
     var phoneTrouble: PhoneTrouble?
     var phoneIsTaken = false

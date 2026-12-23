@@ -16,6 +16,12 @@ struct SettingsView: View {
     @State private var needsPassword = true
     /// The tallest the window can be. Only the largest text on a small screen needs to scroll.
     var tallest = (NSScreen.main?.visibleFrame.height ?? 900) - 10
+    /// The user asked for the field.
+    @State var opensServer = false
+    /// What is in the field, if that isn't the server in use.
+    @State var newServer: String?
+    @State var serverProblem: ServerProblem?
+    @State private var triesServer = false
     @State private var stage = SettingsStage()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
@@ -50,12 +56,15 @@ struct SettingsView: View {
             SettingsScene(stage: stage, mood: mood, settings: controller.settings).frame(width: Self.picture)
         }
         .overlay(alignment: .bottomTrailing) {
-            Button("Remove Yawn…") { needsPassword = controller.removingNeedsPassword; asking = true }
-                .buttonStyle(QuietButton(size: 14))
-                .padding(EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 30))
-                .opacity(page == .settings ? 1 : 0)
-                .disabled(page != .settings)
-                .accessibilityHidden(page != .settings)
+            VStack(alignment: .trailing, spacing: 0) {
+                if offersServer, !showsServer { Button("Use your own server…") { opensServer = true } }
+                Button("Remove Yawn…") { needsPassword = controller.removingNeedsPassword; asking = true }
+            }
+            .buttonStyle(QuietButton(size: 14))
+            .padding(EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 30))
+            .opacity(page == .settings ? 1 : 0)
+            .disabled(page != .settings)
+            .accessibilityHidden(page != .settings)
         }
         .background(Sky(scheme).back)
         .foregroundStyle(Sky(scheme).text)
@@ -116,14 +125,66 @@ struct SettingsView: View {
                 Lines(Self.limits, 13, 600, line: 17, width: column).padding(.top, 3)
             }
             .modifier(Off(!limitsCount))
+            if showsServer, let server = controller.ownServer { serverRows(server) }
         }
         .padding(EdgeInsets(top: 44, leading: 0, bottom: 34, trailing: 0))
+    }
+
+    // MARK: - The server
+
+    /// Nearly nobody needs it, so there is only a link until they ask or have one.
+    private var showsServer: Bool { offersServer && (opensServer || controller.ownServer?.isEmpty == false) }
+    private var offersServer: Bool { controller.ownServer != nil && controller.steps[.phone] != .notNeeded }
+
+    @ViewBuilder private func serverRows(_ server: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            heading("Your own server", 22).frame(maxWidth: .infinity, alignment: .leading)
+            Link("How to make one", destination: Self.howTo).buttonStyle(QuietButton(size: 14))
+        }
+        .padding(.top, 9)
+        LineField(label: "Your own server", prompt: "https://", startsHere: opensServer, text: Binding { newServer ?? server } set: {
+            guard !triesServer, $0 != newServer ?? server else { return }
+            (newServer, serverProblem) = ($0 == server ? nil : $0, nil)
+        }, submit: useServer)
+        // There from the start for someone who just asked, or the window would grow with the first letter.
+        if newServer != nil || server.isEmpty {
+            HStack(spacing: 10) {
+                Lines(serverProblem?.text ?? (phoneIsOurs ? Self.addAgain : ""), 13, 600, line: 17, width: column - 152 * u)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                PillButton(words: triesServer ? "Trying…" : newServer?.isEmpty == true ? "Use Yawn’s" : "Use it", action: useServer)
+                    .modifier(Off(newServer == nil))
+                    .disabled(triesServer)
+            }
+            .padding(.top, 5)       // room for the line around the field
+        }
+    }
+
+    /// The part of the README about it.
+    static let howTo = URL(string: "https://github.com/starlit-sh/yawn#your-own-server")!
+    static let addAgain = "You’ll have to add Wake Mac to your iPhone again."
+
+    private func useServer() {
+        guard let address = newServer, !triesServer else { return }
+        triesServer = true
+        serverProblem = nil
+        Task {
+            let before = controller.ownServer
+            serverProblem = await controller.useServer(address)
+            triesServer = false
+            if let serverProblem {
+                return NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                            userInfo: [.announcement: serverProblem.text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            }
+            (newServer, opensServer) = (nil, false)
+            if controller.ownServer != before { YawnWindows.showSetup(controller, phoneAgain: true) }
+        }
     }
 
     private func fitting(_ content: some View) -> some View {
         ViewThatFits(in: .vertical) {
             content
             ScrollView(showsIndicators: false) { content.padding(.trailing, 12) }.padding(.trailing, -12)
+                .defaultScrollAnchor(opensServer ? .bottom : .top)
         }
         .frame(maxHeight: tallest)
         .fixedSize(horizontal: false, vertical: true)

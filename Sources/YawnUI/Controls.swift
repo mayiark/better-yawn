@@ -140,6 +140,43 @@ struct PillButton: View {
     }
 }
 
+/// A white field for one line of text, as high as the switches.
+struct LineField: View {
+    let label: String, prompt: String
+    /// The keyboard goes here at once.
+    var startsHere = false
+    @Binding var text: String
+    let submit: () -> Void
+    @Environment(\.textScale) private var u
+    @FocusState private var focused: Bool
+    /// Without `startsHere`, or the window would open with the keyboard in here.
+    @State private var isReady = false
+
+    var body: some View {
+        TextField(label, text: $text, prompt: Text(prompt).foregroundStyle(.black.opacity(0.4)))
+            .textFieldStyle(.plain)
+            .labelsHidden()
+            .font(.fat(13 * u, 600))
+            .foregroundStyle(.black)
+            .environment(\.colorScheme, .light)
+            .autocorrectionDisabled()
+            .focused($focused)
+            .onSubmit(submit)
+            .padding(.horizontal, 12 * u)
+            .frame(height: 26 * u)
+            .background(.white, in: Capsule(style: .circular))
+            .padding(4 * u)
+            .background(.black, in: Capsule(style: .circular))
+            .modifier(FocusLine(focused: focused))
+            .disabled(!isReady && !startsHere)
+            .task {
+                if startsHere { focused = true }
+                try? await Task.sleep(for: .seconds(0.3))
+                isReady = true
+            }
+    }
+}
+
 struct RowTitle: View {
     let words: String
     init(_ words: String) { self.words = words }

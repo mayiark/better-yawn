@@ -48,6 +48,18 @@ extension PhoneTrouble {
     }
 }
 
+extension ServerProblem {
+    var text: String {
+        switch self {
+        case .notAnAddress: "A server’s address looks like https://yawn-relay.example.workers.dev."
+        case .noAnswer: "No Yawn server answers there. A new one can take a few minutes."
+        case .offline: "Your Mac isn’t connected to the internet."
+        case .setupIsOpen: "Close the window “Set up Yawn” first."
+        case .notSaved: "macOS didn’t let Yawn save this. Restart your Mac, then try again."
+        }
+    }
+}
+
 extension SetupStep {
     /// For the steps about an agent.
     var agent: AgentKind { self == .claude ? .claude : .codex }

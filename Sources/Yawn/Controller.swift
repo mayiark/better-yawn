@@ -12,6 +12,8 @@ struct Pieces {
     var blocker: any RemovableBlocking
     /// Nil until there is a server and a shortcut to use.
     var phone: (link: any PhonePairing, shortcut: URL)?
+    /// Without it, there is only Yawn's server.
+    var servers: (any ServerChoosing)?
     /// Without it, the iPhone gets Wake Mac with the code.
     var ownShortcut: (any ShortcutMaking)?
     var login: any LoginItem
@@ -73,6 +75,15 @@ protocol PhonePairing: PhoneLinking {
 
 struct PhoneIsTaken: Error {}
 
+/// Which server passes the presses on. In both, nil is Yawn's.
+protocol ServerChoosing: Sendable {
+    var ownServer: URL? { get }
+    /// Throws a `ServerProblem` if no Yawn server answers at that address. Changes nothing.
+    func server(at typed: String) async throws -> URL?
+    /// The iPhone's keys go too.
+    func use(_ server: URL?) async throws
+}
+
 /// Makes Wake Mac with this Mac's keys inside. It becomes a file for a moment, and `clean` deletes that.
 protocol ShortcutMaking: Sendable {
     /// Opens it in Shortcuts. Answers whether there may be one already, and then `wasAdded` may not notice the new one.
@@ -108,6 +119,7 @@ struct NoPhone: PhoneLinking {
     private(set) var phoneLink: URL?
     private(set) var phoneShortcut: PhoneShortcut?
     var lastPhonePress: Date? { coordinator.lastPress }
+    private(set) var ownServer: String?
     private(set) var phoneIsPaired = false
     /// Also before the first press.
     private var hasPhoneKeys = false
@@ -215,6 +227,7 @@ struct NoPhone: PhoneLinking {
         steps = Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .waiting) })
         accountCannotUpdate = pieces.updates?.canInstall == false
         updatesAreOn = accountCannotUpdate ? nil : pieces.updates?.isOn
+        ownServer = pieces.servers.map { $0.ownServer?.absoluteString ?? "" }
         coordinator = Coordinator(agents: pieces.agents, phone: pieces.phone?.link ?? NoPhone(), sensors: pieces.sensors,
                                   blocker: pieces.blocker, clock: pieces.clock, file: pieces.folder.appending(path: "state.json"))
     }
@@ -847,6 +860,32 @@ struct NoPhone: PhoneLinking {
         show(.done, for: .phone)
     }
 
+    func useServer(_ address: String) async -> ServerProblem? {
+        guard let servers = pieces.servers else { return nil }
+        let server: URL?
+        do { server = try await servers.server(at: address) } catch { return error as? ServerProblem ?? .noAnswer }
+        guard removal == .no, server != servers.ownServer else { return nil }
+        forgetting?.cancel()        // it can take minutes, and all keys go now
+        await forgetting?.value
+        guard removal == .no else { return nil }
+        guard running[.phone, default: 0] == 0, !phoneStepIsOpen, forgetting == nil else { return .setupIsOpen }
+        phoneCheck?.cancel()
+        phoneCheck = nil
+        let moving = Task { do { try await servers.use(server); return true } catch { return false } }
+        forgetting = Task { _ = await moving.value }        // the iPhone step waits for this
+        let worked = await moving.value
+        forgetting = nil
+        if worked {
+            coordinator.forgetPhone()
+            coordinator.madePhoneKeys = false
+            (phoneShortcut, phoneIsTaken, keyIsMissing) = (nil, false, false)
+            ownServer = server?.absoluteString ?? ""
+        }
+        readPairing()
+        await checkSteps()
+        return worked ? nil : .notSaved
+    }
+
     /// Wake Mac was added in an earlier visit, and never pressed.
     private var lacksOnlyPress: Bool {
         pieces.ownShortcut != nil && pieces.phone?.link.isPaired == true && !coordinator.madePhoneKeys && !coordinator.heardFromPhone
@@ -964,7 +1003,7 @@ struct NoPhone: PhoneLinking {
 
         // The copies of the agents' settings are only worth keeping if something went wrong with them.
         // Yawn's own go either way, above all the iPhone's keys.
-        let own = ["state.json", "events", "iphone.json", "iphone-next.json", "messages.json"]
+        let own = ["state.json", "events", "iphone.json", "iphone-next.json", "messages.json", "server.txt"]
         let saved = hooksGone ? [pieces.folder] : own.map { pieces.folder.appending(path: $0) }
         saved.forEach { try? FileManager.default.removeItem(at: $0) }
         if FileManager.default.fileExists(atPath: pieces.folder.path) {

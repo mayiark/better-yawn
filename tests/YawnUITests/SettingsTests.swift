@@ -120,3 +120,51 @@ import YawnCore
         #expect(stage.looksAway > 0.97)
     }
 }
+
+@MainActor struct ServerRowTests {
+    private static let link = "Use your own server…", field = "Your own server", mine = "https://yawn.example.invalid"
+
+    private func read(_ fake: FakeController, opened: Bool = true, _ typed: String? = nil, _ problem: ServerProblem? = nil) -> [String] {
+        Accessible.elements(SettingsView(controller: fake, opensServer: opened, newServer: typed, serverProblem: problem)).map(\.label)
+    }
+
+    @Test func thereIsOnlyALinkUntilSomeoneAsks() throws {
+        let fake = FakeController(), without = try Shots.render(SettingsView(controller: fake), .light).height
+        #expect(!read(fake).contains(Self.link) && !read(fake).contains(Self.field), "this copy can't choose")
+        fake.ownServer = ""
+        #expect(read(fake, opened: false).contains(Self.link) && !read(fake, opened: false).contains(Self.field))
+        #expect(try Shots.render(SettingsView(controller: fake), .light).height == without)
+        #expect(!read(fake).contains(Self.link) && read(fake).contains(Self.field) && read(fake).contains("How to make one"))
+        fake.steps[.phone] = .notNeeded
+        #expect(!read(fake, opened: false).contains(Self.link) && !read(fake).contains(Self.field))
+    }
+
+    @Test func aServerInUseAlwaysShows() {
+        let fake = FakeController()
+        fake.ownServer = Self.mine
+        #expect(read(fake, opened: false).contains(Self.field) && !read(fake, opened: false).contains(Self.link))
+        #expect(!read(fake, opened: false).contains("Use it") && !read(fake, opened: false).contains("Use Yawn’s"))
+        #expect(read(fake, opened: false, "").contains("Use Yawn’s"))
+    }
+
+    @Test func saysWhatHappensToTheIPhone() {
+        let fake = FakeController()
+        fake.ownServer = ""
+        #expect(read(fake, Self.mine).contains("Use it") && !read(fake, Self.mine).contains(SettingsView.addAgain), "there is nothing on the iPhone yet")
+        fake.phoneIsPaired = true
+        #expect(read(fake, Self.mine).contains(SettingsView.addAgain))
+    }
+
+    @Test(arguments: [ServerProblem.notAnAddress, .noAnswer, .offline, .setupIsOpen, .notSaved]) func saysWhyNot(problem: ServerProblem) {
+        let fake = FakeController(steps: [.phone: .done])
+        fake.ownServer = ""
+        fake.phoneIsPaired = true
+        #expect(read(fake, Self.mine, problem).contains(problem.text))
+        func size(_ typed: String?, _ problem: ServerProblem?) -> CGSize {
+            NSHostingView(rootView: SettingsView(controller: fake, opensServer: true, newServer: typed, serverProblem: problem)).fittingSize
+        }
+        let empty = size(nil, nil)
+        #expect(size(Self.mine, nil) == empty, "or the field could lose the keyboard on a small screen")
+        #expect(size(Self.mine, problem).width == empty.width && (0...20).contains(size(Self.mine, problem).height - empty.height), "at most three lines")
+    }
+}
