@@ -244,14 +244,14 @@ def show_status(s, body):
     def say(name, pattern):
         return s.lookup(name.title(), words, s.replace(name, full, f"^.*?{pattern}.*$", f"{name}=$1"))
 
-    awake = say("awake", '"awake":(true|false)')
+    awake = s.write("Awake text", say("awake", '"awake":(true|false)'))   # only a text can be compared, see `send_wake`
     battery = s.replace("Battery", full, r'^.*?"battery":([0-9?]+).*$', "$1")
     charging = say("charging", '"charging":(true|false)')
     s.set("Rest", s.write("Working", say("agents", r'"agents":\[([^\]]*)\]'), say("slept", '"lastSleep":"([A-Za-z]+)"')))
     with s.when(awake, "is", STATUS["awake=false"]):
         s.set_text("Rest", CANT_STAY)
-    s.add("notification", WFNotificationActionTitle=text(awake), WFNotificationActionSound=False,
-          WFNotificationActionBody=text("Battery ", battery, "%", charging, ". ", named("Rest")))
+    s.add("alert", WFAlertActionTitle=text(awake), WFAlertActionCancelButtonShown=False,
+          WFAlertActionMessage=text("Battery ", battery, "%", charging, ". ", named("Rest")))
 
 
 def wake_mac(name):
@@ -277,10 +277,11 @@ def wake_mac(name):
         has_file.otherwise()
         s.set_text("Problem", NOT_PAIRED)
 
+    # Both are empty when someone presses the button. Asking for the app itself then stops the shortcut with an error,
+    # because no app was opened. Inside a text it's just empty.
     s.set_text("Quiet", "no")
-    for started_by in (OPENED_APP, SHORTCUT_INPUT):  # both are empty when someone presses the button
-        with s.when(started_by, "has value"):
-            s.set_text("Quiet", "yes")
+    with s.when(s.write("Started by", "Started by:", OPENED_APP, SHORTCUT_INPUT), "is not", "Started by:"):
+        s.set_text("Quiet", "yes")
     with s.when(named("Problem"), "is", "none") as worked:
         with s.when(named("Quiet"), "is", "no"):
             show_status(s, named("Reply body"))
@@ -321,7 +322,9 @@ def send_wake(s, url, key, relay_pass, region, lane):
             reason = s.lookup("Reason", s.dictionary("Reasons", {"error=" + k: v for k, v in ERRORS.items()}),
                               "error=", s.lookup("Error", answer, "error"))
             with s.when(reason, "has value"):
-                s.set("Problem", reason)
+                # As text, like everywhere else. If one value a variable can get comes straight from a dictionary, Shortcuts
+                # doesn't know its kind, and every "is" with that variable stops with an error.
+                s.set_text("Problem", reason)
 
 
 def phone_check(name):

@@ -4,6 +4,7 @@
 
 Each step copies how Apple's own code behaves where that could be checked: numbers become text in the phone's
 own digits, a missing key gives nothing, and reading a page that isn't JSON as a dictionary stops the shortcut.
+What an If can't ask was measured with small test shortcuts and `shortcuts run` on a Mac, see NO_VALUE.
 """
 import hashlib
 import importlib.util
@@ -42,6 +43,12 @@ def proof(key, message):
 
 class Stopped(Exception):
     """Shortcuts shows its own error and gives up."""
+
+
+# What Shortcuts says when an If asks for something it can't know. That happens in two cases, also through a variable:
+#   "has any value" about the app that started the automation, when no app did
+#   "is" or "is not" about a value straight from a dictionary. Inside a text, both are fine.
+NO_VALUE = "Please choose a value for each parameter in this action"
 
 
 class Phone:
@@ -96,6 +103,26 @@ class Phone:
             at = start + 1
         return out + units[at * 2:].decode("utf-16-le")
 
+    def sources(self, v, seen=()):
+        """Where a variable's value can come from, anywhere in the shortcut: the names of actions, or "TriggerOutput"."""
+        if v["Type"] == "ActionOutput":
+            return {a["WFWorkflowActionIdentifier"] for a in self.actions if a["WFWorkflowActionParameters"].get("UUID") == v["OutputUUID"]}
+        if v["Type"] != "Variable":
+            return {v["Type"]}
+        name, found = v["VariableName"], set()
+        for a in self.actions if name not in seen else []:
+            p = a["WFWorkflowActionParameters"]
+            if a["WFWorkflowActionIdentifier"].endswith(".setvariable") and p["WFVariableName"] == name:
+                found |= self.sources(p["WFInput"]["Value"], (*seen, name))
+        return found
+
+    def cant_ask(self, p):
+        """Whether this If can stop the shortcut."""
+        sources = self.sources(p["WFInput"]["Variable"]["Value"])
+        if p["WFCondition"] == 100:
+            return "TriggerOutput" in sources
+        return "is.workflow.actions.getvalueforkey" in sources
+
     @staticmethod
     def dictionary(value):
         if isinstance(value, dict):
@@ -137,6 +164,8 @@ class Phone:
         if p["WFControlFlowMode"] == 2:
             return i + 1
         value = self.value(p["WFInput"]["Variable"])
+        if self.cant_ask(p) and (value is None or p["WFCondition"] != 100):
+            raise Stopped(NO_VALUE)
         wanted = self.value(p.get("WFConditionalActionString"))
         true = {4: lambda: self.as_text(value) == self.as_text(wanted), 5: lambda: self.as_text(value) != self.as_text(wanted),
                 100: lambda: value is not None}[p["WFCondition"]]()
@@ -149,7 +178,7 @@ class Phone:
     def do_date(self, p): return NOW
     def do_format_date(self, p): return p["WFDate"].strftime("%Y%m%dT%H%M%S437+0000")
     def do_number_random(self, p): return self.random.randint(p["WFRandomNumberMinimum"], p["WFRandomNumberMaximum"])
-    def do_alert(self, p): self.shown.append(("alert", p["WFAlertActionTitle"], p["WFAlertActionMessage"]))
+    def do_alert(self, p): self.shown.append(("alert", self.as_text(p["WFAlertActionTitle"]), p["WFAlertActionMessage"]))
     def do_showresult(self, p): self.shown.append(("result", p["Text"]))
     def do_notification(self, p): self.shown.append(("note", self.as_text(p["WFNotificationActionTitle"]), p["WFNotificationActionBody"]))
 
@@ -214,7 +243,7 @@ def press(server=None, name="Wake Mac", **phone):
 
 class WakeTests(unittest.TestCase):
     def test_success_shows_one_short_status(self):
-        self.assertEqual(press().shown, [("note", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
+        self.assertEqual(press().shown, [("alert", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
 
     def test_every_status(self):
         for agents, words in [([], "No agents are working."), (["claude"], "Claude Code is working."), (["codex"], "Codex is working.")]:
@@ -228,11 +257,11 @@ class WakeTests(unittest.TestCase):
 
     def test_an_unknown_reason_is_not_shown(self):
         self.assertEqual(press(Relay({**AWAKE, "lastSleep": "somethingNew"})).shown,
-                         [("note", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
+                         [("alert", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
 
     def test_not_staying_awake_says_what_to_do(self):
         self.assertEqual(press(Relay({**AWAKE, "awake": False, "battery": 8, "charging": False})).shown,
-                         [("note", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
+                         [("alert", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
 
     def test_little_happens_before_the_request(self):
         for phone in (press(), press(opened="Claude")):
@@ -310,6 +339,62 @@ class AutomationTests(unittest.TestCase):
     def test_opening_the_app_often_stays_quiet(self):
         for phone in self.quiet_runs(Relay(error="rate_limited")):
             self.assertEqual(phone.shown, [])
+
+
+class IfTests(unittest.TestCase):
+    """The pretend iPhone must stop where a real one does, or mistakes like these go unnoticed."""
+
+    def run_if(self, build, test, *value, **phone):
+        s = make.Shortcut("test")
+        with s.when(build(s), test, *value) as block:
+            s.add("showresult", Text="yes")
+            block.otherwise()
+            s.add("showresult", Text="no")
+        return Phone(s.workflow(), **phone).run().shown[0][1]
+
+    def stops(self, *arguments, **phone):
+        with self.assertRaisesRegex(Stopped, NO_VALUE):
+            self.run_if(*arguments, **phone)
+
+    @staticmethod
+    def kept(*values):
+        """A variable that gets each of these values, one after the other."""
+        def build(s):
+            for value in values:
+                s.set("Kept", value(s))
+            return make.named("Kept")
+        return build
+
+    def test_asking_for_the_app_when_none_was_opened(self):
+        app = lambda s: make.OPENED_APP
+        for build in (app, self.kept(app)):
+            self.stops(build, "has value")
+            self.assertEqual(self.run_if(build, "has value", opened="Claude"), "yes")
+        self.assertEqual(self.run_if(lambda s: s.write("Text", "By:", make.OPENED_APP), "is", "By:"), "yes")
+
+    def test_comparing_a_value_from_a_dictionary(self):
+        found = lambda s: s.lookup("Found", s.dictionary("Table", {"a": "1"}), "a")
+        plain = lambda s: s.write("Plain", "1")
+        def copied(s):
+            s.set("First", found(s))
+            return make.named("First")
+        for build in (found, self.kept(found), self.kept(found, plain), self.kept(plain, found), self.kept(copied)):
+            for test in ("is", "is not"):
+                self.stops(build, test, "1")
+            self.assertEqual(self.run_if(build, "has value"), "yes")
+        self.assertEqual(self.run_if(lambda s: s.write("Text", found(s)), "is", "1"), "yes")
+
+    def test_no_shortcut_asks_either(self):
+        for name, build in make.SHORTCUTS.items():     # also the parts that no other test reaches
+            phone = Phone(build(name))
+            ifs = [a["WFWorkflowActionParameters"] for a in phone.actions if a["WFWorkflowActionIdentifier"].endswith(".conditional")]
+            wrong = [self.describe(p) for p in ifs if p["WFControlFlowMode"] == 0 and phone.cant_ask(p)]
+            self.assertEqual(wrong, [], name)
+
+    @staticmethod
+    def describe(p):
+        v = p["WFInput"]["Variable"]["Value"]
+        return v.get("VariableName") or v.get("OutputName") or v["Type"]
 
 
 class FileTests(unittest.TestCase):
