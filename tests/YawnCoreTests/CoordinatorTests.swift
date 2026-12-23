@@ -283,6 +283,84 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.decision == .hold(.phoneInUse))
     }
 
+    /// What the iPhone gets to hear, once it does.
+    @MainActor private final class Press {
+        var reply: PhoneReply?
+        init(_ w: World) async {
+            let ask = w.phone.ask, press = PhoneEvent.wake(w.clock.now)
+            Task { reply = await ask?(press) }
+            await w.settle()
+        }
+    }
+
+    /// macOS has begun to fall asleep, and nobody can say whether the hold still stops that. So the iPhone hears nothing yet.
+    @Test func aPressWhileTheMacFallsAsleepIsAnsweredOnceItIsSure() async {
+        let w = await World()
+        w.blocker.ignoresSleep = true
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        await w.wait(3)
+        let first = await Press(w)
+        #expect(w.blocker.calls.last == .block && first.reply == nil)
+        await w.wait(3)
+        let second = await Press(w)
+        await w.wait(1)
+        #expect(first.reply == nil && second.reply == nil)
+        await w.wait(1)
+        #expect(first.reply?.awake == true && second.reply?.awake == true, "the second one doesn't start the wait again")
+        #expect(await Press(w).reply?.awake == true, "and a third one doesn't wait at all")
+        #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    /// It fell asleep all the same. Back soon enough, it is held awake again before it says so. Much later the press is over.
+    @Test(arguments: [10.0, 3600]) func aPressThatCameTooLateToStopTheSleep(asleep: Double) async {
+        let w = await World()
+        w.blocker.ignoresSleep = true
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        await w.wait(3)
+        let press = await Press(w)
+        await w.wait(1)
+        w.blocker.calls = []
+        w.clock.nap(asleep)
+        await w.settle()
+        #expect(press.reply?.awake == (asleep < 60))
+        #expect(w.blocker.calls.contains(.block) == (asleep < 60))
+        if asleep < 60 { #expect(await Press(w).reply?.awake == true, "pressed again after the wake") }
+    }
+
+    /// Only a press right after Yawn sent the Mac to sleep waits. No time passes in any of these.
+    @Test(arguments: ["asleep", "agent works", "agent works, lid open", "lid open", "never asked", "long ago", "lid opened"])
+    func everyOtherPressIsAnsweredAtOnce(when: String) async {
+        let w = await World()
+        switch when {
+        case "asleep": await w.workWithLidClosed(); await w.agent(nil)
+        case "agent works": await w.workWithLidClosed()
+        case "agent works, lid open": await w.agent(.working)
+        case "never asked": await w.lid(closed: true)
+        case "long ago", "lid opened":
+            w.blocker.ignoresSleep = true
+            await w.workWithLidClosed()
+            await w.agent(nil)
+            if when == "lid opened" { await w.wait(3); await w.lid(closed: false) } else { await w.wait(200) }
+        default: break
+        }
+        #expect((w.blocker.count(.sleep) > 0) == ["asleep", "long ago", "lid opened"].contains(when))
+        let began = w.clock.steady, press = await Press(w)
+        #expect(press.reply?.awake == true && w.clock.steady == began)
+    }
+
+    /// A refused press has nothing to promise, so it doesn't wait either.
+    @Test func aRefusedPressWhileTheMacFallsAsleepIsAnsweredAtOnce() async {
+        let w = await World()
+        w.blocker.ignoresSleep = true
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        await w.wait(3)
+        w.blocker.refuses = true
+        #expect(await Press(w).reply?.awake == false)
+    }
+
     @Test func theConnectionIsTestedBeforeSleepButNeverHoldsItUp() async {
         let w = await World()
         w.phone.input.yield(.connected(true))

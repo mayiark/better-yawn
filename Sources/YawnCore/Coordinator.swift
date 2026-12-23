@@ -116,6 +116,10 @@ public struct SystemClock: TimeKeeping {
     /// not stay awake in a bag because an agent never finished. It holds again once someone is back at the Mac, or
     /// uses the iPhone.
     @ObservationIgnored private var sleptAnyway: Double?
+    /// When macOS was last asked to sleep, until something holds the Mac awake again.
+    @ObservationIgnored private var askedToSleep: (at: Double, asleep: Double)?
+    /// Before this, the Mac may still fall asleep although it is held awake.
+    @ObservationIgnored private var sureAt = -Double.infinity
     @ObservationIgnored private var lastCheck = -Double.infinity
     @ObservationIgnored private var screenOn: Double?       // since when
     @ObservationIgnored private var asleepAtLastCheck = 0.0
@@ -166,6 +170,8 @@ public struct SystemClock: TimeKeeping {
     private static let blind = "Yawn can't see your agents any more. Reopen Yawn."
     /// macOS may take up to 30 s to fall asleep, because it waits for slow apps.
     private static let timeToFallAsleep = 40.0
+    /// Once macOS has begun to fall asleep, a new hold may come too late to stop it. After this long it usually did.
+    private static let timeToBeSure = 5.0
     /// Heat often jumps for a moment when the lid closes. Only heat that lasts counts, unless it is critical.
     private static let heatMustLast = 60.0
     /// On battery with the lid closed, there is no point in waiting longer for an iPhone that can't get through.
@@ -335,6 +341,13 @@ public struct SystemClock: TimeKeeping {
     private func reply(to event: PhoneEvent) async -> PhoneReply {
         if !quitting { heard(event) }
         while let worker { await worker.value }     // so it never promises a hold that then fails
+        if clock.steady < sureAt, mac?.lidClosedSince != nil {
+            let before = clock.timeAsleep
+            try? await clock.sleep(sureAt - clock.steady)
+            // It did fall asleep, but nobody chose that during the hold. If it is back in time, the press still counts.
+            if clock.timeAsleep - before >= 1 { noticeSleep(); sleptAnyway = nil; act() }
+            while let worker { await worker.value }
+        }
         let decision = refresh()
         var reply = PhoneReply(battery: status.mac.batteryPercent, charging: !status.mac.onBattery,
                                agents: status.workingAgents, lastSleep: saved.lastSleep)
@@ -477,6 +490,10 @@ public struct SystemClock: TimeKeeping {
                                                                      reason: "Keeping the Mac awake")
         do {
             try await blocker.setBlocked(true)
+            if let asked = askedToSleep, clock.steady - asked.at < Self.timeToFallAsleep, clock.timeAsleep - asked.asleep < 1 {
+                sureAt = clock.steady + Self.timeToBeSure
+            }
+            askedToSleep = nil
             if gaveUp { gaveUp = false; changed = true }
             // Someone is back and the work goes on, so why the Mac slept is old news.
             if isNew, mac != nil, mac?.lidClosedSince == nil { saved.lastSleep = nil }
@@ -576,7 +593,10 @@ public struct SystemClock: TimeKeeping {
             if delay > 0 { try? await clock.sleep(delay) }
             var tries = 0
             while stillAwake() {
-                if await sensors.lidIsClosed(), !Task.isCancelled { try? await blocker.sleepNow() }
+                if await sensors.lidIsClosed(), !Task.isCancelled {
+                    askedToSleep = (clock.steady, clock.timeAsleep)
+                    try? await blocker.sleepNow()
+                }
                 if quitting { return }
                 tries += 1
                 if gaveUp, !Task.isCancelled { sleeper = nil; return }  // holding is tried again first
