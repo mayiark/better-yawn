@@ -19,9 +19,9 @@ extension MenuWords {
 
 extension YawnControlling {
     /// Problems, a missing password and what Yawn does itself come first. An old helper only means that the button needs the
-    /// password.
+    /// password. That the closed Mac didn't go to sleep is no other problem, but what comes of it.
     var sleepIsOffNow: Bool {
-        guard !needsPassword || oldHelperWorks && passwordProblem == nil, status.problem == nil, case .allowSleep = status.decision else { return false }
+        guard !needsPassword || oldHelperWorks && passwordProblem == nil, status.isFineBesidesSleep, case .allowSleep = status.decision else { return false }
         return sleepIsOffElsewhere
     }
 

@@ -257,6 +257,12 @@ public struct SystemClock: TimeKeeping {
         act()
     }
 
+    /// The user turned on again what kept the closed Mac awake.
+    public func sleepIsBack() {
+        problems[.sleep] = nil
+        refresh()
+    }
+
     /// Call before quitting and wait for it. Gives sleep back to macOS.
     /// False means the blocker never confirmed it, so its own 15 s limit has to do it.
     /// With the lid closed it also asks for sleep, except while the Mac is shutting down.
@@ -639,7 +645,7 @@ public struct SystemClock: TimeKeeping {
                 if gaveUp, !Task.isCancelled { sleeper = nil; return }  // holding is tried again first
                 if stillAwake() { try? await clock.sleep(tries < 3 ? Self.timeToFallAsleep : 600) }
                 if stillAwake() {
-                    problems[.sleep] = "Your Mac stayed awake with the lid closed. Another app may be keeping it awake."
+                    problems[.sleep] = YawnStatus.stayedAwake
                     refresh()
                 }
             }
@@ -728,6 +734,12 @@ public struct SystemClock: TimeKeeping {
 
     /// What can go wrong, most important first.
     private enum Part: CaseIterable { case sensors, release, hold, sleep, agents, saving }
+}
+
+extension YawnStatus {
+    static let stayedAwake = "Your Mac stayed awake with the lid closed. Another app may be keeping it awake."
+    /// Nothing went wrong, except perhaps that the closed Mac didn't go to sleep.
+    public var isFineBesidesSleep: Bool { problem == nil || problem == Self.stayedAwake }
 }
 
 private extension Decision {

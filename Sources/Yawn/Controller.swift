@@ -278,7 +278,7 @@ struct NoPhone: PhoneLinking {
         if stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex) { return .setup }
         let gone = Self.agents.filter { steps[$0] == .waiting && lost.contains($0) && isLost($0, $1) }.map(\.1)
         if !gone.isEmpty { return .connection(gone) }
-        if case .allowSleep = status.decision, status.problem == nil, sleepStaysOff, sleepIsOffElsewhere, !knowsSleepIsOff { return update ?? .sleep }
+        if case .allowSleep = status.decision, status.isFineBesidesSleep, sleepStaysOff, sleepIsOffElsewhere, !knowsSleepIsOff { return update ?? .sleep }
         return update
     }
 
@@ -485,6 +485,7 @@ struct NoPhone: PhoneLinking {
         // What macOS says counts, not what the helper says.
         if sleepIsOffElsewhere { return sleepTrouble = worked ? .offAgain : .failed }
         knowsSleepIsOff = false      // if it's ever off again, that is news
+        coordinator.sleepIsBack()
         // An app that wants it off may do that again right away.
         sleepWatch = Task {
             for _ in 0..<5 {

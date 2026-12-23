@@ -11,7 +11,7 @@ import YawnCore
 // Lease.swift here is a link to the real helper's file, as in YawnPowerTests.
 
 private final class PretendMac: PowerControl, @unchecked Sendable {
-    private struct State { var disabled = true, marker = false, broken = false, otherAppIsQuick = false }
+    private struct State { var disabled = true, marker = false, broken = false, otherAppIsQuick = false, lidIsClosed = false }
     private let state = OSAllocatedUnfairLock(initialState: State())
     var disabled: Bool { get { state.withLock { $0.disabled } } set { state.withLock { $0.disabled = newValue } } }
     var broken: Bool { get { state.withLock { $0.broken } } set { state.withLock { $0.broken = newValue } } }
@@ -26,7 +26,8 @@ private final class PretendMac: PowerControl, @unchecked Sendable {
             return !$0.broken
         }
     }
-    func lidIsClosed() -> Bool? { false }
+    func lidIsClosed() -> Bool? { state.withLock { $0.lidIsClosed } }
+    func close(_ closed: Bool) { state.withLock { $0.lidIsClosed = closed } }
     func shouldSleepWithLid() -> Bool { false }
     func sleepNow() -> Bool { false }
     func hasMarker() -> Bool { state.withLock { $0.marker } }
@@ -80,10 +81,10 @@ private final class Installer: HelperInstalling, @unchecked Sendable {
 }
 
 private struct Senses: AgentMonitoring, MacSensing, Surroundings {
-    let feed = AsyncStream<[AgentSession]>.makeStream()
+    let feed = AsyncStream<[AgentSession]>.makeStream(), lid = AsyncStream<MacState>.makeStream(), mac: PretendMac
     func sessions() -> AsyncStream<[AgentSession]> { feed.stream }
-    func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
-    func lidIsClosed() async -> Bool { false }
+    func states() -> AsyncStream<MacState> { lid.continuation.yield(MacState()); return lid.stream }
+    func lidIsClosed() async -> Bool { mac.lidIsClosed() == true }
     func frontApps() -> AsyncStream<pid_t?> { AsyncStream { $0.yield(50) } }
     func screenVisible() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
     func app(of question: AgentQuestion) -> HostApp? { nil }
@@ -120,16 +121,19 @@ private struct FastClock: TimeKeeping {
 }
 
 @MainActor private final class Around {
-    let mac = PretendMac(), senses = Senses(), helper: PretendHelper, installer: Installer, folder: URL
+    let mac: PretendMac, senses: Senses, helper: PretendHelper, installer: Installer, folder: URL
     /// What macOS says instead, in the order it is asked. The last one stays.
     var says: [Bool?] = []
     let app: Controller
 
     init(_ folder: URL = FileManager.default.temporaryDirectory.appending(path: "yawn-sleep-off-test-\(UUID())"), popsUp: Bool = false) {
         self.folder = folder
+        let mac = PretendMac()
+        self.mac = mac
+        senses = Senses(mac: mac)
         helper = PretendHelper(mac)
         installer = Installer(helper)
-        let real = HelperSleepBlocker(installer: installer, link: helper, keepLink: helper, allowLink: helper), mac = mac
+        let real = HelperSleepBlocker(installer: installer, link: helper, keepLink: helper, allowLink: helper)
         nonisolated(unsafe) weak var me: Around?
         app = Controller(Pieces(
             agents: senses, hooks: Hooks(), installedAgents: { [:] }, sensors: senses, blocker: RealBlocker(helper: real), phone: nil, login: Login(),
@@ -148,6 +152,10 @@ private struct FastClock: TimeKeeping {
         await app.start()
     }
     func agent(works: Bool) { senses.feed.continuation.yield(works ? [AgentSession(id: "a", agent: .claude, state: .working, since: Date())] : []) }
+    func lid(isClosed: Bool) {
+        mac.close(isClosed)
+        senses.lid.continuation.yield(MacState(lidClosedSince: isClosed ? Date() : nil))
+    }
     func until(_ done: () async -> Bool) async -> Bool {
         for _ in 0..<2000 { if await done() { return true }; try? await Task.sleep(for: .milliseconds(2)) }
         return false
@@ -238,6 +246,25 @@ private struct FastClock: TimeKeeping {
         around.agent(works: false)
         #expect(await around.until { !around.mac.disabled })
         #expect(app.sleepTrouble == nil && !app.sleepIsOffNow)
+        await around.end()
+    }
+
+    /// Then the closed Mac stayed awake after the work, and whoever opens it again wants to know why.
+    @Test(arguments: [true, false], [true, false]) func aClosedMacCouldNotSleepBecauseOfIt(leavesIt: Bool, popsUp: Bool) async {
+        let around = Around(popsUp: popsUp), app = around.app
+        await around.start()
+        around.agent(works: true)
+        #expect(await around.until { await around.helper.sent.contains(.hold) })
+        around.lid(isClosed: true)
+        around.agent(works: false)
+        #expect(await around.until { app.status.problem != nil })
+        around.lid(isClosed: false)
+        #expect(await around.until { app.status.mac.lidIsOpen })
+        #expect(app.menuLook.words == .sleepIsOff(nil) && around.choices == Self.ask)
+        if popsUp { #expect(await around.until { app.popUps?.popUp == .yawn(.sleep) }) }
+        if leavesIt { app.knowsSleepIsOff = true } else { await app.turnSleepBackOn() }
+        #expect(app.menuLook.words == .init(title: "No agents are working", text: leavesIt ? MenuWords.sleepStaysOff + "." : "Your Mac goes to sleep when you close the lid."))
+        #expect(around.mac.disabled == leavesIt)
         await around.end()
     }
 
