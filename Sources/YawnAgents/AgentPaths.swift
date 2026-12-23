@@ -31,6 +31,9 @@ public struct AgentPaths: Sendable, Equatable {
     /// What Yawn added to an agent's settings. Holds only Yawn's own entries.
     func record(_ agent: AgentKind) -> URL { yawn.appending(path: "hooks-\(agent.rawValue).json") }
 
+    /// Whether an agent's events arrive: "yes" once one did, "no" if it works without any.
+    func heard(_ agent: AgentKind) -> URL { yawn.appending(path: "heard-\(agent.rawValue)") }
+
     func noteApp(_ program: URL) {
         try? FileManager.default.createDirectory(at: yawn, withIntermediateDirectories: true)
         try? Data(program.path.utf8).write(to: app, options: .atomic)

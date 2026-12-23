@@ -11,6 +11,12 @@ struct SessionTracker {
     var busyCommand = 0.001
     /// Agents that don't tell when the user stops them in the middle of a turn.
     var silentAboutInterrupts: Set<AgentKind> = []
+    /// Since when each agent's events should arrive. One that starts later and works must send some.
+    var expected: [AgentKind: TimeInterval] = [:]
+    /// Agents that clearly work and never sent an event.
+    private(set) var unheard: Set<AgentKind> = []
+    /// The commands of each process without events, by when both started.
+    private var silentWork: [AgentKind: [TimeInterval: Set<TimeInterval>]] = [:]
 
     /// How hard a process works, averaged over about a minute, and since when it has been above or below a limit.
     private struct Load { var cpu, at: TimeInterval; var average = 0.0; var above, below: TimeInterval? }
@@ -132,6 +138,7 @@ struct SessionTracker {
             // Also when hooks are installed: they may be blocked, or the agent may use another settings folder.
             let unknown = processes.filter { $0.agent == agent && !covered.contains($0.pid) && !covered.contains($0.parent) }
             if let guess = guess(agent, unknown, clock) { sessions.append(guess) }
+            lookForSilentWork(agent, unknown.filter { one in !processes.contains { $0.pid == one.parent } })
         }
         return sessions.sorted { $0.id < $1.id }
     }
@@ -224,6 +231,16 @@ struct SessionTracker {
         return AgentSession(id: "\(agent.rawValue)-processes", agent: agent, state: working ? .working : .waitingForUser,
                             // Working has no known start, and a changing one would look like news every time.
                             since: working ? Date(timeIntervalSince1970: processes[0].started) : clock.date(of: last), runningCommands: commands)
+    }
+
+    /// Only an agent in the middle of a turn runs commands while it is busy itself, and each turn begins with an event. Three
+    /// commands in each of two agents are enough. One could be in a project whose settings turn hooks off.
+    private mutating func lookForSilentWork(_ agent: AgentKind, _ processes: [AgentProcess]) {
+        guard let expected = expected[agent] else { silentWork[agent] = nil; unheard.remove(agent); return }
+        for process in processes where process.started > expected + 60 && loads[Limit(pid: process.pid, share: busyAgent)]?.above != nil {
+            silentWork[agent, default: [:]][process.started, default: []].formUnion(process.commands.map(\.started))
+        }
+        if silentWork[agent, default: [:]].values.count(where: { $0.count >= 3 }) >= 2 { unheard.insert(agent) } else { unheard.remove(agent) }
     }
 
     /// Commands worth staying awake for. `silent` is how long ago the session's last event was, and

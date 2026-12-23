@@ -91,7 +91,28 @@ public struct HookInstaller: HookInstalling {
 
     // MARK: Status
 
+    /// An agent that works without telling Yawn isn't connected, whatever its settings say.
     public func status(of agent: AgentKind) -> HookStatus {
+        let status = settingsStatus(of: agent)
+        return status == .installed && heard(agent) == false ? .silent : status
+    }
+
+    private func heard(_ agent: AgentKind) -> Bool? { (try? String(contentsOf: paths.heard(agent), encoding: .utf8)).map { $0 == "yes" } }
+
+    /// Called when an event arrived, or when the agent worked without any. It may use another settings folder, or its
+    /// organization may only allow its own hooks. Once an event arrived, a missing one can have other reasons.
+    func note(_ agent: AgentKind, heard now: Bool) -> Bool {
+        guard heard(agent) != true, heard(agent) != now, now || settingsStatus(of: agent) == .installed else { return false }
+        return (try? Data((now ? "yes" : "no").utf8).write(to: paths.heard(agent), options: .atomic)) != nil
+    }
+
+    /// Since when an agent that starts should tell Yawn what it does.
+    func installed(_ agent: AgentKind) -> Date? {
+        let file = agent == .codex ? plugin.installedHooks : paths.record(agent)
+        return try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+    }
+
+    private func settingsStatus(of agent: AgentKind) -> HookStatus {
         guard exists(paths.folder(agent)) else { return .agentMissing }
         if agent == .codex {
             if !plugin.isInstalled || plugin.isTurnedOff { return .notInstalled }
@@ -125,6 +146,11 @@ public struct HookInstaller: HookInstalling {
     // MARK: Install and uninstall
 
     public func install(for agent: AgentKind) throws {
+        if heard(agent) == false { try? FileManager.default.removeItem(at: paths.heard(agent)) }     // another try
+        try add(to: agent)
+    }
+
+    private func add(to agent: AgentKind) throws {
         guard exists(paths.folder(agent)) else { throw HookError.agentMissing(agent) }
         if agent == .codex {
             if plugin.isTurnedOff { throw HookError.hooksTurnedOff("config.toml") }
@@ -150,7 +176,7 @@ public struct HookInstaller: HookInstalling {
     /// hook program up to date. An agent's settings change only if this version, or the Claude Code that is here now,
     /// needs different entries and the last ones are all still there. Entries the user removed are never put back.
     public func refresh() {
-        if plugin.isInstalled { try? install(for: .codex) }
+        if plugin.isInstalled { try? add(to: .codex) }
         guard let text = try? read(.claude) else { return }
         let found = ours(in: text, .claude).map(\.entry)
         if found.isEmpty { return }
@@ -162,10 +188,11 @@ public struct HookInstaller: HookInstalling {
     public func followClaudeCode() {
         guard let record = record(.claude), !same(record.entries, claudeEntries(claudeCode())),
               let text = try? read(.claude), same(ours(in: text, .claude).map(\.entry), record.entries) else { return }
-        try? install(for: .claude)
+        try? add(to: .claude)
     }
 
     public func uninstall(for agent: AgentKind) throws {
+        try? FileManager.default.removeItem(at: paths.heard(agent))
         guard exists(paths.folder(agent)) else { return }
         defer { if !isUsed { for file in [paths.hook, paths.app, paths.events] { try? FileManager.default.removeItem(at: file) } } }
         if agent == .codex { return try plugin.uninstall() }

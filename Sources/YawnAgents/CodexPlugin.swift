@@ -25,6 +25,7 @@ struct CodexPlugin: Sendable {
     private var source: URL { paths.yawn.appending(path: "codex-plugin") }
     /// Codex runs its own copy.
     private var copy: URL { paths.codex.appending(path: "plugins/cache/yawn/yawn/\(Self.version)") }
+    var installedHooks: URL { copy.appending(path: "hooks/hooks.json") }
     private var config: URL { paths.codex.appending(path: "config.toml") }
 
     /// Written out, so that every macOS makes the same bytes.
@@ -91,8 +92,7 @@ struct CodexPlugin: Sendable {
             if settings[state + ["trusted_hash"]] == hash(of: hook, name) { trusted += 1 }
         }
         if trusted > 0 { return trusted == hooks.count }
-        let file = copy.appending(path: "hooks/hooks.json").path
-        guard let installed = try? FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date else { return false }
+        guard let installed = try? FileManager.default.attributesOfItem(atPath: installedHooks.path)[.modificationDate] as? Date else { return false }
         return AgentEvent.read(from: paths.events).contains { $0.event.agent == .codex && $0.event.time > installed.timeIntervalSince1970 }
     }
 
