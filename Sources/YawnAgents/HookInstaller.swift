@@ -2,16 +2,16 @@ import Foundation
 import YawnCore
 
 public enum HookError: LocalizedError, Equatable {
-    case agentMissing, unreadable(String), readOnly(String), changedMeanwhile(String), hooksTurnedOff(String), hookProgramMissing, codexTooOld
+    case agentMissing(AgentKind), unreadable(String), readOnly(String), changedMeanwhile(String), hooksTurnedOff(String), hookProgramMissing, codexTooOld
 
     /// Shown to people, who needn't know what a hook is.
     public var errorDescription: String? {
         switch self {
-        case .agentMissing: "Open this agent once so it can set itself up, then try again."
+        case .agentMissing(let agent): "Open \(agent == .claude ? "Claude Code" : "Codex") once so it can set itself up, then try again."
         case .unreadable(let file): "Yawn couldn't read \(Self.name(file)), so nothing was changed. Fix that file, then try again."
         case .readOnly(let file): "Yawn isn't allowed to change \(Self.name(file)). Unlock that file, then try again."
         case .changedMeanwhile(let file): "Another program changed \(Self.name(file)) at the same time, so Yawn left it alone. Try again."
-        case .hooksTurnedOff(let file): "A setting in \(Self.name(file)) stops Yawn from knowing when the agent is working. Change it, then try again."
+        case .hooksTurnedOff(let file): "A setting in \(Self.name(file)) stops Yawn from knowing when \(file == "settings.json" ? "Claude Code" : "Codex") is working. Change it, then try again."
         case .hookProgramMissing: "Part of Yawn is missing. Download it again."
         case .codexTooOld: "Codex couldn't add Yawn. Update Codex, then try again."
         }
@@ -59,7 +59,7 @@ public struct HookInstaller: HookInstalling {
     /// `program` is the YawnHook inside the app.
     public init(paths: AgentPaths = .standard(), program: URL) {
         self.init(paths: paths, program: program) { arguments in
-            guard let codex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) else { throw HookError.agentMissing }
+            guard let codex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) else { throw HookError.agentMissing(.codex) }
             try CodexPlugin.run(codex, arguments, home: paths.codex)
         }
     }
@@ -102,7 +102,7 @@ public struct HookInstaller: HookInstalling {
     // MARK: Install and uninstall
 
     public func install(for agent: AgentKind) throws {
-        guard exists(paths.folder(agent)) else { throw HookError.agentMissing }
+        guard exists(paths.folder(agent)) else { throw HookError.agentMissing(agent) }
         if agent == .codex {
             if plugin.isTurnedOff { throw HookError.hooksTurnedOff("config.toml") }
             try installProgram()

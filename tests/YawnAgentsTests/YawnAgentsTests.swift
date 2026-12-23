@@ -636,7 +636,7 @@ extension SessionTracker {
         try box.installer.install(for: .codex)
         try box.approve()
         try change(box) { $0 + Self.theirs }
-        let gone = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.agentMissing }
+        let gone = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.agentMissing(.codex) }
         try (codexIsThere ? box.installer : gone).uninstall(for: .codex)
         #expect(try String(contentsOf: box.config, encoding: .utf8) == before + Self.theirs)
         #expect(!FileManager.default.fileExists(atPath: box.paths.codex.appending(path: "plugins/cache/yawn").path))
@@ -659,7 +659,7 @@ extension SessionTracker {
         let box = try approved(); defer { box.remove() }
         try change(box) { "model = \"x\"\n" + $0.trimmingCharacters(in: .newlines) }
         try change(box) { $0.replacing("\n", with: "\r\n") }
-        let gone = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.agentMissing }
+        let gone = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.agentMissing(.codex) }
         try gone.uninstall(for: .codex)
         #expect(try String(contentsOf: box.config, encoding: .utf8) == "model = \"x\"\r\n")
     }
@@ -1003,7 +1003,7 @@ extension SessionTracker {
         let box = try Sandbox(); defer { box.remove() }
         try FileManager.default.removeItem(at: box.paths.codex)
         #expect(box.installer.status(of: .codex) == .agentMissing)
-        #expect(throws: HookError.agentMissing) { try box.installer.install(for: .codex) }
+        #expect(throws: HookError.agentMissing(.codex)) { try box.installer.install(for: .codex) }
 
         try box.installer.install(for: .claude)
         try Data("newer program".utf8).write(to: box.program)
@@ -1022,7 +1022,7 @@ extension SessionTracker {
 
     @Test func messagesNeverSayHook() {
         let files = ["settings.json", "hooks.json", "config.toml"]
-        let errors = [HookError.agentMissing, .hookProgramMissing]
+        let errors = [HookError.agentMissing(.claude), .agentMissing(.codex), .hookProgramMissing]
             + [.codexTooOld] + files.flatMap { [.unreadable($0), .readOnly($0), .changedMeanwhile($0), .hooksTurnedOff($0)] }
         for error in errors { #expect(error.localizedDescription.range(of: "hook", options: .caseInsensitive) == nil) }
     }
