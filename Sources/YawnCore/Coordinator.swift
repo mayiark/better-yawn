@@ -121,6 +121,8 @@ public struct SystemClock: TimeKeeping {
     /// Before this, the Mac may still fall asleep although it is held awake.
     @ObservationIgnored private var sureAt = -Double.infinity
     @ObservationIgnored private var lastCheck = -Double.infinity
+    /// The last check before the Mac last slept, if it did since Yawn was opened.
+    @ObservationIgnored private var lastSlept: Double?
     @ObservationIgnored private var screenOn: Double?       // since when
     @ObservationIgnored private var asleepAtLastCheck = 0.0
     @ObservationIgnored private var lidWasOpen = false      // at the last check
@@ -355,8 +357,9 @@ public struct SystemClock: TimeKeeping {
         let decision = refresh()
         var reply = PhoneReply(battery: status.mac.batteryPercent, charging: !status.mac.onBattery,
                                agents: status.workingAgents, lastSleep: saved.lastSleep)
-        let lidOpen = mac != nil && mac?.lidClosedSince == nil
-        reply.awake = lidOpen || (decision.isHold && held && failingSince == nil)
+        // A press may wake an open Mac for a few seconds only. It stays awake by itself if the screen turned on since it slept.
+        let inUse = mac != nil && mac?.lidClosedSince == nil && lastSlept.map { (screenOn ?? -.infinity) > $0 } ?? true
+        reply.awake = inUse || (decision.isHold && held && failingSince == nil)
         return reply
     }
 
@@ -365,6 +368,7 @@ public struct SystemClock: TimeKeeping {
     private func noticeSleep() {
         if clock.timeAsleep - asleepAtLastCheck > 1 {
             problems[.sleep] = nil
+            if lastCheck > -.infinity { lastSlept = lastCheck }
             if midHold { sleptAnyway = lastCheck; midHold = false }
             // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
             else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision { saved.lastSleep = whySleep(reason, at: clock.now + lastCheck - clock.steady) }

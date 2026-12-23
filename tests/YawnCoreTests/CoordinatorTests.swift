@@ -350,6 +350,17 @@ private struct FakeSensors: MacSensing {
         #expect(press.reply?.awake == true && w.clock.steady == began)
     }
 
+    /// The Mac is open but fell asleep by itself, and nothing holds it after the press. It sleeps again within seconds.
+    @Test(arguments: ["battery", "another user"], ["nobody", "just opened", "never slept"])
+    func anOpenMacThatIsNotHeldIsOnlyAwakeIfItIsInUse(why: String, who: String) async {
+        let w = await World()
+        if why == "battery" { w.change { $0.onBattery = true; $0.batteryPercent = 15 } } else { w.blocker.otherUser = true }
+        await w.settle()
+        if who != "never slept" { w.clock.nap(3600) }
+        if who == "just opened" { w.change { $0.screenOnSince = w.clock.now }; await w.settle() }
+        #expect(await Press(w).reply?.awake == (who != "nobody"))
+    }
+
     /// A refused press has nothing to promise, so it doesn't wait either.
     @Test func aRefusedPressWhileTheMacFallsAsleepIsAnsweredAtOnce() async {
         let w = await World()
