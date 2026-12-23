@@ -194,14 +194,14 @@ import YawnCore
 
     /// Faster than the pop-up, because someone is waiting for it. It still drops, stretches and swings.
     private func show(_ card: MenuCard, isFresh: Bool) {
-        let isNews = isMenu
+        let isNews = isMenu, was = selected.flatMap { self.card?.choices[$0] }
         if isFresh { springs = Springs(); opacity = isCalm ? 0 : 1 }
         else if !isNews { let old = springs; springs = Springs(); keepPlaces(of: old) }
         content = .menu(card)
         self.card = card
         ask = nil
         isOpen = true
-        if (selected ?? 0) >= card.choices.count { selected = nil }
+        selected = was.flatMap { card.choices.firstIndex(of: $0) }      // the same button, wherever it is now
         aim(at: .menu(card), now: isFresh)
         springs.pull([\.height, \.width, \.side, \.size], 300, 27)
         springs.height.target = card.height

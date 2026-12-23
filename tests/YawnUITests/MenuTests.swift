@@ -130,6 +130,27 @@ import YawnCore
         #expect(titles(off) == ["Settings", "Quit Yawn"])
     }
 
+    /// Return may come twice, or just as something changes. The other time must not quit Yawn.
+    @Test func theKeyboardNeverMovesToAnotherButtonByItself() {
+        let fake = controller(.init(decision: .allowSleep(.turnedOff)))
+        fake.settings.enabled = false
+        let stage = PopUpStage()
+        func show(selects count: Int = 0) -> String? {
+            stage.show(.menu(MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {})))
+            for _ in 0..<count { stage.select(1) }
+            return stage.selected.flatMap { stage.card?.choices[$0].title }
+        }
+        #expect(show(selects: 1) == "Turn it on")
+        stage.pressSelected()
+        fake.status.decision = .allowSleep(.agentsDone)
+        #expect(show() == nil, "that button is gone")
+        #expect(show(selects: 1) == "Settings")
+        fake.steps[.codex] = .waiting
+        #expect(show() == "Settings", "Finish setup came before it")
+        fake.steps[.codex] = .done
+        #expect(show() == "Settings", "and went again")
+    }
+
     /// The old helper still works, so only the last sentence is about it.
     @Test func anUpdateOfTheHelperIsNoProblem() {
         for step in [StepState.waiting, .needsYou("")] {
