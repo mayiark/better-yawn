@@ -156,7 +156,9 @@ struct SettingsView: View {
                 asked("Almost done", left.map(\.curly))
                 Button("Done", action: controller.finishRemoving).buttonStyle(FatButton()).keyboardShortcut(.defaultAction).padding(.top, 24)
             } else {
-                asked("Remove Yawn from this Mac?", ["Your Mac goes to sleep as usual again. Yawn’s settings are deleted, it’s taken out of your agents’ settings, and the app moves to the Trash." + (needsPassword ? Account.isAdmin ? " macOS asks for your password." : " An administrator has to enter their password." : "")])
+                asked("Remove Yawn from this Mac?", ["Your Mac goes to sleep as usual again. Yawn’s settings are deleted, "
+                    + "it’s taken out of your agents’ settings, and the app moves to the Trash."
+                    + (needsPassword ? Account.isAdmin ? " macOS asks for your password." : " An administrator has to enter their password." : "")])
                 HStack(spacing: 16) {
                     Button(page == .removing ? "Removing…" : "Remove Yawn", action: remove)
                         .buttonStyle(FatButton(fill: Brand.pink, text: .black))

@@ -193,7 +193,7 @@ import YawnCore
         #expect(try labels("noadmin").contains(Account.setup(isAdmin: false)) && labels("password").contains(Account.setup(isAdmin: true)))
     }
 
-    /// Reads the pictures like a person would. The buttons for Codex were missing once, and nothing else noticed.
+    /// Reads the text in the pictures, so a button that is there but can't be seen counts as missing.
     @Test(arguments: [
         ("welcome", ["Set up Yawn"]), ("password", ["Enter password", "Not now"]), ("wrong", ["Try again", "Not now"]),
         ("both", ["Open ChatGPT", "Not now"]), ("codex", ["Open Terminal", "Not now"]), ("none", ["Get Codex", "Not now"]),

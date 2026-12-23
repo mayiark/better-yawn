@@ -9,6 +9,8 @@ let package = Package(
     name: "Yawn",
     platforms: [.macOS(.v14)],
     targets: [
+        // YawnHelper runs as root, so it depends on nothing else here. YawnPower and YawnPowerTests need some of its files
+        // too: those are symbolic links into Sources/YawnHelper, so there is only one copy to change.
         .target(name: "YawnCore"),                                   // rules and shared types, no side effects
         .target(name: "YawnAgents", dependencies: ["YawnCore"]),     // is Claude Code or Codex working?
         .executableTarget(name: "YawnHook"),                         // tiny command the agents' hooks run
