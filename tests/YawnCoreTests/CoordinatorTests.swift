@@ -17,7 +17,8 @@ private struct Broken: Error {}
     /// Runs in the middle of a call, to test news that arrives at the worst moment.
     var during: [Call: () async -> Void] = [:]
 
-    func status() async -> BlockerStatus { state }
+    var looks: [BlockerStatus] = []
+    func status() async -> BlockerStatus { looks.append(state); return state }
     func prepare() async throws {}
     func setBlocked(_ blocked: Bool) async throws { try await run(blocked ? .block : .release, fails: blocked ? failBlock : failRelease) }
     func sleepNow() async throws { try await run(.sleep, fails: failSleep) }
@@ -987,6 +988,111 @@ private struct FakeSensors: MacSensing {
         w.blocker.otherUser = false     // switched back
         await w.wait(61)
         #expect(w.yawn.status.problem == nil && w.blocker.calls.last == .block)
+    }
+
+    // MARK: - Problems that are over
+
+    /// The agent finished while someone else used the Mac, or before the blocker worked again.
+    @Test(arguments: [true, false]) func aProblemEndsWhenTheBlockerAnswersTwice(otherUser: Bool) async {
+        let w = await World()
+        w.blocker.otherUser = otherUser; w.blocker.failBlock = !otherUser
+        if !otherUser { w.blocker.state = .notInstalled }
+        await w.agent(.working)
+        await w.wait(40)
+        await w.agent(nil)
+        w.blocker.state = .notInstalled
+        await w.wait(300)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone) && w.yawn.status.problem != nil, "nothing says that it is over")
+        // One good answer, then none again.
+        w.blocker.state = .ready
+        while w.blocker.looks.last != .ready { await w.wait(1) }
+        w.blocker.state = .unavailable("no answer")
+        await w.wait(130)
+        #expect(w.yawn.status.problem != nil)
+        w.blocker.state = .ready
+        await w.wait(75)
+        #expect(w.yawn.status.problem == nil && w.clock.waiting == 0, "nothing ticks any more")
+        #expect(w.blocker.calls.last == .release)
+    }
+
+    /// No answer about it makes the problem go away and come back while an agent works.
+    @Test func aProblemDoesNotFlickerWhileTheBlockerIsNeeded() async {
+        let w = await World()
+        w.blocker.failBlock = true
+        await w.agent(.working)
+        for _ in 0..<200 {
+            await w.wait(1)
+            w.yawn.recheck(blockerWorks: true)
+            #expect(w.yawn.status.problem != nil)
+        }
+    }
+
+    @Test func theProblemIsGoneRightAfterThePassword() async {
+        let w = await World()
+        w.blocker.failBlock = true; w.blocker.state = .notInstalled
+        await w.agent(.working)
+        await w.wait(40)
+        await w.agent(nil)
+        w.blocker.failBlock = false; w.blocker.state = .ready
+        w.yawn.recheck(blockerWorks: true)
+        #expect(w.yawn.status.problem == nil)
+    }
+
+    /// The menu says "in about 15 seconds".
+    @Test func aReleaseThatWorksLaterEndsItsProblem() async {
+        let w = await World()
+        await w.agent(.working)
+        w.blocker.failRelease = true
+        await w.agent(nil)
+        await w.wait(200)
+        #expect(w.yawn.status.problem?.contains("15 seconds") == true, "nobody confirmed it")
+        w.blocker.failRelease = false
+        await w.wait(61)
+        #expect(w.yawn.status.problem == nil && w.clock.waiting == 0 && w.blocker.count(.sleep) == 0)
+    }
+
+    @Test(arguments: [true, false]) func aMacThatStayedAwakeIsOldNewsOnceItSlept(lidClosed: Bool) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.blocker.ignoresSleep = true
+        await w.agent(nil)
+        await w.wait(45)
+        await w.lid(closed: false)
+        await w.wait(600)
+        #expect(w.yawn.status.problem?.contains("stayed awake") == true, "it is still the last thing that happened")
+        if lidClosed { await w.lid(closed: true) }
+        w.clock.nap(8 * 3600)
+        if lidClosed { await w.lid(closed: false) } else { w.change { $0.screenOnSince = w.clock.now }; await w.settle() }
+        #expect(w.yawn.status.problem == nil)
+    }
+
+    /// Someone opens the lid after the problem was over, and after a try to hold and to release both failed.
+    @Test func nothingIsAskedWithTheLidClosed() async {
+        let w = await World()
+        w.blocker.failBlock = true; w.blocker.failRelease = true
+        await w.workWithLidClosed()
+        await w.wait(60)
+        await w.agent(nil)
+        await w.wait(120)
+        w.blocker.failBlock = false; w.blocker.failRelease = false
+        let looks = w.blocker.looks.count
+        await w.wait(600)
+        #expect(w.blocker.looks.count == looks)
+        await w.lid(closed: false)
+        await w.wait(12)
+        #expect(w.yawn.status.problem == nil)
+    }
+
+    @Test func aBrokenBlockerIsNotAskedTooOften() async {
+        let w = await World()
+        w.blocker.failBlock = true; w.blocker.failRelease = true
+        await w.agent(.working)
+        await w.wait(600)
+        #expect(w.blocker.count(.block) < 75 && w.blocker.count(.release) < 75, "\(w.blocker.calls.count)")
+        await w.agent(nil)
+        w.blocker.calls = []; w.blocker.state = .unavailable("no answer")
+        await w.wait(600)
+        #expect(w.blocker.count(.block) == 0 && w.blocker.count(.release) < 20)
     }
 
     @Test func closingTheLidTriesAgainAtOnce() async {

@@ -124,6 +124,9 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var lastTry = -Double.infinity
     @ObservationIgnored private var asleepAtLastTry = 0.0
     @ObservationIgnored private var tryAgain = false
+    /// How often in a row the blocker answered after a problem, while nothing needs it. Once may be luck.
+    @ObservationIgnored private var goodAnswers = 0
+    @ObservationIgnored private var nextLook = -Double.infinity
     /// The safety limit that let the Mac sleep. It sticks while the lid stays closed. Otherwise a Mac that cooled
     /// down, or gained 1% while asleep, would start again by itself and go round in circles.
     @ObservationIgnored private var stopped: SleepReason?
@@ -146,6 +149,8 @@ public struct SystemClock: TimeKeeping {
     /// macOS restarts a crashed helper after about 10 s, so a shorter gap is no reason to let the Mac sleep.
     private static let longestOutage = 30.0
     private static let retry = 60.0
+    /// Longer than macOS needs to restart a helper that keeps crashing.
+    private static let secondLook = 10.0
     /// The blocker refuses at this many percent.
     private static let empty = 10
     /// Time awake without a sign of life from whatever watches the agents. Then its last news counts no more, or a stuck
@@ -211,8 +216,13 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
-    /// Checks everything again, for example after the user approved the helper.
-    public func recheck() { gaveUp = false; act() }
+    /// Checks everything again, for example after the user approved the helper. `blockerWorks` if it has just answered.
+    /// While something needs it, only holding the Mac proves that.
+    public func recheck(blockerWorks: Bool = false) {
+        gaveUp = false
+        if blockerWorks, holdProblemMayBeOver { problems[.hold] = nil }
+        act()
+    }
 
     /// Call before quitting and wait for it. Gives sleep back to macOS.
     /// False means the blocker never confirmed it, so its own 15 s limit has to do it.
@@ -329,6 +339,7 @@ public struct SystemClock: TimeKeeping {
 
     private func noticeSleep() {
         if clock.timeAsleep - asleepAtLastCheck > 1 {
+            problems[.sleep] = nil
             if midHold { sleptAnyway = lastCheck; midHold = false }
             // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
             else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision { saved.lastSleep = whySleep(reason, at: clock.now + lastCheck - clock.steady) }
@@ -402,6 +413,7 @@ public struct SystemClock: TimeKeeping {
                 tryAgain = false
                 if decision.isHold || again { await hold() } else if held { await letGo() }
                 if case .allowSleep(let reason) = decision, reason != .yawnFailed, !held { gaveUp = false }
+                if shouldLook, clock.steady >= nextLook { await look() }
                 refresh()
             }
             worker = nil
@@ -414,8 +426,9 @@ public struct SystemClock: TimeKeeping {
         timer?.cancel()
         guard !quitting else { return }
         let retrying = !held && status.decision == .allowSleep(.yawnFailed)
-        guard held || retrying else { return }
-        let wait = if retrying { min(Self.retry, max(0, Self.retry - (clock.steady - lastTry))) }
+        guard held || retrying || shouldLook else { return }
+        let wait = if shouldLook { max(0, nextLook - clock.steady) }
+            else if retrying { min(Self.retry, max(0, Self.retry - (clock.steady - lastTry))) }
             else if failingSince != nil && status.decision.isHold { 1.0 }
             else { Self.renewal }
         timer = Task {
@@ -427,6 +440,24 @@ public struct SystemClock: TimeKeeping {
             }
             act()
         }
+    }
+
+    private var isNeeded: Bool { held || status.decision.isHold || status.decision == .allowSleep(.yawnFailed) }
+    /// Nothing needs the blocker, and what went wrong with it isn't known to go on.
+    private var holdProblemMayBeOver: Bool { problems[.hold] != nil && !isNeeded && whyHoldingFailed() == nil }
+    /// A problem is only news while it lasts. Nobody reads it with the lid closed.
+    private var shouldLook: Bool {
+        !quitting && !isNeeded && mac != nil && mac?.lidClosedSince == nil && (problems[.release] != nil || holdProblemMayBeOver)
+    }
+
+    private func look() async {
+        if problems[.release] != nil, (try? await blocker.setBlocked(false)) != nil { releaseConfirmed = true; problems[.release] = nil }
+        if holdProblemMayBeOver {
+            goodAnswers = await blocker.status() == .ready ? goodAnswers + 1 : 0
+            // Meanwhile something may need it again, and then only holding counts.
+            if goodAnswers > 1, holdProblemMayBeOver { problems[.hold] = nil }
+        }
+        nextLook = clock.steady + (goodAnswers == 1 ? Self.secondLook : Self.retry)
     }
 
     private func hold() async {
@@ -446,6 +477,7 @@ public struct SystemClock: TimeKeeping {
         } catch {
             let since = failingSince ?? clock.steady
             failingSince = since
+            goodAnswers = 0; nextLook = -.infinity
             if error as? BlockerError == .refused {
                 gaveUp = true
                 problems[.hold] = switch whyHoldingFailed() {

@@ -466,7 +466,7 @@ struct NoPhone: PhoneLinking {
             switch await pieces.blocker.status() {
             case .ready:
                 show(.done, for: .keepAwake)
-                return coordinator.recheck()
+                return coordinator.recheck(blockerWorks: true)
             case .notInstalled, .unavailable:
                 // A new helper may need a moment to start. Trying again could ask for the password, so the user decides.
                 silent += 1
