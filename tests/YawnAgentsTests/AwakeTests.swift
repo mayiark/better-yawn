@@ -81,4 +81,42 @@ private struct Mac {
         mac.run(from: 1900, until: 2100) { t in t < 2000 ? [Mac.process(.codex)] : [] }
         #expect(mac.slept.count == 101)
     }
+
+    /// Another Stop hook or `/goal` sends Claude back to work. The reply said that no commands are left, no new prompt
+    /// follows, and the next event only comes after the first command, or a little after it.
+    @Test func aCommandAfterAnotherHookSentClaudeBack() {
+        var mac = Mac()
+        mac.events = [Mac.event("UserPromptSubmit", 1), Mac.event("Stop", 60, shells: 0, tasks: 0), Mac.event("PostToolBatch", 1275)]
+        mac.run(from: 2, until: 1300) { t in [Mac.process(cpu: t * 0.0004, commands: t > 71 && t < 1270 ? [Mac.command(at: 70, cpu: (t - 70) * 0.8)] : [])] }
+        #expect(mac.slept.isEmpty)
+    }
+
+    /// An idle agent that starts something short every 4 minutes doesn't keep the Mac awake.
+    @Test func shortCommandsOfAnIdleAgentDoNotRestartTheWait() {
+        var mac = Mac()
+        mac.events = [Mac.event("UserPromptSubmit", 1), Mac.event("Stop", 60, shells: 0, tasks: 0)]
+        mac.run(from: 2, until: 3000) { t in
+            let round = (t / 240).rounded(.down)
+            return [Mac.process(commands: t - round * 240 < 20 ? [Mac.command(pid_t(100 + round), at: round * 240, cpu: 1)] : [])]
+        }
+        #expect(mac.slept.contains { $0 < 400 } && mac.slept.count > 1100)
+    }
+
+    /// The same while a subagent in the background is still busy. Its end lists no commands either.
+    @Test func aSubagentThatEndsDoesNotHideThatCommand() {
+        var mac = Mac()
+        mac.events = [Mac.event("UserPromptSubmit", 1), Mac.event("Stop", 60, shells: 0, tasks: 1), Mac.event("PostToolBatch", 100, by: "one"),
+                      Mac.event("SubagentStop", 200, by: "one", shells: 0, tasks: 0), Mac.event("PostToolBatch", 1275)]
+        mac.run(from: 2, until: 1300) { t in [Mac.process(cpu: t * 0.0004, commands: t > 71 && t < 1270 ? [Mac.command(at: 70, cpu: (t - 70) * 0.8)] : [])] }
+        #expect(mac.slept.isEmpty)
+    }
+
+    /// And one that Claude waits for there: once it goes on after it, it works, and a pause of 5 minutes isn't the end.
+    @Test func claudeThatWentOnIsNotDoneWhenASubagentIs() {
+        var mac = Mac()
+        mac.events = [Mac.event("UserPromptSubmit", 1), Mac.event("Stop", 60, shells: 0, tasks: 0), Mac.event("PostToolBatch", 70),
+                      Mac.event("PostToolBatch", 100, by: "one"), Mac.event("SubagentStop", 200, by: "one", shells: 0, tasks: 0)]
+        mac.run(from: 2, until: 700) { t in [Mac.process(cpu: t * 0.006)] }
+        #expect(mac.slept.isEmpty && mac.last.map(\.state) == [.working])
+    }
 }

@@ -106,10 +106,14 @@ struct SessionTracker {
                 let others = live.filter { $0.process?.pid == process.pid }, since = others.filter { !$0.state.over }.map(\.asked).min()
                 let commands = worthwhile(process, silent: silent, unfinishedSince: since, shared: others.count > 1)
                 running = commands.count
-                counting[session.id] = item.state.shells == 0 ? [] : commands
+                counting[session.id] = item.state.shells == 0 ? commands.filter { $0.started > item.state.reply ?? 0 } : commands
                 noteEnds(of: process, session.id, item.state, item.asked, clock)
             }
-            if let shells = item.state.shells { running = min(shells, running ?? shells) }   // Claude knows if a child isn't a command
+            if let shells = item.state.shells {     // Claude knows if a child isn't a command
+                // But not what comes later: another Stop hook, or `/goal`, can send it back to work without a new prompt.
+                let later = item.process?.commands.count { $0.started > item.state.reply ?? 0 } ?? 0
+                running = min(shells + later, running ?? shells)
+            }
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false
             if let asked = item.state.question?.asked, !approved {
@@ -155,6 +159,8 @@ struct SessionTracker {
         var working = true, over = false
         var since: Moment
         var tasks: Int? = nil, shells: Int? = nil
+        /// When the chat itself last said that its turn is over. It may go on without a new prompt.
+        var reply: TimeInterval?
         /// Open questions by who asks: a subagent's id, or "" for the chat itself.
         var questions: [String: Moment] = [:]
         /// Who asked for an MCP tool. Nothing says when one is approved, so it may well be running.
@@ -189,9 +195,10 @@ struct SessionTracker {
                 set(true, e); turnOver = false; answered()
             case "PostToolBatch", "PreModelRequest", "UserPromptSubmit":
                 if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
+                if e.by == nil, e.event == "PostToolBatch" { turnOver = false }     // it was sent back to work, see `reply`
                 answered(); now.steps[by] = e.awake
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
-                set(false, e); turnOver = true; answered()
+                set(false, e); turnOver = true; now.reply = e.awake; answered()
                 if e.event == "Interrupt" || e.tasks == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
             case "PermissionRequest", "PreToolUse":
@@ -264,11 +271,11 @@ struct SessionTracker {
         }
     }
 
-    /// After a reply, only what was started before it makes Yawn wait again. Other things that an idle agent starts now
-    /// and then would otherwise keep the Mac awake forever.
+    /// After a reply, only what was started before it makes Yawn wait again, or what ran for a minute. Other things that an
+    /// idle agent starts now and then would otherwise keep the Mac awake forever.
     private mutating func noteEnds(of process: AgentProcess, _ session: String, _ state: State, _ asked: TimeInterval, _ clock: Clock) {
         let gone = counted[session, default: []].filter { old in !process.commands.contains { $0.pid == old.pid && $0.started == old.started } }
-        guard gone.contains(where: { !state.over || $0.started <= state.since.awake }) else { return }
+        guard gone.contains(where: { !state.over || $0.started <= state.since.awake || now - $0.started > 60 }) else { return }
         ended[session] = (clock.now, asked, ended[session].map { $0.after == asked ? $0.times + 1 : 1 } ?? 1)
     }
 
