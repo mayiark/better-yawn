@@ -19,8 +19,11 @@ struct SessionTracker {
     /// Seconds awake at this look.
     private var now = 0.0
     private var lastBusy: [AgentKind: Moment] = [:]
-    /// The commands that counted at the last look, by agent process. One that was given up on is no longer in here.
-    private var counted: [pid_t: [AgentProcess.Command]] = [:]
+    /// The session each command belongs to, by its process id. `left` is one that a closed session left running.
+    private typealias Owner = (started: TimeInterval, session: String, left: Bool)
+    private var owners: [pid_t: Owner] = [:]
+    /// The commands that counted at the last look, by session. One that was given up on is no longer in here.
+    private var counted: [String: [AgentProcess.Command]] = [:]
     /// When a session's last command ended, and how many did since its last event (`after`).
     private var ended: [String: (at: Moment, after: TimeInterval, times: Int)] = [:]
 
@@ -28,7 +31,7 @@ struct SessionTracker {
     mutating func sessions(events: [AgentEvent], processes: [AgentProcess], hooked: Set<AgentKind>, clock: Clock) -> [AgentSession] {
         measure(processes, clock)
         struct Live {
-            var session: AgentSession, last: AgentEvent, state: State, process: AgentProcess?
+            var session: AgentSession, events: [AgentEvent], last: AgentEvent, state: State, process: AgentProcess?
             /// The last event that comes before the commands it leads to. The others may come while one runs.
             var asked: TimeInterval
         }
@@ -43,31 +46,57 @@ struct SessionTracker {
             else if last.pid != nil { continue }   // the agent crashed or was closed
             guard let state = Self.replay(sorted) else { continue }
             live.append(Live(session: AgentSession(id: id, agent: last.agent, state: state.working ? .working : .waitingForUser, since: clock.date(of: state.since)),
-                             last: last, state: state, process: process,
+                             events: sorted, last: last, state: state, process: process,
                              asked: (sorted.last { !late.contains($0.event) } ?? last).awake))
         }
 
-        // One Codex process can hold many sessions. Its commands go to the one that was active last.
-        var newest: [pid_t: Int] = [:]
-        for (i, item) in live.enumerated() {
-            if let pid = item.process?.pid, newest[pid].map({ live[$0].last.awake < item.last.awake }) ?? true { newest[pid] = i }
+        // One Codex process can hold many sessions, and nothing says which of them started a command or is busy.
+        var newest: [pid_t: String] = [:], owned: [pid_t: Owner] = [:]
+        for (pid, together) in Dictionary(grouping: live.filter { $0.process != nil }, by: { $0.process!.pid }) {
+            newest[pid] = together.max { $0.last.awake < $1.last.awake }!.session.id
+            for command in together[0].process!.commands {
+                /// The one that was active last most likely started it, but only one in the middle of a turn can. One that
+                /// asks comes second: a question that goes away unanswered is worse than one that stays a little longer.
+                func sign(_ item: Live) -> (Int, TimeInterval) {
+                    let before = item.events.filter { $0.awake < command.started }
+                    guard let last = before.last, let state = Self.replay(before), !state.over else { return (0, item.last.awake) }
+                    // A newer event of the same kind may already have replaced the one that answered a question.
+                    return (state.question == nil || item.state.question == nil ? 2 : 1, last.awake)
+                }
+                let known = owners[command.pid].flatMap { $0.started == command.started ? $0 : nil }
+                if let known, together.contains(where: { $0.session.id == known.session }) { owned[command.pid] = known }
+                else { owned[command.pid] = (command.started, known == nil ? together.max { sign($0) < sign($1) }!.session.id : newest[pid]!, known != nil) }
+            }
         }
-        var sessions: [AgentSession] = [], counting: [pid_t: [AgentProcess.Command]] = [:]
+        owners = owned
+        live = live.map { item in
+            var item = item
+            let commands = item.process?.commands ?? []
+            item.process?.commands = commands.compactMap { command in
+                var command = command
+                let owner = owned[command.pid]!
+                if owner.left { command.started = 0 }       // so it answers no question, and no turn waits for it
+                return owner.session == item.session.id ? command : nil
+            }
+            return item
+        }
+
+        var sessions: [AgentSession] = [], counting: [String: [AgentProcess.Command]] = [:]
         defer { counted = counting; ended = ended.filter { id, _ in live.contains { $0.session.id == id } } }
-        for (i, item) in live.enumerated() {
+        for item in live {
             var session = item.session, silent = clock.age(of: item.last.moment)
             var running: Int?
             if let process = item.process {
-                let commands = newest[process.pid] == i ? worthwhile(process, silent: silent, unfinishedSince: item.state.over ? nil : item.asked) : []
+                // The turn that waits for it may also be one of the others here.
+                let others = live.filter { $0.process?.pid == process.pid }, since = others.filter { !$0.state.over }.map(\.asked).min()
+                let commands = worthwhile(process, silent: silent, unfinishedSince: since, shared: others.count > 1)
                 running = commands.count
-                if newest[process.pid] == i {
-                    counting[process.pid] = item.state.shells == 0 ? [] : commands
-                    noteEnds(of: process, item.session.id, item.state, item.asked, clock)
-                }
+                counting[session.id] = item.state.shells == 0 ? [] : commands
+                noteEnds(of: process, session.id, item.state, item.asked, clock)
             }
             if let shells = item.state.shells { running = min(shells, running ?? shells) }   // Claude knows if a child isn't a command
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
-            let approved = item.process.map { newest[$0.pid] == i && $0.commands.contains(where: item.state.isApproved) } ?? false
+            let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false
             if let asked = item.state.question?.asked, !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
             }
@@ -81,7 +110,8 @@ struct SessionTracker {
                     continue
                 }
             }
-            if running ?? 0 == 0, item.process.map({ quietTime($0.pid, busyAgent) > 3600 }) ?? true {
+            // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
+            if running ?? 0 == 0, item.process.map({ newest[$0.pid] != session.id || quietTime($0.pid, busyAgent) > 3600 }) ?? true {
                 if silent > 2 * 3600 { continue }
                 // No event ever came to say the turn ended: Claude has none for some cases, and hooks can fail.
                 if silent > 3600 {
@@ -179,7 +209,7 @@ struct SessionTracker {
     /// Without events: working while a command runs or the agent has been busy for 3 minutes, then waiting.
     private mutating func guess(_ agent: AgentKind, _ processes: [AgentProcess], _ clock: Clock) -> AgentSession? {
         guard !processes.isEmpty else { lastBusy[agent] = nil; return nil }
-        let commands = processes.reduce(0) { $0 + worthwhile($1, silent: .infinity, unfinishedSince: nil).count }
+        let commands = processes.reduce(0) { $0 + worthwhile($1, silent: .infinity, unfinishedSince: nil, shared: false).count }
         let busy = processes.contains { loads[Limit(pid: $0.pid, share: busyAgent)]?.above.map { clock.now.awake - $0 >= 180 } ?? false }
         if commands > 0 || busy { lastBusy[agent] = clock.now }
         guard let last = lastBusy[agent] else { return nil }
@@ -190,13 +220,13 @@ struct SessionTracker {
     }
 
     /// Commands worth staying awake for. `silent` is how long ago the session's last event was, and
-    /// `unfinishedSince` when that was if its turn isn't over.
-    private func worthwhile(_ process: AgentProcess, silent: TimeInterval, unfinishedSince: TimeInterval?) -> [AgentProcess.Command] {
+    /// `unfinishedSince` when that was if its turn isn't over. If the process is `shared`, nobody knows whose they are.
+    private func worthwhile(_ process: AgentProcess, silent: TimeInterval, unfinishedSince: TimeInterval?, shared: Bool) -> [AgentProcess.Command] {
         process.commands.filter { command in
             let lastOutput = outputs[command.pid].map { now - $0.seen } ?? 0
             let quiet = min(quietTime(command.pid, busyCommand), lastOutput)
             // Started after the last event of such a turn, so the agent is waiting for it. Only one that hangs is this quiet.
-            if let unfinishedSince, command.started > unfinishedSince { return quiet < 3 * 3600 }
+            if let unfinishedSince, command.started > unfinishedSince, !(shared && command.listens) { return quiet < 3 * 3600 }
             // Left running in the background: a server nobody uses, or something like `tail -f`.
             if command.listens, quietTime(command.pid, busyServer) >= 300 { return false }
             return min(silent, quiet) < 3600
@@ -206,7 +236,7 @@ struct SessionTracker {
     /// After a reply, only what was started before it makes Yawn wait again. Other things that an idle agent starts now
     /// and then would otherwise keep the Mac awake forever.
     private mutating func noteEnds(of process: AgentProcess, _ session: String, _ state: State, _ asked: TimeInterval, _ clock: Clock) {
-        let gone = counted[process.pid, default: []].filter { old in !process.commands.contains { $0.pid == old.pid && $0.started == old.started } }
+        let gone = counted[session, default: []].filter { old in !process.commands.contains { $0.pid == old.pid && $0.started == old.started } }
         guard gone.contains(where: { !state.over || $0.started <= state.since.awake }) else { return }
         ended[session] = (clock.now, asked, ended[session].map { $0.after == asked ? $0.times + 1 : 1 } ?? 1)
     }
