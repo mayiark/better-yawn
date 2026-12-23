@@ -42,3 +42,11 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
         break
     }
 }
+
+@Test(.timeLimit(.minutes(1))) func aLookIsOnlyForSomebodyWhoListens() async {
+    let sensor = MacSensor()
+    #expect(await sensor.look() == nil)
+    var states = sensor.states().makeAsyncIterator()
+    _ = await states.next()
+    #expect(await sensor.look() != nil)
+}

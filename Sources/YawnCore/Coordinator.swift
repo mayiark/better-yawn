@@ -345,7 +345,11 @@ public struct SystemClock: TimeKeeping {
     }
 
     private func reply(to event: PhoneEvent) async -> PhoneReply {
-        if !quitting { heard(event) }
+        if !quitting {
+            heard(event)
+            // Right after a wake the news of the battery may still be on its way.
+            if let new = await sensors.look(), new != mac, !quitting { macChanged(to: new) }
+        }
         while let worker { await worker.value }     // so it never promises a hold that then fails
         if clock.steady < sureAt, mac?.lidClosedSince != nil {
             let before = clock.timeAsleep

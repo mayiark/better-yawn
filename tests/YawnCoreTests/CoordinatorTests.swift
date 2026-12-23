@@ -89,6 +89,9 @@ private struct FakeSensors: MacSensing {
     /// How the lid really is, even before the news of it arrives.
     let closed = OSAllocatedUnfairLock(initialState: false)
     @MainActor func lidIsClosed() async -> Bool { closed.withLock { $0 } }
+    /// What a look finds, before the news of it arrives.
+    let fresh = OSAllocatedUnfairLock<MacState?>(initialState: nil)
+    func look() async -> MacState? { fresh.withLock { $0 } }
 }
 @MainActor private final class FakePhone: PhoneLinking {
     let input = Feed<PhoneEvent>()
@@ -359,6 +362,21 @@ private struct FakeSensors: MacSensing {
         if who != "never slept" { w.clock.nap(3600) }
         if who == "just opened" { w.change { $0.screenOnSince = w.clock.now }; await w.settle() }
         #expect(await Press(w).reply?.awake == (who != "nobody"))
+    }
+
+    /// The battery went under the limit while the Mac slept, or the charger is in now, and Yawn hasn't heard yet.
+    @Test(arguments: [false, true]) func thePressLooksAtTheBatteryAgain(charging: Bool) async {
+        let w = await World()
+        w.change { $0.onBattery = true; $0.batteryPercent = charging ? 15 : 30 }
+        await w.lid(closed: true)
+        w.clock.nap(3600)
+        var new = w.mac
+        new.batteryPercent = 16
+        new.onBattery = !charging
+        w.sensors.fresh.withLock { [new] in $0 = new }
+        let press = await Press(w)
+        #expect(press.reply?.battery == 16 && press.reply?.charging == charging && press.reply?.awake == charging)
+        #expect(w.yawn.status.decision == (charging ? .hold(.phoneInUse) : .allowSleep(.batteryFloor)))
     }
 
     /// A refused press has nothing to promise, so it doesn't wait either.

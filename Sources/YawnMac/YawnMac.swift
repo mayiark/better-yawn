@@ -4,19 +4,25 @@ import IOKit.ps
 import IOKit.pwr_mgt
 import YawnCore
 import notify
+import os
 
 /// Reads the lid, battery, charger and heat. macOS says when something changed, so nothing runs in between.
 public struct MacSensor: MacSensing {
     public init() {}
+    private let watching = OSAllocatedUnfairLock<Watcher?>(initialState: nil)
 
     /// Sends the current state at once, then again after every change. Displays need the app's main run loop.
     public func states() -> AsyncStream<MacState> {
         AsyncStream { continuation in
             let watcher = Watcher { continuation.yield($0) }
+            watching.withLock { $0 = watcher }
             continuation.onTermination = { _ in watcher.stop() }
             watcher.start()
         }
     }
+
+    /// Takes less than a millisecond. `states` gets the same news.
+    public func look() async -> MacState? { await watching.withLock { $0 }?.look() }
 
     public func lidIsClosed() async -> Bool {
         Reading.lid() == true && !Reading.hasExternalDisplay()
@@ -102,6 +108,10 @@ private final class Watcher: @unchecked Sendable {
     private func screenTurnedOn() {
         let now = Date()
         queue.async { self.screenOnSince = now; self.check() }
+    }
+
+    func look() async -> MacState? {
+        await withCheckedContinuation { done in queue.async { self.check(); done.resume(returning: self.stopped ? nil : self.last) } }
     }
 
     func checkSoon() { queue.async { self.check() } }

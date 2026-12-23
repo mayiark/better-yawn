@@ -36,4 +36,10 @@ public protocol MacSensing: Sendable {
     func states() -> AsyncStream<MacState>
     /// Looks now, because news about the lid may still be on its way. False at a desk with an external display.
     func lidIsClosed() async -> Bool
+    /// Looks now. Nil if there is nothing to add to `states`.
+    func look() async -> MacState?
+}
+
+extension MacSensing {
+    public func look() async -> MacState? { nil }
 }
