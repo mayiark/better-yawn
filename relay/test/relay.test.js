@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { limitKey, macAccepts, macId, parseRequest, proof, replyText, requestText } from "../src/protocol.js";
 import { RelayCore } from "../src/core.js";
+import { waitingRoom } from "../../tests/server-wake/waiting-room.mjs";
 
 const K = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 let count = 0;
@@ -13,6 +14,7 @@ function relay({ connected = true, answer = true, testMode = true, wait = 30 } =
   const store = new Map();
   const r = { store, clock: 1_800_000_000_000, sent: [], alarms: [] };
   r.core = new RelayCore({
+    ...waitingRoom(wait),
     get: async (k) => structuredClone(store.get(k)),
     put: async (k, v) => void store.set(k, structuredClone(v)),
     clear: async () => store.clear(),
@@ -27,8 +29,11 @@ function relay({ connected = true, answer = true, testMode = true, wait = 30 } =
       if (answer && m.t === "msg") queueMicrotask(() => r.core.fromMac(lane, JSON.stringify({ t: "reply", nonce: m.nonce, body: "{}", proof: "p" })));
       return true;
     },
-  }, wait);
-  r.post = async (over) => r.core.send(JSON.stringify(await message(over, r.clock)));
+  });
+  r.post = async (over) => {
+    const out = await r.core.send(JSON.stringify(await message(over, r.clock)));
+    return out.waiting ?? out;
+  };
   return r;
 }
 

@@ -1,12 +1,14 @@
 // The Cloudflare side: checks the pass, finds that Mac's object and hands the work to RelayCore.
 import { DurableObject } from "cloudflare:workers";
-import { LANE, REGIONS, limitKey, macId } from "./protocol.js";
+import { LANE, REGIONS, REPLY_WAIT, limitKey, macId, parseRequest } from "./protocol.js";
 import { RelayCore } from "./core.js";
 
 const json = (status, body) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const MAX_BODY = 32_768;
 const ROUTES = ["GET /mac", "POST /send"];
 const TEST_ROUTES = ["GET /time", "POST /rounds", "GET /rounds"];
+// Marks an object's lines to waiting iPhones. No lane of a Mac can have this name.
+const PRESS = "/press";
 // The public server never takes test settings, not even from a deploy that asks for them.
 const testMode = (env) => env.TEST_MODE === "1" && !env.PUBLIC;
 
@@ -24,8 +26,29 @@ async function smallBody(request) {
   return text + decoder.decode();
 }
 
+// Passes a press on and waits for the Mac's answer. The wait is here, because waiting costs a worker nothing. An object
+// would be charged for every second, and a stranger could use up everybody's share. So it only keeps a line open to here and sleeps.
+async function press(object, url, text) {
+  const received = Date.now(), m = parseRequest(text);
+  if (!m) return json(400, { ok: false, error: "bad_request" });
+  const answer = await object.fetch(url, { headers: { Upgrade: "websocket", "Yawn-Press": JSON.stringify({ v: 1, ...m }) } });
+  const line = answer.webSocket;
+  if (!line) return answer;
+  let timer;
+  const got = new Promise((done) => {
+    line.addEventListener("message", ({ data }) => done(json(200, JSON.parse(data))));
+    line.addEventListener("close", () => done(json(503, { ok: false, error: "unavailable" })));
+    timer = setTimeout(() => done(json(504, { ok: false, error: "mac_timeout", t: { received, replied: Date.now() } })), REPLY_WAIT);
+  });
+  line.accept();
+  const response = await got;
+  clearTimeout(timer);
+  line.close();
+  return response;
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/") return new Response("Yawn relay\n");
     const route = `${request.method} ${url.pathname}`;
@@ -48,6 +71,11 @@ export default {
     const upgrade = request.headers.get("Upgrade");
     const headers = upgrade ? { Upgrade: upgrade } : {};
     try {
+      if (url.pathname === "/send") {
+        const answer = press(object, request.url, body);
+        ctx.waitUntil(answer);      // also if the iPhone hangs up: a Mac that is just reconnecting still gets the press
+        return await answer;
+      }
       return await object.fetch(request.url, { method: request.method, headers, body });
     } catch {
       return json(503, { ok: false, error: "unavailable" });
@@ -67,6 +95,16 @@ export class MacObject extends DurableObject {
       setAlarm: (ms) => ctx.storage.setAlarm(ms),
       now: () => Date.now(),
       testMode: testMode(env),
+      hold: (waiting) => {
+        const [there, here] = Object.values(new WebSocketPair());
+        ctx.acceptWebSocket(here, [PRESS]);
+        here.serializeAttachment(waiting);
+        return there;
+      },
+      waiting: () => ctx.getWebSockets(PRESS).filter((s) => s.readyState === WebSocket.OPEN).map((s) => ({
+        ...s.deserializeAttachment(),
+        answer(body) { try { s.send(JSON.stringify(body)); s.close(); } catch { /* the iPhone just gave up */ } },
+      })),
       send(lane, text) {
         const socket = open(lane);
         if (!socket) return false;
@@ -89,8 +127,11 @@ export class MacObject extends DurableObject {
       await this.core.note("open", lane);
       return new Response(null, { status: 101, webSocket: client });
     }
-    const result = url.pathname === "/send" ? await this.core.send(await request.text())
-      : request.method === "POST" ? await this.core.plan(await request.text())
+    if (url.pathname === "/send") {
+      const { waiting, status, body } = await this.core.send(request.headers.get("Yawn-Press"));
+      return waiting ? new Response(null, { status: 101, webSocket: waiting }) : json(status, body);
+    }
+    const result = request.method === "POST" ? await this.core.plan(await request.text())
       : await this.core.results();
     return json(result.status, result.body);
   }
@@ -99,6 +140,10 @@ export class MacObject extends DurableObject {
   async webSocketMessage(socket, text) {
     if (!(await this.core.fromMac(this.ctx.getTags(socket)[0], text))) socket.close(4008, "too many messages");
   }
-  webSocketClose(socket, code) { return this.core.note("close", this.ctx.getTags(socket)[0], code); }
-  webSocketError(socket) { return this.core.note("error", this.ctx.getTags(socket)[0]); }
+  webSocketClose(socket, code) { return this.note("close", socket, code); }
+  webSocketError(socket) { return this.note("error", socket); }
+  note(event, socket, code) {
+    const [lane] = this.ctx.getTags(socket);
+    if (lane !== PRESS) return this.core.note(event, lane, code);
+  }
 }

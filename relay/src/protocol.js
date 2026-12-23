@@ -4,6 +4,8 @@ export const TYPES = ["wake"];
 // Every place Cloudflare lets us ask for.
 export const REGIONS = ["wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me"];
 export const WINDOW = 60;
+// How long the iPhone waits for the Mac's answer.
+export const REPLY_WAIT = 20_000;
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 export const LANE = /^[a-z0-9-]{1,32}$/;

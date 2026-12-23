@@ -1,5 +1,7 @@
 // What the relay does for one Mac, with no Cloudflare code in it so it can be tested anywhere.
-// platform: { get(key), put(key, value), clear(), setAlarm(ms), connected(lane), send(lane, text) -> boolean, now(), testMode }
+// platform: { get(key), put(key, value), clear(), setAlarm(ms), connected(lane), send(lane, text) -> boolean, now(), testMode,
+//   hold({ nonce, lane, message, t }) -> whatever stands for the request that waits for the Mac's answer,
+//   waiting() -> [{ nonce, lane, message, t, answer(body) }], those that still wait }
 import { LANE, WINDOW, parseRequest } from "./protocol.js";
 
 const PER_MINUTE = 6;
@@ -10,18 +12,18 @@ const MAX_EVENTS = 200;
 const DAY = 24 * 3600_000;
 
 export class RelayCore {
-  constructor(platform, replyWait = 20_000) {
+  constructor(platform) {
     this.p = platform;
-    this.replyWait = replyWait;
-    this.waiting = new Map();
     this.fromMacTimes = [];
     // Everything is deleted after this long without use, so made-up passes leave nothing behind.
     this.keep = platform.testMode ? DAY : 3600_000;
   }
 
+  // Returns the refusal, or { waiting } once the Mac was told. How long to wait is up to whoever asked: nothing here may keep
+  // the object busy meanwhile, because Cloudflare charges for that time.
   async send(text) {
     const received = this.p.now();
-    const fail = (status, error, t = { received }) => ({ status, body: { ok: false, error, t } });
+    const fail = (status, error) => ({ status, body: { ok: false, error, t: { received } } });
     const m = parseRequest(text);
     if (!m) return fail(400, "bad_request");
     if (Math.abs(received / 1000 - m.ts) > WINDOW) return fail(403, "stale");
@@ -42,26 +44,14 @@ export class RelayCore {
 
     const forwarded = this.p.now();
     const message = JSON.stringify({ t: "msg", ...m, forwarded });
-    let timer;
-    const answer = new Promise((resolve) => {
-      this.waiting.set(m.nonce, { lane: m.lane, message, resolve });
-      timer = setTimeout(() => resolve(null), this.replyWait);
-    });
-    try {
-      if (!this.p.send(m.lane, message)) return fail(503, "mac_not_connected");
-      const reply = await answer;
-      const t = { received, forwarded, replied: this.p.now() };
-      return reply ? { status: 200, body: { ok: true, reply, t } } : fail(504, "mac_timeout", t);
-    } finally {
-      clearTimeout(timer);
-      this.waiting.delete(m.nonce);
-    }
+    if (!this.p.send(m.lane, message)) return fail(503, "mac_not_connected");
+    return { waiting: this.p.hold({ nonce: m.nonce, lane: m.lane, message, t: { received, forwarded } }) };
   }
 
   // The Mac has a new connection. The old one may have died without anyone noticing, so whatever is still waiting
   // is sent again, unchanged. The Mac ignores what it already had, and the answer may come on either connection.
   macConnected(lane) {
-    for (const w of this.waiting.values()) if (w.lane === lane) this.p.send(lane, w.message);
+    for (const w of this.p.waiting()) if (w.lane === lane) this.p.send(lane, w.message);
   }
 
   // Returns false when the sender is flooding and should be cut off.
@@ -73,7 +63,8 @@ export class RelayCore {
     let m;
     try { m = JSON.parse(text); } catch { return true; }
     if (m?.t === "reply" && [m.nonce, m.body, m.proof].every((x) => typeof x === "string")) {
-      this.waiting.get(m.nonce)?.resolve({ nonce: m.nonce, body: m.body, proof: m.proof });
+      const w = this.p.waiting().find((w) => w.nonce === m.nonce);
+      w?.answer({ ok: true, reply: { nonce: m.nonce, body: m.body, proof: m.proof }, t: { ...w.t, replied: now } });
     }
     if (m?.t === "ack" && this.p.testMode) {
       const replied = this.p.now();

@@ -48,7 +48,7 @@ Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never g
 The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour. Nothing is saved when the Mac is not connected.
 It then forwards the message and holds the request for up to 20 s while it waits for the Mac's reply.
 
-A connection can die without the relay noticing. So if the Mac connects while a request is waiting, the relay sends that request again on the new connection at once, exactly as before, `forwarded` included. This doesn't make the wait longer and doesn't count towards the limits. The first reply with the right nonce is the answer, whether it comes on the new connection or late on the old one. The waiting request is only kept in memory, and is gone once it is answered or the 20 s are over. If the Mac isn't connected when the request arrives, the answer is still `mac_not_connected` at once.
+A connection can die without the relay noticing. So if the Mac connects while a request is waiting, the relay sends that request again on the new connection at once, exactly as before, `forwarded` included. This doesn't make the wait longer and doesn't count towards the limits. The first reply with the right nonce is the answer, whether it comes on the new connection or late on the old one. The waiting request is only kept with the open line to the iPhone, never in storage, and is gone once it is answered or the 20 s are over. Meanwhile the object can sleep. If the iPhone hangs up, the wait still goes on, so that a Mac that is just reconnecting gets the wake. If the Mac isn't connected when the request arrives, the answer is still `mac_not_connected` at once.
 
 Success:
 

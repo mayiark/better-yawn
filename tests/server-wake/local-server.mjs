@@ -1,5 +1,6 @@
 // Runs the relay's own logic on this Mac only (127.0.0.1), standing in for Cloudflare.
 import http from "node:http";
+import { waitingRoom } from "./waiting-room.mjs";
 import { acceptKey, frame, readFrames } from "./ws.mjs";
 import { RelayCore } from "../../relay/src/core.js";
 import { macId } from "../../relay/src/protocol.js";
@@ -11,6 +12,7 @@ export async function startLocal(port = 0) {
       const store = new Map();
       const m = { sockets: new Map(), alarm: null };
       m.core = new RelayCore({
+        ...waitingRoom(),
         get: async (k) => structuredClone(store.get(k)),
         put: async (k, v) => void store.set(k, structuredClone(v)),
         clear: async () => store.clear(),
@@ -31,7 +33,7 @@ export async function startLocal(port = 0) {
     const path = new URL(req.url, "http://x").pathname;
     const reply = !id ? { status: 401, body: { error: "unauthorized" } }
       : path === "/time" ? { status: 200, body: { now: Date.now() } }
-      : path === "/send" ? await mac(id).core.send(text)
+      : path === "/send" ? await mac(id).core.send(text).then((r) => r.waiting ?? r)
       : path === "/rounds" ? await (req.method === "POST" ? mac(id).core.plan(text) : mac(id).core.results())
       : { status: 404, body: { error: "not_found" } };
     res.writeHead(reply.status, { "Content-Type": "application/json" }).end(JSON.stringify(reply.body));

@@ -43,9 +43,9 @@ after(() => Promise.all(running.map((mf) => mf.dispose())));
 function pair() {
   const authorization = pass(++count);
   const mac = {
-    press: async () => {
+    press: async (signal) => {
       const m = { v: 1, type: "wake", ts: Math.floor(Date.now() / 1000), nonce: (++count).toString(16).padStart(32, "0"), lane: "main", proof: "b".repeat(64) };
-      return (await fetch(new URL("/send", url), { method: "POST", headers: { authorization }, body: JSON.stringify(m) })).json();
+      return (await fetch(new URL("/send", url), { method: "POST", headers: { authorization }, body: JSON.stringify(m), signal })).json();
     },
     // A plain socket that answers nothing by itself, not even a goodbye, like a connection that has died.
     connect: () => new Promise((done) => {
@@ -132,6 +132,49 @@ test("it also works after the object has hibernated, and nothing old is sent aft
   assert.equal((await next).reply.body, "next");
 });
 
+// Cloudflare charges for as long as an object can't sleep. A stranger could use up everybody's share with presses that no Mac
+// answers, if each kept an object awake for the whole wait.
+test("the object can sleep while an iPhone waits, and still passes the answer on", async () => {
+  const mac = pair();
+  const line = await mac.connect();
+  const answer = mac.press();
+  await until(() => line.got.length);
+  await mac.hibernate();
+  line.answer(line.got[0], "late");
+  assert.equal((await answer).reply.body, "late");
+});
+test("an object that slept sends a waiting press to a new connection as well", async () => {
+  const mac = pair();
+  const old = await mac.connect();
+  const answer = mac.press();
+  await until(() => old.got.length);
+  await mac.hibernate();
+  const fresh = await mac.connect();
+  await until(() => fresh.got.length);
+  assert.deepEqual(fresh.got, old.got);
+  await mac.hibernate();
+  fresh.answer(fresh.got[0], "new");
+  assert.equal((await answer).reply.body, "new");
+});
+test("a press still reaches a Mac that reconnects after the iPhone hung up", async () => {
+  const mac = pair();
+  const old = await mac.connect();
+  const gone = new AbortController();
+  const answer = mac.press(gone.signal).catch((error) => error.name);
+  await until(() => old.got.length);
+  gone.abort();
+  assert.equal(await answer, "AbortError");
+  const fresh = await mac.connect();
+  await until(() => fresh.got.length);
+  assert.deepEqual(fresh.got, old.got);
+  fresh.answer(fresh.got[0], "nobody hears this");
+  await until(() => old.closed.length);
+  const next = mac.press();
+  await until(() => fresh.got.length === 2);
+  fresh.answer(fresh.got[1], "next");
+  assert.equal((await next).reply.body, "next");
+});
+
 test("the public server is a worker of its own, without test settings or a workers.dev address", () => {
   const [open, own] = [config("public"), config()];
   assert.notEqual(open.name, own.name);
@@ -180,9 +223,10 @@ test("the object learns nothing about the sender", async () => {
     import { DurableObject } from "cloudflare:workers";
     export class MacObject extends DurableObject { fetch(r) { return Response.json([[...r.headers], r.cf ?? null]); } }`;
   const { url } = await start("public", { spy });
-  const response = await fetch(new URL("/send", url), { method: "POST", body: "{}",
+  const press = { v: 1, type: "wake", ts: 1, nonce: "a".repeat(32), lane: "main", proof: "b".repeat(64) };
+  const response = await fetch(new URL("/send", url), { method: "POST", body: JSON.stringify({ ...press, name: "someone" }),
     headers: { authorization: pass(1), "CF-Connecting-IP": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Forwarded-For": "192.0.2.1", "CF-IPCountry": "XX", "User-Agent": "someone" } });
   const [headers, cf] = await response.json();
-  assert.deepEqual(headers.filter(([name]) => !["content-length", "content-type"].includes(name)), []);
+  assert.deepEqual(headers, [["upgrade", "websocket"], ["yawn-press", JSON.stringify(press)]]);
   assert.equal(cf, null);
 });
