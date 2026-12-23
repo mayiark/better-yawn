@@ -1,4 +1,4 @@
-// Reads the text of `pmset -g log`. Also used by ../reconnect. Nothing here runs a command.
+// Reads the text of `pmset -g log`. Nothing here runs a command.
 
 // Who woke the Mac? "network" can be Yawn's phone wake or any other Wi-Fi traffic: macOS doesn't say which.
 export function wakeKind(why) {

@@ -1,5 +1,5 @@
 // Pure sums for the report, so they can be tested without a sleeping Mac.
-export const GOAL = 3; // seconds from "server sends" to "the Mac has answered"; leaves about 2 for the phone and the agent
+const GOAL = 3; // seconds from "server sends" to "the Mac has answered"; leaves about 2 for the phone and the agent
 
 export const median = (list) => {
   const s = [...list].sort((a, b) => a - b);
