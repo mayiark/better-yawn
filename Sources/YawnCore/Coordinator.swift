@@ -127,6 +127,8 @@ public struct SystemClock: TimeKeeping {
     /// macOS restarts a crashed helper after about 10 s, so a shorter gap is no reason to let the Mac sleep.
     private static let longestOutage = 30.0
     private static let retry = 60.0
+    /// The blocker refuses at this many percent.
+    private static let empty = 10
     /// Time awake without a sign of life from whatever watches the agents. Then its last news counts no more, or a stuck
     /// "working" would keep a closed Mac awake for good.
     private static let longestSilence = 600.0
@@ -230,6 +232,8 @@ public struct SystemClock: TimeKeeping {
         }
         if (old?.lidClosedSince == nil) != (new.lidClosedSince == nil) || old?.onBattery != new.onBattery
             || old?.screenOnSince != new.screenOnSince { gaveUp = false }
+        // The blocker takes this again, and that the battery got too low is no longer true.
+        if let old, old.batteryPercent <= Self.empty, new.batteryPercent > Self.empty { gaveUp = false; problems[.hold] = nil }
         if let old, old.lidClosedSince == nil, new.lidClosedSince != nil, !held, case .allowSleep(let reason) = refresh() {
             // macOS sleeps by itself when the lid closes, unless the lid closed just before the block was gone.
             saved.lastSleep = whySleep(reason, at: clock.now)
@@ -479,7 +483,7 @@ public struct SystemClock: TimeKeeping {
     /// The blocker only says no, so this works out which of its limits it was, if any.
     private func whyHoldingFailed() -> SleepReason? {
         if status.mac.heat == .critical { return .heat }
-        if status.mac.batteryPercent <= 10 { return .batteryFloor }    // on the charger too
+        if status.mac.batteryPercent <= Self.empty { return .batteryFloor }    // on the charger too
         return nil
     }
 

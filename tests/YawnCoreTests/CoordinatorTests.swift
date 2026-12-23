@@ -872,6 +872,37 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .batteryFloor)
     }
 
+    /// It charged while the Mac slept. A wake in between may last only seconds.
+    @Test(arguments: [true, false]) func aChargedBatteryIsTriedAtOnce(lidClosed: Bool) async {
+        let w = await World()
+        w.change { $0.batteryPercent = 8 }
+        w.blocker.refuses = true
+        await w.agent(.working)
+        if lidClosed { await w.lid(closed: true) }
+        w.clock.nap(3600)
+        w.blocker.calls = []
+        w.change { $0.batteryPercent = 10 }
+        await w.settle()
+        #expect(w.blocker.calls.isEmpty)
+        w.blocker.refuses = false
+        w.change { $0.batteryPercent = 11 }
+        await w.settle()
+        #expect(w.blocker.calls == [.block] && w.yawn.status.problem == nil)
+    }
+
+    /// Nothing works any more, so nothing is tried. The menu must not blame the battery all the same.
+    @Test func aChargedBatteryIsNoLongerTooLow() async {
+        let w = await World()
+        w.change { $0.batteryPercent = 8 }
+        w.blocker.refuses = true
+        await w.agent(.working)
+        await w.agent(nil)
+        #expect(w.yawn.status.problem?.contains("battery") == true)
+        w.change { $0.batteryPercent = 50 }
+        await w.settle()
+        #expect(w.yawn.status.problem == nil)
+    }
+
     @Test func aRefusalWithTheLidOpenIsTriedOnceAMinute() async {
         let w = await World()
         w.blocker.refuses = true
