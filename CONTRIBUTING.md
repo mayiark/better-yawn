@@ -1,6 +1,6 @@
 # Contributing
 
-You need an Apple Silicon Mac and Xcode 27. Xcode 27.1 needs macOS 26.6 or newer, only the finished app runs on macOS 14 too. Older Xcode versions aren't tested. Some tests also need Node 24.
+You need an Apple Silicon Mac and Xcode 27. Xcode 27.1 needs macOS 26.6 or newer, only the finished app runs on macOS 14 too. Older Xcode versions aren't tested. `xcode-select -p` must show a folder in Xcode, not the Command Line Tools. Some tests also need Node 24 or newer.
 
 ## Build and try
 
@@ -10,9 +10,11 @@ You need an Apple Silicon Mac and Xcode 27. Xcode 27.1 needs macOS 26.6 or newer
 
 Of these, only `make-app.sh` downloads something: Sparkle, which installs updates. It checks that it's the right file.
 
+The real app changes your Mac once you set it up: it goes into your agents' settings, opens at login and installs a part that runs as root. "Remove Yawn" in its Settings undoes that.
+
 ## Test
 
-    swift test                                       # needs Node
+    scripts/swift-tests.sh                           # swift test, but also notices if a test program crashes. Needs Node
     node --test tests/*/*.test.mjs                   # the tools in tests/
     (cd iphone && python3 -m unittest test_shortcuts)
 
