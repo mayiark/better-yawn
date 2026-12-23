@@ -19,7 +19,8 @@ struct MenuCard: Equatable {
     var choices: [Choice] { [main, later].compactMap { $0 } + others }
 
     @MainActor init(_ controller: any YawnControlling, enterPassword: @escaping () -> Void, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void) {
-        let setup = controller.needsSetup ? Choice(title: "Finish setup", press: openSetup) : nil
+        let isLeaving = controller.removal != .no       // then only quitting is left
+        let setup = controller.needsSetup && !isLeaving ? Choice(title: "Finish setup", press: openSetup) : nil
         (face, words) = controller.menuLook
         if controller.needsPassword {
             let problem = controller.passwordProblem
@@ -28,7 +29,7 @@ struct MenuCard: Equatable {
                 main = .init(title: problem == nil ? "Enter password" : "Try again", press: enterPassword)
                 later = setup
             }
-        } else if controller.status.decision == .allowSleep(.turnedOff), controller.status.problem == nil {
+        } else if !isLeaving, controller.status.decision == .allowSleep(.turnedOff), controller.status.problem == nil {
             main = .init(title: "Turn it on") { controller.settings.enabled = true }
             later = setup
         } else {
@@ -137,7 +138,8 @@ extension YawnControlling {
 
     /// macOS never got the password, or the helper it was for is gone.
     var needsPassword: Bool {
-        switch steps[.keepAwake] {
+        guard removal == .no else { return false }
+        return switch steps[.keepAwake] {
         case .needsYou, .failed: true
         case .waiting: status.problem != nil
         case .working, .done, .notNeeded, nil: false
