@@ -96,4 +96,26 @@ jobs:
             echo "::error::There is already a release or draft for this tag. Delete the draft first, or use a new version."
             exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Yawn ${GITHUB_REF_NAME#v}" --notes ""
+          pictures=https://raw.githubusercontent.com/$GH_REPO/$GITHUB_REF_NAME/design/install-guide
+          gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Yawn ${GITHUB_REF_NAME#v}" --notes-file - <<END
+          Download **Yawn-${GITHUB_REF_NAME#v}.zip** below and open it. It needs a Mac with Apple silicon and macOS 14 or newer.
+
+          Apple hasn't checked Yawn, so macOS blocks it the first time you open it.
+
+          ### macOS 15 and newer
+
+          1. Drag Yawn to Applications.
+          2. Open it. In the warning, click Done.
+          3. Go to System Settings > Privacy & Security, scroll down and click Open Anyway.
+          4. Click Open Anyway again and enter your password.
+
+          ![The four steps on macOS 15 and newer]($pictures/macos-15-and-newer.png)
+
+          ### macOS 14
+
+          1. Drag Yawn to Applications.
+          2. Hold Control, click Yawn and choose Open.
+          3. Click Open.
+
+          ![The three steps on macOS 14]($pictures/macos-14.png)
+          END
