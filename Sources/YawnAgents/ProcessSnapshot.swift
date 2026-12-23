@@ -42,7 +42,7 @@ enum ProcessSnapshot {
                 // Under a second old is most likely a hook, not a command.
                 guard getsid(child) == child, !known.contains(child), let started = started(child), now - started > 1,
                       // Claude keeps a git file watcher running that looks just like a command.
-                      !arguments(of: child).contains("fsmonitor--daemon") else { continue }
+                      !hasArgument("fsmonitor--daemon", child) else { continue }
                 var family = [child], next = 0
                 while next < family.count { family += children[family[next]] ?? []; next += 1 }
                 agents[i].commands.append(.init(pid: child, started: started, cpu: family.reduce(0) { $0 + cpu(of: $1, withEnded: true) },
@@ -117,12 +117,28 @@ enum ProcessSnapshot {
         }.max()
     }
 
-    /// Only looked at, never kept.
-    private static func arguments(of pid: pid_t) -> String {
+    /// Whether one of a program's arguments contains `text`. macOS only gives them together with the program's environment,
+    /// which may hold passwords. So nothing in there is made into text, and all of it is wiped right after.
+    static func hasArgument(_ text: String, _ pid: pid_t) -> Bool {
         var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
-        guard sysctl(&name, 3, nil, &size, nil, 0) == 0 else { return "" }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0 else { return "" }
-        return String(decoding: buffer.prefix(size), as: UTF8.self)
+        guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 0 else { return false }
+        let block = UnsafeMutableRawBufferPointer.allocate(byteCount: size, alignment: 8)
+        defer { memset_s(block.baseAddress!, block.count, 0, block.count); block.deallocate() }
+        guard sysctl(&name, 3, block.baseAddress!, &size, nil, 0) == 0 else { return false }
+        return hasArgument(text, in: UnsafeRawBufferPointer(rebasing: block.prefix(size)))
+    }
+
+    /// The block has the number of arguments, the program's path, zeros up to a multiple of 8, the arguments, and then the
+    /// environment, which this never gets to. Each text ends with a zero.
+    static func hasArgument(_ text: String, in block: UnsafeRawBufferPointer) -> Bool {
+        guard block.count > 4, let path = block[4...].firstIndex(of: 0) else { return false }
+        var next = 4 + ((path - 4) / 8 + 1) * 8, left = block.loadUnaligned(as: Int32.self)
+        guard next < block.count, block[path..<next].allSatisfy({ $0 == 0 }) else { return false }
+        while left > 0, let end = block[next...].firstIndex(of: 0) {
+            // Much faster than Swift's `contains`. A command can be very long.
+            if memmem(block.baseAddress! + next, end - next, text, text.utf8.count) != nil { return true }
+            next = end + 1; left -= 1
+        }
+        return false
     }
 }

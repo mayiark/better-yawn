@@ -1,0 +1,47 @@
+import Foundation
+import Testing
+@testable import YawnAgents
+
+/// macOS gives a program's arguments and its environment in one block. Yawn may only look at the arguments.
+@Suite struct ArgumentTests {
+    private func block(count: Int32, path: String = "/x/git", _ texts: [String], ended: Bool = true) -> [UInt8] {
+        var bytes = withUnsafeBytes(of: count) { Array($0) } + Array(path.utf8) + [0]
+        while (bytes.count - 4) % 8 != 0 { bytes.append(0) }
+        for text in texts { bytes += Array(text.utf8) + [0] }
+        return ended ? bytes : bytes.dropLast()
+    }
+    private func has(_ text: String, _ bytes: [UInt8]) -> Bool { bytes.withUnsafeBytes { ProcessSnapshot.hasArgument(text, in: $0) } }
+
+    @Test(arguments: ["/", "/x/git", "/xx/git", "/xxx/git", "/usr/local/bin/git"]) func onlyArgumentsAreLookedAt(path: String) {
+        let whole = block(count: 3, path: path, ["git", "", "fsmonitor--daemon", "PASSWORD=secret", "LAST=1"])
+        #expect(has("git", whole) && has("fsmonitor--daemon", whole))
+        #expect(!has("secret", whole) && !has("LAST", whole))
+        // An empty first argument looks like the zeros before it.
+        let odd = block(count: 2, path: path, ["", "run", "PASSWORD=secret"])
+        #expect(has("run", odd) && !has("secret", odd))
+    }
+
+    @Test func brokenBlocks() {
+        let texts = ["git", "run", "PASSWORD=secret"]
+        for count: Int32 in [0, -1, .min, 1, 2] { #expect(!has("secret", block(count: count, texts))) }
+        #expect(!has("other", block(count: .max, texts)), "it stops at the end")
+        #expect(!has("secret", block(count: 3, texts, ended: false)), "no end")
+        let whole = block(count: 2, texts)
+        for size in 0...whole.count { #expect(!has("secret", Array(whole.prefix(size)))) }
+        #expect(!has("secret", Array(repeating: 0xff, count: 40)) && !has("wanted", []))
+        #expect(has("wanted", block(count: 1, [String(repeating: "wante", count: 100_000) + "wanted", "PASSWORD=secret"])), "a long one")
+    }
+
+    /// The real thing, with two lengths of path.
+    @Test(arguments: ["/bin/sh", "/bin/bash"]) func realPrograms(path: String) throws {
+        let run = Process(), pipe = Pipe()
+        run.executableURL = URL(filePath: path); run.standardOutput = pipe
+        run.arguments = ["-c", "echo; read line", "one", "last-one"]
+        run.standardInput = Pipe()
+        try run.run()
+        defer { run.terminate() }
+        _ = try pipe.fileHandleForReading.read(upToCount: 1)     // it is up
+        #expect(ProcessSnapshot.hasArgument("last-one", run.processIdentifier))
+        #expect(!ProcessSnapshot.hasArgument("another", run.processIdentifier))
+    }
+}
