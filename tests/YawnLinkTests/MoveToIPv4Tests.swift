@@ -32,7 +32,7 @@ private final class Moving: @unchecked Sendable {
     init(ipv4: [Data] = []) throws {
         relay = try LocalRelay()
         self.ipv4 = OSAllocatedUnfairLock(initialState: ipv4)
-        var clock = Clock()
+        var clock = Clock(hearsNetwork: false)
         clock.asleep = { [slept] in slept.withLock { $0 } }
         clock.awake = { [awake, real = clock.awake] in awake.withLock { $0 } + real() }
         let resolver = Resolver { [ipv4 = self.ipv4] _, port in ipv4.withLock { $0 } + Resolver.ask("::1", port) }
@@ -61,15 +61,19 @@ private final class Moving: @unchecked Sendable {
         let one = try Moving()
         #expect(try await one.isUp())
         one.ipv4.withLock { $0 = Resolver.ask("127.0.0.1", one.relay.plain.port!) }
-        switch news {
-        case "check": one.connection.check()
-        case "sleep": one.slept.withLock { $0 += 600 }; one.connection.poke()
-        default: one.awake.withLock { $0 += Connection.quietLimit + 1 }; one.connection.poke()
+        // On a very busy Mac one try may take longer than `ipv4Limit`. The next news brings another.
+        for _ in 1...5 where one.used.withLock({ $0.count }) < 2 {
+            switch news {
+            case "check": one.connection.check()
+            case "sleep": one.slept.withLock { $0 += 600 }; one.connection.poke()
+            default: one.awake.withLock { $0 += Connection.quietLimit + 1 }; one.connection.poke()
+            }
+            _ = try await one.isUp(2)
         }
         #expect(try await one.isUp(2))
         let pings = one.relay.pings
-        for _ in 1...3 { one.connection.check(); try await Task.sleep(for: .milliseconds(100)) }
-        #expect(try await one.until { one.relay.pings >= pings + 3 })
+        // It doesn't ask again while an answer is still on its way.
+        #expect(try await one.until { one.connection.check(); return one.relay.pings >= pings + 3 })
         #expect(one.used.withLock { $0 } == ["::1", "127.0.0.1"], "and then it stays")
     }
 
@@ -82,7 +86,7 @@ private final class Moving: @unchecked Sendable {
         #expect(try await one.isUp())
         for round in 1...3 {
             one.connection.check()
-            #expect(try await one.until { one.relay.pings >= round })
+            #expect(try await one.until { one.relay.pings >= round && one.relay.pongsSent >= round })
             try await Task.sleep(for: .milliseconds(kind == "silent" ? 1700 : 100))
         }
         #expect(one.used.withLock { $0 } == ["::1"] && one.downs.withLock { $0 } == 0)

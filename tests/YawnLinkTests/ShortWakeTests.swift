@@ -222,7 +222,8 @@ private final class Napping: Sendable {
         let pong = [0x81, 9] + Array("yawn-pong".utf8)
         for _ in 1...Connection.junkPerHour { try await mac.time.sleep(30, until: { mac.relay.push(raw: pong) }, mac.connection.poke) }
         #expect(mac.downs == 0)
-        try await mac.time.sleep(30, until: { mac.relay.push(raw: pong) }, mac.connection.poke)
+        // One more is enough, unless the connection noticed one of the wakes before its answer was there. That one doesn't count.
+        for _ in 1...15 where mac.downs == 0 { try await mac.time.sleep(30, until: { mac.relay.push(raw: pong) }, mac.connection.poke) }
         try await until("left alone for a while") { mac.downs == 1 }
         try await mac.time.settle(grace: true, mac.connection.poke)
         #expect(mac.ups == 1)

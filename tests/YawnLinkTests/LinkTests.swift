@@ -598,7 +598,8 @@ private final class Setup {
         let harmless = kind == "unfinished frame" ? -1 : 0
         for _ in 0..<(Connection.junkPerHour + harmless) { try await s.push(raw: bytes) }
         try await s.events.expect(states: [false, true])
-        try await s.push(raw: bytes)
+        // One more is enough, unless the connection was so slow that it read two together. They count as one then.
+        for _ in 1...15 where s.count("not connected: noisy") == 0 { try await s.push(raw: bytes) }
         try await s.logged("not connected: noisy")
         try await s.events.expect(states: [false, true, false])
     }

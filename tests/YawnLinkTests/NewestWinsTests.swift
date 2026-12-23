@@ -32,7 +32,7 @@ private final class Copy: Sendable {
     init(_ relay: LocalRelay, deaf: OSAllocatedUnfairLock<[Data]> = .init(initialState: [])) {
         let passed = OSAllocatedUnfairLock(initialState: 0.0), isUp = OSAllocatedUnfairLock(initialState: false), log = OSAllocatedUnfairLock(initialState: [String]())
         (self.passed, self.isUp, self.log) = (passed, isUp, log)
-        var clock = Clock()
+        var clock = Clock(hearsNetwork: false)
         clock.awake = { [real = clock.awake] in passed.withLock { $0 } + real() }
         connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), clock: clock,
                                 resolver: Resolver { _, port in deaf.withLock { $0 } + Resolver.ask("::1", port) }, log: { line in log.withLock { $0.append(line) } }) { event in

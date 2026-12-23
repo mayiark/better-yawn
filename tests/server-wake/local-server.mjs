@@ -43,6 +43,7 @@ export async function startLocal(port = 0) {
     const id = await macId(req.headers.authorization);
     if (!id) return socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
     const lane = new URL(req.url, "http://x").searchParams.get("lane");
+    if (socket.destroyed) return;      // it hung up meanwhile, and its "close" is over
     const m = mac(id);
     m.sockets.get(lane)?.destroy();
     m.sockets.set(lane, socket);
