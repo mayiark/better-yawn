@@ -1,9 +1,9 @@
 #!/bin/bash
 # Signs a drafted release, so that every Yawn out there can install it. Run this yourself, on the Mac that has the key:
 #   scripts/sign-update.sh
-# It takes the version from app.conf, checks that GitHub built the draft's zip from the same code as that tag on this Mac,
-# signs it, and adds the signed feed to the draft. macOS asks for your keychain. Nobody sees anything before you press
-# Publish on GitHub.
+# It takes the version from app.conf, checks that GitHub built the draft's zip and install.sh from the same code as that tag
+# on this Mac, signs the zip, and adds the signed feed to the draft. macOS asks for your keychain. Nobody sees anything
+# before you press Publish on GitHub.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -24,14 +24,19 @@ found=$(cd "$root" && find . \( -name .git -o -name .build -o -name node_modules
 
 echo "1. Getting the draft of $tag"
 [ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" = true ] || stop "there is no draft of $tag, or it is already published."
-gh release download "$tag" --repo "$repo" --pattern "$zip" --pattern "$zip.sha256" --dir "$work"
+gh release download "$tag" --repo "$repo" --pattern "$zip" --pattern "$zip.sha256" --pattern install.sh --dir "$work"
 
-echo "2. Checking that GitHub built it from $tag as it is on this Mac"
+echo "2. Checking that GitHub built both from $tag as it is on this Mac"
 # Anyone with the GitHub account could move the tag to other code, or have a machine of their own do the build.
 commit=$(git -C "$root" rev-parse --verify --quiet "$tag^{commit}") || stop "there is no tag $tag on this Mac."
-gh attestation verify "$work/$zip" --repo "$repo" --source-ref "refs/tags/$tag" --source-digest "$commit" \
-    --deny-self-hosted-runners --signer-workflow "$repo/.github/workflows/release.yml"
+for file in "$zip" install.sh; do
+    gh attestation verify "$work/$file" --repo "$repo" --source-ref "refs/tags/$tag" --source-digest "$commit" \
+        --deny-self-hosted-runners --signer-workflow "$repo/.github/workflows/release.yml"
+done
 "$root/scripts/check-app.sh" "$work/$zip" > "$work/report" || { grep FAIL "$work/report"; stop "the app isn't right."; }
+# People run this one in Terminal, so it has to be the tag's script, filled in for exactly this zip. As in make-release.sh.
+git -C "$root" show "$tag:scripts/install.sh" | sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(shasum -a 256 < "$work/$zip" | cut -d ' ' -f 1)/" \
+    | cmp -s - "$work/install.sh" || stop "install.sh in the draft isn't the one that belongs to this zip."
 
 echo "3. Checking the helper's version"
 # Yawn only replaces the installed helper if the new one has a higher version.
