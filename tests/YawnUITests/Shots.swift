@@ -144,6 +144,8 @@ import YawnCore
     private final class KeyWindow: NSWindow {
         override var isKeyWindow: Bool { true }
         override var isMainWindow: Bool { true }
+        /// Sharp pictures, also on a Mac without a Retina display.
+        override var backingScaleFactor: CGFloat { 2 }
     }
 
     static func write(_ image: CGImage, _ name: String, to folder: URL) throws {

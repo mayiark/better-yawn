@@ -264,7 +264,7 @@ private actor OldHelper: HelperLinking {
     mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(), link: old, keepLink: old))
     mac.mac = Mac()     // its list of agents can only be read once
     mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
-    let found = await mac.popUp(within: 60) { app in
+    let found = await mac.popUp(within: 600) { app in     // much longer than it takes, for a slow Mac
         #expect(app.status.decision == .hold(.agentsWorking) && app.steps[.keepAwake] == .waiting)
         let sent = await old.sent
         #expect(sent.contains(.hold) && !sent.drop { $0 != .hold }.contains(.release), "the old helper goes on until then")

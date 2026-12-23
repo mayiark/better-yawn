@@ -246,9 +246,14 @@ import YawnCore
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["en-US"]
         let image = CIImage(cgImage: try Shots.render(moment.view, .light)).transformed(by: .init(scaleX: 2, y: 2))
-        try VNImageRequestHandler(ciImage: image).perform([request])
+        // Some virtual Macs, like GitHub's with macOS 27, only have the fast way.
+        do { try VNImageRequestHandler(ciImage: image).perform([request]) } catch {
+            request.recognitionLevel = .fast
+            try VNImageRequestHandler(ciImage: image).perform([request])
+        }
         let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " | ")
-        for button in buttons { #expect(words.contains(button), "\(words)") }
+        // Older versions of macOS read "Set up" as "Setup".
+        for button in buttons { #expect(words.replacing(" ", with: "").contains(button.replacing(" ", with: "")), "\(words)") }
     }
 
     /// Set YAWN_SHOTS to a folder to save every screen as a picture. No window is shown.
