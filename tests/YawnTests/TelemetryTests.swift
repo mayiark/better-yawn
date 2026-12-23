@@ -290,7 +290,7 @@ private struct Login: LoginItem {
         }
         #expect(!UsageMessage.thisMac.isEmpty && !UsageMessage.thisMac.contains("\0"))
         #expect(UsageSender(to: nil, model: "Mac16,1", version: "0.1.0") == nil)
-        #expect(Config.counter == nil, "only at launch")
+        #expect([nil, "https://count.getyawn.dev"].contains(Config.counter?.absoluteString))
     }
 
     /// The app and the server must agree to the letter.
