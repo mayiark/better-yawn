@@ -21,7 +21,7 @@ The server and the website also need Cloudflare's own test program, so run `npm 
     (cd relay && npm ci && npm test)
     node --test website/test/website.test.mjs
 
-GitHub runs all of these on pull requests, except the website's tests.
+GitHub runs all of these on pull requests.
 
 ## Folders
 
