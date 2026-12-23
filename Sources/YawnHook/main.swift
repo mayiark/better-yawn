@@ -94,6 +94,8 @@ guard let app = try? String(contentsOf: folder.deletingLastPathComponent().appen
 
 guard args.count > 1, let agent = clean(args[1]), let hook = parse(input),
       let session = clean(hook["session_id"]), var event = clean(hook["hook_event_name"]) else { exit(0) }
+// Codex shortens a chat ahead of time beside everything else. That is no step of a turn, and nobody has to wait for it.
+if hook["kind"] as? String == "background_compaction" { exit(0) }
 if event == "PostModelRequest" {
     // Codex never says that a review or `/compact` is over. A review is a second thread in the chat, but no subagent.
     let isReview = clean(hook["agent_id"]) == nil && (hook["thread_id"] as? String).map { $0 != hook["session_id"] as? String } ?? false

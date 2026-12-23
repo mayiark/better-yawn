@@ -92,3 +92,40 @@ private struct Mac {
         #expect(first.asleep.isEmpty && middle.asleep.isEmpty)
     }
 }
+
+/// With `/goal`, Codex goes on after a Stop, without a prompt.
+@Suite struct CodexGoalTests {
+    private let before = [event("UserPromptSubmit", 0), event("PreModelRequest", 1), event("ModelRequestDone", 60), event("Stop", 61)]
+    private let next = [event("PreModelRequest", 100, turn: "2"), event("ModelRequestDone", 110, turn: "2")]
+
+    /// Nothing shows that such a tool runs: `clock.sleep`, or one from an MCP server that needs no approval.
+    @Test func aLongToolInAGoalKeepsTheMacAwake() {
+        var mac = Mac(), afterShortening = Mac(), reopened = Mac()
+        mac.run(until: 1910, before + next + [event("PreModelRequest", 1910, turn: "2")])
+        #expect(mac.asleep.isEmpty)
+        let shortened = event("CompactionDone", 90, turn: "2")
+        afterShortening.run(until: 1910, before + [event("PreModelRequest", 80, turn: "2"), shortened] + next)
+        #expect(afterShortening.asleep.isEmpty)
+        reopened.run(until: 1910, [shortened] + next)
+        #expect(reopened.asleep.isEmpty)
+    }
+
+    @Test func theMacSleepsAfterTheGoal() {
+        var mac = Mac()
+        mac.run(until: 1000, before + next + [event("Stop", 200, turn: "2")])
+        #expect(mac.asleep.first == 500)
+    }
+
+    /// Without a new turn it is something that went on after the reply, as before. An older Yawn saved no turns.
+    @Test(arguments: ["1", nil]) func theSameTurnStaysOver(turn: String?) {
+        var mac = Mac()
+        mac.run(until: 1000, before.dropLast() + [event("Stop", 61, turn: turn), event("PreModelRequest", 100, turn: turn), event("ModelRequestDone", 110, turn: turn)])
+        #expect(mac.asleep.first == 410)
+    }
+
+    @Test func aSubagentStartsNoTurn() {
+        var mac = Mac()
+        mac.run(until: 1000, before + [event("PreModelRequest", 100, turn: "s", by: "s"), event("SubagentStop", 150, turn: "s", by: "s")])
+        #expect(mac.asleep.first == 450)
+    }
+}

@@ -194,8 +194,8 @@ struct SessionTracker {
         // An agent that was killed left its events behind, and the chat may go on in a new process. Not every event has one.
         let last = all.last!, events = all.filter { $0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started) }
         var working: Bool?, turnOver = false, now = State(since: events[0].moment)
-        // Whether the chat's own turn goes on, which ends by itself, and which one the user started. Only for Codex.
-        var isAnswering = false, prompted: String?
+        // Whether the chat's own turn goes on, which ends by itself, which one the user started, and which ended last. Only for Codex.
+        var isAnswering = false, prompted: String?, ended: String?
         func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells }
         for e in events {
             let by = e.by ?? ""
@@ -205,11 +205,13 @@ struct SessionTracker {
             case "UserPromptSubmit" where e.by == nil:
                 set(true, e); turnOver = false; answered(); prompted = e.turn
             case "PostToolBatch", "PreModelRequest", "UserPromptSubmit", "SubagentStart":
+                // With `/goal`, Codex starts the next turn itself, without a prompt.
+                if e.by == nil, let turn = e.turn, let ended, turn != ended { turnOver = false }
                 if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
                 if e.by == nil, e.event == "PostToolBatch" { turnOver = false }     // it was sent back to work, see `reply`
                 answered(); now.steps[by] = e.awake
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
-                set(false, e); turnOver = true; now.reply = e.awake; answered(); isAnswering = false
+                set(false, e); turnOver = true; now.reply = e.awake; answered(); isAnswering = false; ended = e.turn
                 if e.event == "Interrupt" || e.tasks == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
             case "PermissionRequest", "PreToolUse":
@@ -236,7 +238,7 @@ struct SessionTracker {
                 else if working == true, !now.questions.isEmpty, now.tools.isEmpty { set(false, e); now.shells = nil }   // an approved command isn't among them
             // In a turn, Codex goes on at once after it shortened the chat. Without one, the user asked for just that.
             case "CompactionDone" where e.by == nil && !isAnswering && e.turn != prompted:
-                set(false, e); turnOver = true
+                set(false, e); turnOver = true; ended = ""      // whatever comes next is new
             case "ModelRequestDone", "ReviewRequestDone", "CompactionDone":   // only matters for work that went on after the turn
                 if e.by == nil, e.event == "ModelRequestDone" { isAnswering = true }
                 if turnOver, working == true { set(false, e) }

@@ -433,18 +433,19 @@ extension SessionTracker {
 
     @Test(arguments: [
         (#""thread_id":"s","kind":"sampling","status":"completed""#, "ModelRequestDone"),
-        (#""thread_id":"s","kind":"background_compaction","status":"completed""#, "ModelRequestDone"),
         (#""thread_id":"SECRET","kind":"sampling","status":"completed""#, "ReviewRequestDone"),
         (#""thread_id":"SECRET","kind":"foreground_compaction","status":"completed""#, "ReviewRequestDone"),
         (#""thread_id":"SECRET","kind":"sampling","status":"failed","error":"SECRET""#, "ModelRequestFailed"),
         (#""thread_id":"SECRET","agent_id":"x","kind":"sampling","status":"completed""#, "ModelRequestDone_x"),
         (#""thread_id":"s","kind":"foreground_compaction","status":"completed""#, "CompactionDone"),
         (#""status":"completed""#, "ModelRequestDone"),     // before 0.172
-    ]) func tellsCodexThreadsApart(json: String, name: String) throws {
+        (#""thread_id":"s","kind":"background_compaction","status":"completed""#, nil),
+    ]) func tellsCodexThreadsApart(json: String, name: String?) throws {
         let box = try Sandbox(); defer { box.remove() }
         box.paths.noteApp(box.program)
         try fire(box, #"{"session_id":"s","turn_id":"019-t","hook_event_name":"PostModelRequest",\#(json)}"#, agent: "codex")
         let saved = AgentEvent.read(from: box.paths.events)
+        guard let name else { return #expect(saved.isEmpty) }
         #expect(saved.map(\.file.lastPathComponent) == ["codex_s_\(name).json"] && saved.map(\.event.turn) == ["019-t"])
         #expect(try !String(contentsOf: saved[0].file, encoding: .utf8).contains("SECRET"))
     }
