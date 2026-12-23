@@ -732,8 +732,8 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         let (w, phone) = await withPhone()
         func look() async {
             let before = phone.looks
-            w.app.cameToFront()
-            #expect(await w.until { phone.looks == before + 1 })
+            // A busy Mac may still be at the look before this one, and then Yawn doesn't begin another.
+            #expect(await w.until { if phone.looks == before { w.app.cameToFront() }; return phone.looks == before + 1 })
             try? await Task.sleep(for: .milliseconds(20))
         }
         phone.owns = .thisMac
@@ -784,8 +784,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         try? await Task.sleep(for: .milliseconds(20))
         #expect(w.app.phoneTrouble == .noKey)
         phone.owns = .thisMac
-        w.app.cameToFront()
-        #expect(await w.until { w.app.phoneTrouble == nil })
+        #expect(await w.until { w.app.cameToFront(); return w.app.phoneTrouble == nil }, "asked until the look before is over")
         phone.owns = .missing
         w.app.cameToFront()
         #expect(await w.until { w.app.phoneTrouble == .noKey })
