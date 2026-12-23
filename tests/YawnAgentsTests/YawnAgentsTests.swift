@@ -390,6 +390,21 @@ extension SessionTracker {
         }
     }
 
+    @Test func whetherClaudeGoesOnIsKeptAndNothingAboutIt() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func goesOn(_ more: String) throws -> Bool? {
+            try fire(box, #"{"session_id":"s","hook_event_name":"Stop"\#(more)}"#)
+            let (file, event) = try #require(AgentEvent.read(from: box.paths.events).first)
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains("SECRET"))
+            return event.goesOn
+        }
+        #expect(try goesOn(#","background_tasks":[],"session_crons":[]"#) == false)
+        #expect(try goesOn(#","background_tasks":[],"session_crons":[{"id":"SECRET","schedule":"SECRET","prompt":"SECRET"}]"#) == true)
+        #expect(try goesOn(#","background_tasks":[{"type":"monitor","description":"SECRET"}],"session_crons":[]"#) == true)
+        for unknown in ["", #","session_crons":[]"#, #","background_tasks":[]"#, #","background_tasks":null,"session_crons":"SECRET""#] { #expect(try goesOn(unknown) == nil) }
+    }
+
     @Test func subagentsAreKeptApartUntilTheyStop() throws {
         let box = try Sandbox(); defer { box.remove() }
         box.paths.noteApp(box.program)

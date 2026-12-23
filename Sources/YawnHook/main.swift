@@ -136,6 +136,9 @@ if let tasks = hook["background_tasks"] as? [[String: Any]] {
     // Cloud sessions run elsewhere, so they don't need this Mac awake.
     saved["tasks"] = tasks.count - shells - tasks.filter { $0["type"] as? String == "cloud session" }.count
 }
+if event == "Stop", let planned = hook["session_crons"] as? [Any], let tasks = hook["background_tasks"] as? [Any] {
+    saved["goesOn"] = !planned.isEmpty || !tasks.isEmpty
+}
 
 if event == "SessionEnd" {
     // Claude says "other" when a script's run is over. Codex always does.

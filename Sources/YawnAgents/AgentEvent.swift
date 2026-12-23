@@ -47,6 +47,8 @@ struct AgentEvent: Codable, Equatable {
     var turn: String?
     /// Background work when a turn ended: shell commands, and everything else. Only Claude says.
     var shells, tasks: Int?
+    /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
+    var goesOn: Bool?
 
     /// Only when a session ends: whether the user did that by hand, and for how long it had been done by then.
     var byHand: Bool?

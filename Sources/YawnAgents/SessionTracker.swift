@@ -67,9 +67,10 @@ struct SessionTracker {
                 }
                 continue
             }
-            // Without internet, Codex tries again every minute and never gives up. The wait must not start again each time.
-            let worked = sorted.last { !["PreModelRequest", "ModelRequestFailed"].contains($0.event) }?.awake ?? 0
-            if failing[id].map({ $0.awake < worked }) ?? true { failing[id] = last.event == "ModelRequestFailed" ? last.moment : nil }
+            // Without internet, Codex tries again every minute and never gives up, and Claude's `/loop` begins one turn after
+            // another. The wait must not start again each time.
+            let worked = sorted.last { !Self.isAnotherTry($0, sorted) }?.awake ?? 0
+            if failing[id].map({ $0.awake < worked }) ?? true { failing[id] = ["ModelRequestFailed", "StopFailure"].contains(last.event) ? last.moment : nil }
             let since = state.working ? state.since : failing[id] ?? state.since
             live.append(Live(session: AgentSession(id: id, agent: last.agent, state: state.working ? .working : .waitingForUser, since: clock.date(of: since)),
                              events: sorted, last: last, state: state, process: process,
@@ -212,6 +213,22 @@ struct SessionTracker {
         func isApproved(by command: AgentProcess.Command) -> Bool {
             guard let (by, asked) = question, command.started > asked.awake else { return false }
             return steps.allSatisfy { $0.key == by || $0.value > command.started || $0.key == "" && $0.value < asked.awake }
+        }
+    }
+
+    /// Whether an event says no more than that an agent tries again, or gave up again.
+    private static func isAnotherTry(_ event: AgentEvent, _ events: [AgentEvent]) -> Bool {
+        switch event.event {
+        case "PreModelRequest", "ModelRequestFailed", "StopFailure", "IdleReminder": return true
+        case "UserPromptSubmit" where event.agent == .claude:
+            // Claude doesn't say who wrote it. It was the user if nothing else could begin a turn when the last one ended, and
+            // none was begun since that could have changed that. After half an hour no wait is left that could start again.
+            let isByUser = events.contains { stop in
+                stop.event == "Stop" && stop.goesOn == false && (stop.pid, stop.started) == (event.pid, event.started)
+                    && !events.contains { $0.event == "PostToolBatch" && $0.awake > stop.awake }
+            }
+            return !isByUser && !events.contains { $0.event == "StopFailure" && $0.awake < event.awake - 1800 }
+        default: return false
         }
     }
 
