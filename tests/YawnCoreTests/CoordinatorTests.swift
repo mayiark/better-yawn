@@ -933,6 +933,29 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .batteryFloor)
     }
 
+    /// The blocker reads the Mac itself, so it may say no a moment before the news of the same change arrives here.
+    @Test(arguments: [true, false]) func theBlockerMaySeeALimitFirst(battery: Bool) async {
+        let w = await World()
+        w.yawn.settings.batteryFloor = 10; w.yawn.settings.heatLimit = .critical
+        w.change { $0.onBattery = true; $0.batteryPercent = battery ? 11 : 60; $0.heat = battery ? .normal : .serious }
+        await w.workWithLidClosed()
+        w.blocker.refuses = true
+        await w.wait(10)
+        #expect(w.yawn.status.problem?.contains(battery ? "the battery got too low" : "it got too hot") == true)
+        #expect(w.yawn.status.lastSleep == (battery ? .batteryFloor : .heat))
+        w.change { if battery { $0.batteryPercent = 10 } else { $0.heat = .critical } }
+        await w.lid(closed: false)
+        #expect(w.yawn.status.problem?.contains(battery ? "the battery got too low" : "it got too hot") == true)
+    }
+
+    @Test func aRefusalForNoKnownReasonSaysSo() async {
+        let w = await World()
+        w.change { $0.batteryPercent = 12 }
+        w.blocker.refuses = true
+        await w.workWithLidClosed()
+        #expect(w.yawn.status.problem?.contains("can't check") == true && w.yawn.status.lastSleep == .yawnFailed)
+    }
+
     /// It charged while the Mac slept. A wake in between may last only seconds.
     @Test(arguments: [true, false]) func aChargedBatteryIsTriedAtOnce(lidClosed: Bool) async {
         let w = await World()

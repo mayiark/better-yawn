@@ -121,6 +121,7 @@ public struct SystemClock: TimeKeeping {
     /// Holding doesn't work, so the Mac may sleep. It is tried again once a minute, and as soon as the lid, the charger,
     /// the iPhone or the user changes something. If the Mac did sleep, only such a change starts it again.
     @ObservationIgnored private var gaveUp = false
+    @ObservationIgnored private var refused = false         // that was the last answer to holding, because of its own limits
     @ObservationIgnored private var lastTry = -Double.infinity
     @ObservationIgnored private var asleepAtLastTry = 0.0
     @ObservationIgnored private var tryAgain = false
@@ -477,10 +478,10 @@ public struct SystemClock: TimeKeeping {
         } catch {
             let since = failingSince ?? clock.steady
             failingSince = since
-            goodAnswers = 0; nextLook = -.infinity
+            goodAnswers = 0; nextLook = -.infinity; refused = false
             if error as? BlockerError == .refused {
-                gaveUp = true
-                problems[.hold] = switch whyHoldingFailed() {
+                gaveUp = true; refused = true
+                problems[.hold] = switch whyHoldingFailed(near: true) {
                 case .heat: "Yawn stopped keeping your Mac awake because it got too hot."
                 case .batteryFloor: "Yawn stopped keeping your Mac awake because the battery got too low."
                 default: "Yawn stopped keeping your Mac awake because it can't check the battery or heat."
@@ -520,7 +521,7 @@ public struct SystemClock: TimeKeeping {
                 return  // tried again at the next renewal. After four, the blocker's own 15 s limit has restored sleep.
             }
         }
-        let failure = gaveUp ? whyHoldingFailed() : nil
+        let failure = gaveUp ? whyHoldingFailed(near: refused) : nil
         held = false; midHold = false; failingSince = nil; releaseFailures = 0
         releasedAt = clock.steady
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
@@ -542,11 +543,12 @@ public struct SystemClock: TimeKeeping {
         return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: settings, now: time).isHold ? reason : .agentsDone
     }
 
-    /// The blocker only says no, so this works out which of its limits it was, if any.
-    private func whyHoldingFailed() -> SleepReason? {
+    /// The blocker only says no, so this works out which of its limits it was, if any. It reads the Mac itself and may
+    /// have been first to see a change, so right after its no the limit only has to be `near`.
+    private func whyHoldingFailed(near: Bool = false) -> SleepReason? {
         if status.mac.heat == .critical { return .heat }
-        if status.mac.batteryPercent <= Self.empty { return .batteryFloor }    // on the charger too
-        return nil
+        if status.mac.batteryPercent <= Self.empty + (near ? 1 : 0) { return .batteryFloor }    // on the charger too
+        return near && status.mac.heat == .serious ? .heat : nil
     }
 
     /// A Mac whose lid is already closed stays awake after the release until it is asked to sleep. Asking works even
