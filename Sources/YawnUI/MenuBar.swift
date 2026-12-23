@@ -92,6 +92,26 @@ private extension NSScreen {
     }
 }
 
+extension PopUpKeeper {
+    /// Shows the pop-up or takes it away, or says why it can't be there now. While macOS asks for the password, `isAsking`.
+    /// `menu` is the title of the open menu, and `waiting` the one it has if an agent waits. `show` is false if there is no screen.
+    func follow(isAsking: Bool, menu: String?, waiting: String?, show: (PopUp) -> Bool, hide: () -> Void) {
+        if isAsking {
+            if case .yawn = popUp { putOff() }      // macOS's window may stay open for long
+            return
+        }
+        guard let popUp else { return hide() }
+        guard let menu else {
+            if !show(popUp) { putOff() }
+            return
+        }
+        // The open menu usually says the same already. If not, the pop-up may still come after it.
+        if case .agents = popUp, menu != waiting { return }
+        // The menu doesn't name the agent, and this is said only once.
+        if case .yawn(.connection) = popUp { putOff() } else { close(unseen: true) }
+    }
+}
+
 // MARK: - The window
 
 @MainActor private final class Hanger: NSObject {
@@ -282,22 +302,8 @@ private extension NSScreen {
         withObservationTracking { _ = keeper?.popUp } onChange: { [weak self] in
             Task { @MainActor in self?.followPopUp() }
         }
-        if isAsking {
-            if case .yawn = keeper?.popUp { keeper?.putOff() }      // macOS's window may stay open for long
-            return
-        }
-        guard let popUp = keeper?.popUp else {
-            if case .ask = stage.content { stage.hide() }
-            return
-        }
-        guard stage.isMenu else {
-            if !show(.ask(ask(popUp))) { keeper?.putOff() }
-            return
-        }
-        // The open menu usually says the same already. If not, the pop-up may still come after it.
-        if case .agents = popUp, let status = controller?.status, stage.card?.words.title != status.waiting { return }
-        // The menu doesn't name the agent, and this is said only once.
-        if case .yawn(.connection) = popUp { keeper?.putOff() } else { keeper?.close(unseen: true) }
+        keeper?.follow(isAsking: isAsking, menu: stage.isMenu ? stage.card?.words.title ?? "" : nil, waiting: controller?.status.waiting,
+                       show: { show(.ask(ask($0))) }, hide: { if case .ask = stage.content { stage.hide() } })
     }
 
     private func ask(_ popUp: PopUp) -> PopUpStage.Ask {

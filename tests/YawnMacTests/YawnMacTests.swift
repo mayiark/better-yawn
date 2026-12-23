@@ -20,6 +20,16 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(!Reading.isExternal(builtIn: false, vendor: 0x756E_6B6E))   // "unkn"
 }
 
+/// The menu only mentions the lid if there is one and it's open.
+@Test(arguments: [(false, true), (true, false), (nil, false)]) func onlyALidThatIsOpenIsOpen(lid: Bool?, isOpen: Bool) {
+    for externalDisplay in [false, true] {
+        let earlier = MacState(lidClosedSince: now.addingTimeInterval(-600)), screenOn = now.addingTimeInterval(-60)
+        let state = Reading.state(lid: lid, externalDisplay: externalDisplay, power: (true, 40), heat: .warm, screenOnSince: screenOn, before: earlier, now: now)
+        #expect(state == MacState(lidClosedSince: lid == true && !externalDisplay ? earlier.lidClosedSince : nil, lidIsOpen: isOpen, onBattery: true,
+                                  batteryPercent: 40, heat: .warm, screenOnSince: screenOn))
+    }
+}
+
 @Test func batteryReadings() {
     func power(_ state: String, _ current: Int?, of full: Int = 100) -> (onBattery: Bool, percent: Int) {
         var battery: [String: Any] = [kIOPSTypeKey: kIOPSInternalBatteryType, kIOPSPowerSourceStateKey: state, kIOPSMaxCapacityKey: full]

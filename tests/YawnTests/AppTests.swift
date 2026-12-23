@@ -824,6 +824,29 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    @Test func hearsOfAWindowInFrontAndOfAWake() async {
+        let w = World(), phone = Phone(), clock = StoppedClock(), delegate = AppDelegate(), windows = NotificationCenter(), mac = NotificationCenter()
+        (w.phone, w.clock) = (phone, clock)
+        (phone.isPaired, phone.owns) = (true, .thisMac)
+        await w.app.start()
+        delegate.controller = w.app
+        delegate.listen(to: windows, mac)
+        func post() {
+            windows.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            mac.post(name: NSWorkspace.didWakeNotification, object: nil)
+        }
+        post()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(phone.looks == 0 && clock.waiting(60) == 0, "not before Yawn has started")
+        delegate.started = true
+        post()
+        #expect(await w.until { phone.looks == 1 && clock.waiting(60) == 1 })
+        try? await Task.sleep(for: .milliseconds(20))
+        windows.post(name: NSWindow.didBecomeKeyNotification, object: nil)
+        #expect(await w.until { phone.looks == 2 })
+        await w.end()
+    }
+
     /// The file was read just before the user took the iPhone back.
     @Test func anOldLookSaysNothingAboutTheNewSetup() async {
         let (w, phone) = await withPhone()

@@ -74,12 +74,16 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         terminateSignal = onTerminateSignal { [self] in if started { NSApp.terminate(nil) } else { exit(0) } }
         // Only known while this method runs.
         let quietly = Self.isLoginLaunch(NSAppleEventManager.shared().currentAppleEvent)
-        let center = NotificationCenter.default
+        listen(to: .default, NSWorkspace.shared.notificationCenter)
+        Task { await start(quietly: quietly) }
+    }
+
+    /// The second one tells about the Mac.
+    func listen(to center: NotificationCenter, _ workspace: NotificationCenter) {
         for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification] {
             center.addObserver(self, selector: #selector(cameToFront), name: name, object: nil)
         }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wokeUp), name: NSWorkspace.didWakeNotification, object: nil)
-        Task { await start(quietly: quietly) }
+        workspace.addObserver(self, selector: #selector(wokeUp), name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     private static func pieces(_ launch: Launch) -> Pieces {

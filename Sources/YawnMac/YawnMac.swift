@@ -118,14 +118,8 @@ private final class Watcher: @unchecked Sendable {
 
     private func check() {
         guard !stopped else { return }
-        let power = Reading.power(), lid = Reading.lid()
-        let state = MacState(
-            lidClosedSince: Reading.lidClosedSince(
-                closed: lid == true, externalDisplay: Reading.hasExternalDisplay(),
-                before: last?.lidClosedSince, now: Date()),
-            lidIsOpen: lid == false,
-            onBattery: power.onBattery, batteryPercent: power.percent, heat: Heat(ProcessInfo.processInfo.thermalState),
-            screenOnSince: screenOnSince)
+        let state = Reading.state(lid: Reading.lid(), externalDisplay: Reading.hasExternalDisplay(), power: Reading.power(),
+                                  heat: Heat(ProcessInfo.processInfo.thermalState), screenOnSince: screenOnSince, before: last, now: Date())
         guard state != last else { return }
         last = state
         send(state)
@@ -142,6 +136,12 @@ private func displaysChanged(_: CGDirectDisplayID, flags: CGDisplayChangeSummary
 
 /// Single readings, and what they mean.
 enum Reading {
+    static func state(lid: Bool?, externalDisplay: Bool, power: (onBattery: Bool, percent: Int), heat: Heat, screenOnSince: Date?,
+                      before: MacState?, now: Date) -> MacState {
+        MacState(lidClosedSince: lidClosedSince(closed: lid == true, externalDisplay: externalDisplay, before: before?.lidClosedSince, now: now),
+                 lidIsOpen: lid == false, onBattery: power.onBattery, batteryPercent: power.percent, heat: heat, screenOnSince: screenOnSince)
+    }
+
     /// With an external display the lid being closed means "used at a desk", and macOS wouldn't sleep either.
     /// So that counts as open, or Yawn would put the Mac to sleep while someone is using it.
     static func lidClosedSince(closed: Bool, externalDisplay: Bool, before: Date?, now: Date) -> Date? {

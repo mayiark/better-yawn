@@ -93,7 +93,10 @@ public struct HookInstaller: HookInstalling {
 
     /// `program` is the YawnHook inside the app.
     public init(paths: AgentPaths = .standard(), program: URL) {
-        let find = { @Sendable in CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) }
+        self.init(paths: paths, program: program, findCodex: { CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) })
+    }
+
+    init(paths: AgentPaths, program: URL, findCodex find: @escaping @Sendable () -> URL?) {
         self.init(paths: paths, program: program) { arguments in
             guard let codex = find() else { throw HookError.agentMissing(.codex) }
             try CodexPlugin.run(codex, arguments, home: paths.codex)

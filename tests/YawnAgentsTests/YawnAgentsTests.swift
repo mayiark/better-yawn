@@ -871,6 +871,17 @@ extension SessionTracker {
         #expect(CodexPlugin.version(of: Self.realCodex!) != nil)
     }
 
+    /// The one that is asked for its version is also the one that adds the plugin.
+    @Test func asksTheCodexItFoundForItsVersion() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let codex = box.root.appending(path: "found")
+        try script("#!/bin/sh\necho codex-cli 0.163.0\n", at: codex)
+        let installer = HookInstaller(paths: box.paths, program: box.program, findCodex: { codex })
+        #expect(installer.codexVersion() == AgentVersion(0, 163, 0))
+        #expect(throws: HookError.codexTooOld) { try installer.install(for: .codex) }
+        #expect(HookInstaller(paths: box.paths, program: box.program, findCodex: { nil }).codexVersion() == nil)
+    }
+
     /// It would never list two of the hooks, so "Trust all" would never be enough.
     @Test func anOlderCodexIsToBeUpdatedFirst() throws {
         let box = try Sandbox(); defer { box.remove() }
