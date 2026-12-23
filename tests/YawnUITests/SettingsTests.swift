@@ -65,6 +65,14 @@ import YawnCore
         #expect(SettingsView.offered([10, 15, 20], 15) == [10, 15, 20])
     }
 
+    /// The iPhone's page was open, but no press has arrived.
+    @Test func aSkippedIPhoneIsNotSetUp() {
+        let fake = FakeController(steps: [.phone: .needsYou("")])
+        fake.phoneTrouble = .noServer
+        let said = Accessible.elements(SettingsView(controller: fake)).map(\.label)
+        #expect(said.contains("Set up iPhone") && !said.contains("Let my iPhone wake this Mac") && !said.contains(PhoneTrouble.noServer.text))
+    }
+
     /// They hold back the iPhone too, so they stay useful without the agents.
     @Test func theLimitsCountForAnyoneWhoKeepsTheMacAwake() {
         let fake = FakeController()

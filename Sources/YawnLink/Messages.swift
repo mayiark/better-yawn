@@ -34,6 +34,8 @@ struct MessageCheck: Codable, Equatable {
     private var newest: Int
     /// True while `newest` is only this Mac's own time from when it started, or lost, its memory.
     private var guessed = true
+    /// Whether anything was accepted since then.
+    var hasAccepted: Bool { !guessed }
     /// Nonces from the minute before `newest`, with their `ts`.
     private var seen: [String: Int] = [:]
 

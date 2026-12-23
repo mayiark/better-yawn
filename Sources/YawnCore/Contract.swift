@@ -221,9 +221,9 @@ public enum PhoneTrouble: Sendable {
     var helperIsOutdated: Bool { get }
     /// The link behind the iPhone QR code, once there is one.
     var phoneLink: URL? { get }
-    /// Whether this Mac has keys for an iPhone button.
+    /// Whether an iPhone is set up: this Mac has its keys, and a press has arrived.
     var phoneIsPaired: Bool { get }
-    /// Only while the iPhone may wake this Mac, and only once it has lasted a while.
+    /// Only while the iPhone may wake this Mac, and only once it has lasted a while. Also before the first press.
     var phoneTrouble: PhoneTrouble? { get }
     /// The iPhone button belongs to another Mac, or to an earlier setup of this one. The phone step stops there until
     /// the user agrees to replace that. With `phoneIsPaired`, it was this Mac's before.

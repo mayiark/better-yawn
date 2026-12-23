@@ -90,7 +90,7 @@ struct SettingsView: View {
                 .modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
             if phoneIsOurs { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
-            if let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
+            if phoneIsOurs, let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
             if controller.phoneIsPaired, controller.phoneIsTaken { Lines(Self.taken, 13, 600, line: 17, width: column) }
             if controller.steps[.phone] != .notNeeded {
                 HStack(spacing: 10) {

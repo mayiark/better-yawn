@@ -125,6 +125,7 @@ final class DemoPhone: PhonePairing, @unchecked Sendable {
         }
     }
     func unpair() -> Bool? { lock.withLock { defer { paired = false }; return paired } }
+    func unpairIfUnused() -> Bool { lock.withLock { paired = false }; return true }
     func owner() -> ButtonOwner { .unknown }
     func events() -> AsyncStream<PhoneEvent> { stream }
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {}

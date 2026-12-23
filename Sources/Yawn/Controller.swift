@@ -57,6 +57,8 @@ protocol PhonePairing: PhoneLinking {
     func pairIfNeeded(replacing: Bool, newKey: Bool) async throws
     /// Answers whether the iPhone button was this Mac's until now, or nil if nobody knows.
     func unpair() async throws -> Bool?
+    /// Answers whether the keys are gone. They stay if a press has arrived.
+    func unpairIfUnused() async throws -> Bool
     func owner() async -> ButtonOwner
 }
 
@@ -86,8 +88,10 @@ struct NoPhone: PhoneLinking {
     private(set) var helperIsOutdated = false
     private(set) var phoneLink: URL?
     private(set) var phoneIsPaired = false
+    /// Also before the first press.
+    private var hasPhoneKeys = false
     private(set) var phoneIsTaken = false
-    var phoneTrouble: PhoneTrouble? { phoneIsPaired && !phoneIsTaken && settings.wakesFromPhone ? lastingTrouble : nil }
+    var phoneTrouble: PhoneTrouble? { hasPhoneKeys && !phoneIsTaken && settings.wakesFromPhone ? lastingTrouble : nil }
     private var lastingTrouble: PhoneTrouble?
     var status: YawnStatus { coordinator.status }
     var settings: YawnSettings {
@@ -146,6 +150,9 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var trouble: PhoneTrouble?
     @ObservationIgnored private var troubleLasts: Task<Void, Never>?
     @ObservationIgnored private var phoneCheck: Task<Void, Never>?
+    /// This setup made the iPhone's first keys.
+    @ObservationIgnored private var madePhoneKeys = false
+    @ObservationIgnored private var forgetting: Task<Void, Never>?
     @ObservationIgnored private var afterWake: Task<Void, Never>?
     /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
     @ObservationIgnored private var refreshing: Task<Void, Never>?
@@ -478,8 +485,22 @@ struct NoPhone: PhoneLinking {
     }
 
     private func readPairing() {
-        let paired = pieces.phone?.link.isPaired == true
-        if phoneIsPaired != paired { phoneIsPaired = paired; waitForPhone() }
+        let hasKeys = pieces.phone?.link.isPaired == true, paired = hasKeys && coordinator.heardFromPhone
+        if hasPhoneKeys != hasKeys { hasPhoneKeys = hasKeys; waitForPhone() }
+        if phoneIsPaired != paired { phoneIsPaired = paired }
+    }
+
+    /// Opening the iPhone's page makes keys. If the user leaves it before the first press, they go again, and Wake Mac on
+    /// the iPhone says to finish setup. After taking over from another Mac they stay: the iPhone has the shortcut already.
+    private func forgetUnusedKeys() {
+        guard madePhoneKeys, !coordinator.heardFromPhone, forgetting == nil, let link = pieces.phone?.link, removal == .no,
+              running[.phone, default: 0] == 0, !phoneStepIsOpen else { return }
+        forgetting = Task {
+            // If a press came first after all, `checkForAWhile` notices it once the coordinator has heard of it.
+            if (try? await link.unpairIfUnused()) == true { madePhoneKeys = false }
+            forgetting = nil
+            readPairing()
+        }
     }
 
     private func phoneHas(_ new: PhoneTrouble?) {
@@ -552,7 +573,7 @@ struct NoPhone: PhoneLinking {
         defer {
             running[step, default: 1] -= 1
             openAtLoginOnce()
-            if step == .phone, Task.isCancelled { Task { await checkSteps() } }
+            if step == .phone, Task.isCancelled { Task { forgetUnusedKeys(); await checkSteps() } }
             if !isSetUp { checkForAWhile() }
         }
         show(.working, for: step)
@@ -631,13 +652,16 @@ struct NoPhone: PhoneLinking {
         try Task.checkCancellation()        // what the user asked for is meant for the next one
         phoneCheck?.cancel()
         phoneCheck = nil
+        await forgetting?.value
         var since: Date?        // only a press after this counts
         do {
             let replacing = mayReplacePhone, newKey = makesNewKey
             mayReplacePhone = false
             makesNewKey = false
+            let isFirst = !phone.link.isPaired
             try await phone.link.pairIfNeeded(replacing: replacing, newKey: newKey)
             if replacing { coordinator.forgetPhone() }
+            if replacing || isFirst { madePhoneKeys = !replacing }
             if phoneStepIsOpen { since = pieces.clock.now }
             phoneIsTaken = false
             readPairing()
@@ -652,6 +676,7 @@ struct NoPhone: PhoneLinking {
             show(.needsYou(""), for: .phone)
             try await pieces.clock.sleep(1)
         }
+        readPairing()
         show(.done, for: .phone)
     }
 
@@ -669,7 +694,7 @@ struct NoPhone: PhoneLinking {
         guard phoneStepIsOpen else { return }
         phoneStepIsOpen = false
         makesNewKey = false
-        Task { await checkSteps() }
+        Task { forgetUnusedKeys(); await checkSteps() }
     }
 
     func openHelp(for step: SetupStep) {
@@ -734,6 +759,7 @@ struct NoPhone: PhoneLinking {
             }
         }
 
+        await forgetting?.value
         let usedPhone = pieces.phone?.link.isPaired == true || coordinator.heardFromPhone
         // The iPhone may wake another Mac by now, and then it still needs the shortcut.
         var shortcut: String?

@@ -80,9 +80,9 @@ private final class Login: LoginItem {
     func openSystemSettings() { opened += 1 }
 }
 
-/// Its button wakes another Mac at first.
+/// Its button wakes another Mac at first, unless it `isFree`.
 private final class Phone: PhonePairing, @unchecked Sendable {
-    var isPaired = false, takenOver = 0, isConnected = false
+    var isPaired = false, isFree = false, takenOver = 0, isConnected = false
     var error: (any Error)?
     private let stream: AsyncStream<PhoneEvent>, input: AsyncStream<PhoneEvent>.Continuation
     init() { (stream, input) = AsyncStream.makeStream() }
@@ -95,10 +95,24 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         if let error { throw error }
         if newKey { newKeys += 1 }
         if replacing { takenOver += 1; isPaired = true }
+        if isFree { isPaired = true }
         if !isPaired { throw PhoneIsTaken() }
     }
     var unpairFails = false, wasOurs: Bool? = true
-    func unpair() throws -> Bool? { if unpairFails { throw Failure() }; isPaired = false; return wasOurs }
+    func unpair() async throws -> Bool? {
+        if isSlow { await withCheckedContinuation { go in held.withLock { $0.append(go) } } }
+        if unpairFails { throw Failure() }
+        defer { isPaired = false }
+        return isPaired ? wasOurs : nil
+    }
+    /// A press that Yawn itself hasn't heard of yet. It does right after the question whether there was one.
+    var hasNews = false
+    func unpairIfUnused() async throws -> Bool {
+        if hasNews { hasNews = false; press(); return false }
+        _ = try await unpair()
+        return true
+    }
+    func letGo() { held.withLock { held in defer { held = [] }; return held }.forEach { $0.resume() } }
     /// What the pairing file says, and how often Yawn looked at it. `holdsLooks` keeps the answers back.
     var owns = ButtonOwner.unknown, looks = 0, holdsLooks = false
     func owner() async -> ButtonOwner {
@@ -570,15 +584,128 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(!w.app.phoneIsPaired)
         phone.isPaired = true
         let run = Task { await w.app.run(.phone) }
-        #expect(await w.until { w.app.phoneIsPaired })
-        #expect(w.app.settings.wakesFromPhone && phone.isConnected)
+        #expect(await w.until { w.needsYou(.phone) })
+        #expect(!w.app.phoneIsPaired, "nobody knows yet whether it works")
+        phone.press()
+        await run.value
+        #expect(w.app.phoneIsPaired && w.app.settings.wakesFromPhone && phone.isConnected)
         w.app.settings.wakesFromPhone = false
         #expect(await w.until { !phone.isConnected })
-        run.cancel(); await run.value
         // Setting the button up again is a clear wish.
         let again = Task { await w.app.run(.phone) }
         #expect(await w.until { phone.isConnected && w.app.settings.wakesFromPhone })
         again.cancel(); await again.value
+        await w.end()
+    }
+
+    /// "Not now" on the iPhone's page, or its window was closed. Opening it had made keys.
+    @Test(arguments: [true, false]) func skippingTheIPhoneLeavesNothingBehind(fromSettings: Bool) async {
+        let w = World(), phone = Phone()
+        (w.phone, phone.isFree) = (phone, true)
+        await w.app.start()
+        func open() async -> Task<Void, Never> {
+            if fromSettings { w.app.setUpPhoneAgain(newKey: false) }
+            let run = Task { await w.app.run(.phone) }
+            #expect(await w.until { phone.isPaired && w.needsYou(.phone) })
+            return run
+        }
+        func skip(_ run: Task<Void, Never>) async {
+            run.cancel(); await run.value
+            if fromSettings { w.app.closePhoneStep() }
+        }
+        phone.unpairFails = true
+        await skip(await open())
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(phone.isPaired && !w.app.phoneIsPaired)
+        phone.unpairFails = false
+        await skip(await open())
+        #expect(await w.until { !phone.isPaired }, "it tries again")
+        #expect(w.app.steps[.phone] != .done && !w.app.phoneIsPaired)
+
+        // Later after all. Looking at the code once more then changes nothing.
+        let run = await open()
+        phone.press()
+        await run.value
+        if fromSettings { w.app.closePhoneStep() }
+        #expect(w.app.steps[.phone] == .done && w.app.phoneIsPaired)
+        w.app.setUpPhoneAgain(newKey: false)
+        await skip(Task { await w.app.run(.phone) })
+        w.app.closePhoneStep()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(phone.isPaired && w.app.phoneIsPaired)
+        await w.end()
+    }
+
+    /// The press and the click on "Not now" at the same moment.
+    @Test(arguments: [true, false]) func aPressJustBeforeSkippingCounts(fromSettings: Bool) async {
+        let w = World(), phone = Phone()
+        (w.phone, phone.isFree) = (phone, true)
+        await w.app.start()
+        if fromSettings { w.app.setUpPhoneAgain(newKey: false) }
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { phone.isPaired && w.needsYou(.phone) })
+        phone.hasNews = true
+        run.cancel(); await run.value
+        if fromSettings { w.app.closePhoneStep() }
+        #expect(await w.until { w.app.steps[.phone] == .done && w.app.phoneIsPaired })
+        #expect(phone.isPaired && !phone.hasNews)
+        await w.end()
+    }
+
+    @Test(arguments: [true, false]) func afterSkippingTheIPhoneNothingIsLeftToDelete(atOnce: Bool) async {
+        let w = World(), phone = Phone()
+        (w.phone, phone.isFree) = (phone, true)
+        await w.app.start()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) })
+        phone.isSlow = atOnce
+        run.cancel(); await run.value
+        if atOnce { #expect(await w.until { phone.held.withLock { $0.count } == 1 }) }
+        let removing = Task { await w.app.remove() }
+        if atOnce { try? await Task.sleep(for: .milliseconds(100)) }       // the keys are still going
+        phone.isSlow = false
+        phone.letGo()
+        await removing.value
+        #expect(w.app.removal == .running && w.quits == 1 && !phone.isPaired)
+        await w.end()
+    }
+
+    /// The iPhone has the shortcut from the other Mac, so a press still gets through later.
+    @Test func skippingAfterTakingOverKeepsTheKeys() async {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        await w.app.start()
+        w.app.replaceOtherMac()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) && phone.takenOver == 1 })
+        run.cancel(); await run.value
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(phone.isPaired && !w.app.phoneIsPaired)
+        phone.press()
+        #expect(await w.until { w.app.cameToFront(); return w.app.phoneIsPaired })
+        await w.end()
+    }
+
+    /// Back on the page while the old keys are still going.
+    @Test func openingThePageAgainWaitsForTheOldKeysToGo() async {
+        let w = World(), phone = Phone()
+        (w.phone, phone.isFree) = (phone, true)
+        await w.app.start()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) })
+        phone.isSlow = true
+        run.cancel(); await run.value
+        #expect(await w.until { phone.held.withLock { $0.count } == 1 })
+        phone.isSlow = false
+        let again = Task { await w.app.run(.phone) }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(w.app.steps[.phone] == .working)
+        phone.letGo()
+        #expect(await w.until { w.needsYou(.phone) })
+        #expect(phone.isPaired, "with new ones")
+        phone.press()
+        await again.value
+        #expect(w.app.phoneIsPaired)
         await w.end()
     }
 

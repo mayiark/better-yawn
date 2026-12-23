@@ -151,22 +151,42 @@ public final class PhoneLink: PhoneLinking {
 
     /// Disconnects and removes everything `pair` made, but never another Mac's file. Safe to call again. Answers whether
     /// the iPhone button was this Mac's until now, or nil if there is no telling, for example because iCloud Drive is off.
-    @discardableResult public func unpair() async throws -> Bool? {
+    @discardableResult public func unpair() async throws -> Bool? { try await inOrder { [self] in try removePairing() } }
+
+    /// Like `unpair`, unless a press has arrived since the keys were made. Answers whether they are gone.
+    public func unpairIfUnused() async throws -> Bool {
         try await inOrder { [self] in
-            // The file goes first: without the key there is no telling whose it is. Without one, iCloud Drive is left alone,
-            // because macOS may ask the user about that.
-            let ours = try current()?.key, now = try ours.flatMap { _ in try PairingFile.key(in: folder) }
-            if let now, now == ours {
-                try FileManager.default.removeItem(at: folder.appending(path: PairingFile.name))
-                PairingFile.removeUnfinished(in: folder)
+            // Decided together with `handle`: a press either came first and keeps the keys, or gets no answer.
+            let (isUsed, check) = state.withLock { state in
+                let check = state.check
+                guard check?.hasAccepted != true else { return (true, check) }
+                state.check = nil
+                return (false, check)
             }
-            try next.delete()
-            try store.delete()
-            state.withLock { $0.isPaired = false; $0.check = nil; $0.answered = [] }
-            connect()
-            do { try FileManager.default.removeItem(at: history) } catch CocoaError.fileNoSuchFile {}
-            return now.map { $0 == ours }
+            if isUsed { return false }
+            do { try removePairing() } catch {
+                state.withLock { if $0.isPaired != false { $0.check = check } }
+                throw error
+            }
+            return true
         }
+    }
+
+    /// Only used inside `inOrder`.
+    @discardableResult private func removePairing() throws -> Bool? {
+        // The file goes first: without the key there is no telling whose it is. Without one, iCloud Drive is left alone,
+        // because macOS may ask the user about that.
+        let ours = try current()?.key, now = try ours.flatMap { _ in try PairingFile.key(in: folder) }
+        if let now, now == ours {
+            try FileManager.default.removeItem(at: folder.appending(path: PairingFile.name))
+            PairingFile.removeUnfinished(in: folder)
+        }
+        try next.delete()
+        try store.delete()
+        state.withLock { $0.isPaired = false; $0.check = nil; $0.answered = [] }
+        connect()
+        do { try FileManager.default.removeItem(at: history) } catch CocoaError.fileNoSuchFile {}
+        return now.map { $0 == ours }
     }
 
     /// Another Mac may have taken over the iPhone button since this one was paired. `unknown` if there is no telling: the file
