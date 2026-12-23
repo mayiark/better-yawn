@@ -4,7 +4,7 @@
 
 enum HelperWire {
     /// Raise this when the helper changes. The app only asks for the password again if the running one is older.
-    static let version: UInt64 = 3
+    static let version: UInt64 = 4
 
     /// The launchd label, Mach service and file names of the copy that is installed with the user's password.
     static let installedLabel = "sh.starlit.yawn.roothelper"
