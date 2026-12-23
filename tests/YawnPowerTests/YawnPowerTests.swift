@@ -380,7 +380,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         return true
     }
 
-    /// An agent may work for days. Only a missing renewal, the battery or the heat ends a hold.
+    /// An agent may work for days. Only a missing renewal, the battery or heat ends a hold.
     @Test func aHoldLastsAsLongAsItIsRenewed() {
         mac.lid = true
         let lease = mac.lease(Int.self)
@@ -632,7 +632,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         let (server, link) = start()
         try await link.send(.keepConnection, Self.ends)
         #expect(keeping.asked == ["192.168.1.20:50123 104.18.0.1 for \(getpid())"] && keeping.running == 1)
-        try await link.send(.keepConnection, Self.ends)                 // the reminder every few minutes
+        try await link.send(.keepConnection, Self.ends)                 // the reminder every minute
         #expect(keeping.asked.count == 1 && keeping.running == 1)
         try await link.send(.keepConnection, Self.other)
         #expect(keeping.asked.count == 2 && keeping.running == 1 && keeping.most == 1)
