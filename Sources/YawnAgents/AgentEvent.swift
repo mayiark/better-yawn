@@ -46,7 +46,18 @@ struct AgentEvent: Codable, Equatable {
     /// Background work when a turn ended: shell commands, and everything else. Only Claude says.
     var shells, tasks: Int?
 
+    /// Only when a session ends: whether the user did that by hand, and for how long it had been done by then.
+    var byHand: Bool?
+    var idle: TimeInterval?
+
     var moment: Moment { Moment(time: time, total: total, awake: awake) }
+
+    /// When a session that ended by itself was done.
+    var leftSince: Moment? {
+        guard event == "SessionEnd", byHand != true else { return nil }
+        let idle = idle ?? 0
+        return Moment(time: time - idle, total: total - idle, awake: awake - idle)
+    }
 
     static func read(from folder: URL) -> [(file: URL, event: AgentEvent)] {
         // Hidden files are still being written, and may be gone under that name a moment later.
@@ -70,8 +81,8 @@ struct AgentEvent: Codable, Equatable {
         }
         for group in Dictionary(grouping: found, by: { "\($0.event.agent) \($0.event.session)" }).values {
             guard let last = group.max(by: { $0.event.awake < $1.event.awake })?.event else { continue }
-            // The wait avoids deleting a file that a resumed session is just replacing.
-            let keep: TimeInterval = last.event == "SessionEnd" ? 60 : 24 * 3600
+            // Yawn still waits a while after the end, see `SessionTracker`.
+            let keep: TimeInterval = last.event == "SessionEnd" ? 3600 : 24 * 3600
             // In the middle of a turn, the agent may be waiting for a command that runs for days.
             var isWaiting: Bool { processes.contains(where: last.isFrom) && SessionTracker.turnIsOpen(group.map(\.event)) }
             if group.allSatisfy({ $0.event.boot != clock.boot }) || (last.boot == clock.boot && clock.age(of: last.moment) > keep && !isWaiting) {

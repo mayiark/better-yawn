@@ -44,15 +44,22 @@ struct SessionTracker {
             var asked: TimeInterval
         }
         let late: Set = ["ModelRequestDone", "SubagentStop", "RequestReminder"]
-        var live: [Live] = [], covered: Set<pid_t> = []
+        var live: [Live] = [], finished: [AgentSession] = [], covered: Set<pid_t> = []
         let usable = events.filter { hooked.contains($0.agent) && $0.boot == clock.boot }
         for (id, group) in Dictionary(grouping: usable, by: { "\($0.agent.rawValue)-\($0.session)" }) {
             let sorted = group.sorted { $0.awake < $1.awake }
             guard let last = sorted.last else { continue }
             let process = processes.first(where: last.isFrom)
             if let process { covered.insert(process.pid) }
-            else if last.pid != nil { continue }   // the agent crashed or was closed
-            guard let state = Self.replay(sorted) else { continue }
+            let state = Self.replay(sorted)
+            // Its program or chat has ended. A script may start the next one in a moment, so the usual wait goes on. Not if
+            // it crashed in the middle of a turn. An hour is longer than anyone's wait.
+            guard let state, process != nil || last.pid == nil else {
+                if let left = state.map({ $0.over ? $0.since : nil }) ?? last.leftSince, clock.age(of: left) < 3600 {
+                    finished.append(AgentSession(id: id, agent: last.agent, state: .waitingForUser, since: clock.date(of: left)))
+                }
+                continue
+            }
             live.append(Live(session: AgentSession(id: id, agent: last.agent, state: state.working ? .working : .waitingForUser, since: clock.date(of: state.since)),
                              events: sorted, last: last, state: state, process: process,
                              asked: (sorted.last { !late.contains($0.event) } ?? last).awake))
@@ -140,7 +147,7 @@ struct SessionTracker {
             if let guess = guess(agent, unknown, clock) { sessions.append(guess) }
             lookForSilentWork(agent, unknown.filter { one in !processes.contains { $0.pid == one.parent } })
         }
-        return sessions.sorted { $0.id < $1.id }
+        return (sessions + finished).sorted { $0.id < $1.id }
     }
 
     /// `over` is whether the turn has ended, as opposed to waiting for an answer in the middle of it.

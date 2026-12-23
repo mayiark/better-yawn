@@ -155,7 +155,9 @@ extension SessionTracker {
     }
 
     @Test func endedAndResumed() {
-        let ended = [event("Stop", 30), event("SessionEnd", 10)]
+        var end = event("SessionEnd", 10)
+        end.byHand = true
+        let ended = [event("Stop", 30), end]
         #expect(look(ended).isEmpty)
         #expect(look(ended + [event("UserPromptSubmit", 5)]).map(\.state) == [.working])
     }
@@ -520,6 +522,22 @@ extension SessionTracker {
         #expect(try names(box).contains("claude_new_UserPromptSubmit.json"))
     }
 
+    /// A script's run leaves how long it had been done, for the wait after it. Quitting by hand ends that wait.
+    @Test func tellsHowASessionEnded() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func end(_ reason: String, after events: [String]) throws -> AgentEvent {
+            for name in events + ["SessionEnd"] { try fire(box, #"{"session_id":"s","hook_event_name":"\#(name)","reason":"\#(reason)"}"#) }
+            return try #require(AgentEvent.read(from: box.paths.events).first?.event)
+        }
+        let done = try end("other", after: ["UserPromptSubmit", "Stop"])
+        #expect(done.byHand == false && (0.0001...5).contains(done.idle ?? 0) && done.leftSince != nil)
+        #expect(try end("other", after: ["Stop", "UserPromptSubmit"]).idle == nil)      // in the middle of a turn
+        for reason in ["prompt_input_exit", "clear", "resume", "logout"] {
+            #expect(try end(reason, after: ["UserPromptSubmit", "Stop"]).leftSince == nil)
+        }
+    }
+
     @Test func eventStillBeingWrittenIsNotRead() throws {
         let box = try Sandbox(); defer { box.remove() }
         let data = try JSONEncoder().encode(event("Stop", 1))
@@ -532,7 +550,7 @@ extension SessionTracker {
     @Test func monitorTidies() throws {
         let box = try Sandbox(); defer { box.remove() }
         func save(_ e: AgentEvent) throws { try JSONEncoder().encode(e).write(to: box.paths.events.appending(path: "\(e.session)_\(e.event).json")) }
-        try save(event("Stop", 90, session: "ended")); try save(event("SessionEnd", 70, session: "ended"))
+        try save(event("Stop", 3700, session: "ended")); try save(event("SessionEnd", 3610, session: "ended"))
         try save(event("Stop", 90_000, session: "old")); try save(event("Stop", 90, session: "live"))
         var before = event("Stop", 90, session: "previous")
         before.boot = "previous"

@@ -116,6 +116,17 @@ if let tasks = hook["background_tasks"] as? [[String: Any]] {
     saved["tasks"] = tasks.count - shells - tasks.filter { $0["type"] as? String == "cloud session" }.count
 }
 
+if event == "SessionEnd" {
+    // Claude says "other" when a script's run is over. Codex always does.
+    saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)
+    // The other files go below, so what Yawn needs from them is kept here.
+    func last(_ events: String...) -> Double {
+        events.compactMap { parse((try? Data(contentsOf: folder.appending(path: "\(agent)_\(session)_\($0).json"))) ?? Data())?["awake"] as? Double }.max() ?? 0
+    }
+    let done = last("Stop", "StopFailure", "Interrupt")
+    if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
+}
+
 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 let prefix = "\(agent)_\(session)_", name = "\(prefix)\(event)\(own).json"
 let temporary = folder.appending(path: ".\(getpid()).tmp").path

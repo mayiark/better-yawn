@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+import YawnCore
+@testable import YawnAgents
+
+/// A pretend Mac with its lid closed. Looks every 2 s, as the monitor does, and uses the real tracker and the real rule.
+private struct Mac {
+    var tracker = SessionTracker()
+    var events: [AgentEvent] = []
+    /// When Yawn would have let the Mac sleep, in seconds, and what it listed at the end.
+    var slept: [Double] = [], last: [AgentSession] = []
+
+    static func event(_ name: String, _ at: Double, _ agent: AgentKind = .claude, session: String = "s", pid: pid_t = 7, by: String? = nil,
+                      shells: Int? = nil, tasks: Int? = nil) -> AgentEvent {
+        AgentEvent(agent: agent, session: session, event: name, time: 1_000_000 + at, total: 7000 + at, awake: 5000 + at, boot: "b",
+                   pid: pid, started: Double(pid), by: by, shells: shells, tasks: tasks)
+    }
+    static func process(_ agent: AgentKind = .claude, pid: pid_t = 7, cpu: Double = 0, commands: [AgentProcess.Command] = []) -> AgentProcess {
+        AgentProcess(agent: agent, pid: pid, started: Double(pid), cpu: cpu, commands: commands)
+    }
+    static func command(_ pid: pid_t = 9, at: Double, cpu: Double) -> AgentProcess.Command { .init(pid: pid, started: 5000 + at, cpu: cpu, listens: false) }
+
+    /// Only the newest event of each kind is there, as in the folder.
+    mutating func run(from: Double = 0, until end: Double, _ processes: (Double) -> [AgentProcess]) {
+        for t in stride(from: from, through: end, by: 2) {
+            var files: [String: AgentEvent] = [:]
+            for e in events where e.awake <= 5000 + t {
+                if e.event == "SessionEnd" { files = files.filter { $0.value.session != e.session } }
+                if e.event == "SubagentStop" { files = files.filter { $0.value.by != e.by } }
+                files["\(e.agent) \(e.session) \(e.event) \(e.event == "SubagentStop" ? "" : e.by ?? "")"] = e
+            }
+            last = tracker.sessions(events: Array(files.values), processes: processes(t), hooked: [.claude, .codex],
+                                    clock: Clock(now: Moment(time: 1_000_000 + t, total: 7000 + t, awake: 5000 + t), boot: "b"))
+            if case .allowSleep = decide(sessions: last, phoneSeen: nil, mac: MacState(lidClosedSince: .distantPast), settings: YawnSettings(),
+                                         now: Date(timeIntervalSince1970: 1_000_000 + t)) { slept.append(t) }
+        }
+    }
+}
+
+@Suite struct AwakeTests {
+    /// `claude -p "one"; claude -p "two"` or `codex exec`, with 20 s in between (a push, a test, starting up).
+    @Test(arguments: AgentKind.allCases, [true, false]) func aScriptThatStartsAnAgentSeveralTimes(agent: AgentKind, tells: Bool) {
+        var mac = Mac()
+        mac.events = [Mac.event("UserPromptSubmit", 1, agent, session: "one"), Mac.event("Stop", 60, agent, session: "one"),
+                      Mac.event("UserPromptSubmit", 81, agent, session: "two", pid: 8)]
+        if tells { mac.events.append(Mac.event("SessionEnd", 60.2, agent, session: "one")) }
+        mac.run(from: 2, until: 120) { t in t < 61 ? [Mac.process(agent)] : t > 79 ? [Mac.process(agent, pid: 8)] : [] }
+        #expect(mac.slept.isEmpty)
+    }
+
+    /// The last run is over, so the Mac may sleep 5 minutes later, and nothing is left in the list after an hour.
+    @Test(arguments: AgentKind.allCases, [true, false]) func aScriptThatIsDone(agent: AgentKind, tells: Bool) {
+        var mac = Mac()
+        mac.events = [Mac.event("UserPromptSubmit", 1, agent), Mac.event("Stop", 60, agent)]
+        if tells { mac.events.append(Mac.event("SessionEnd", 60.2, agent)) }
+        mac.run(from: 2, until: 3700) { t in t < 61 ? [Mac.process(agent)] : [] }
+        #expect(mac.slept.first.map { (358...364).contains($0) } == true && mac.last.isEmpty)
+        #expect(mac.slept == Array(stride(from: mac.slept[0], through: 3700, by: 2)))
+    }
+
+    /// Quitting Claude by hand, or an agent that crashed in the middle of its work, leaves nothing to wait for.
+    @Test func quittingByHandEndsTheWait() {
+        var mac = Mac()
+        var end = Mac.event("SessionEnd", 70)
+        end.byHand = true
+        mac.events = [Mac.event("UserPromptSubmit", 1), Mac.event("Stop", 60), end]
+        mac.run(from: 2, until: 72) { t in t < 71 ? [Mac.process()] : [] }
+        #expect(mac.slept.contains(72))
+        var crashed = Mac()
+        crashed.events = [Mac.event("UserPromptSubmit", 1)]
+        crashed.run(from: 2, until: 72) { t in t < 71 ? [Mac.process()] : [] }
+        #expect(crashed.slept == [72])
+    }
+
+    /// Codex doesn't say who ended it. The wait still counts from its answer, not from the end.
+    @Test func closingAnIdleAgentStartsNoNewWait() {
+        var mac = Mac()
+        var end = Mac.event("SessionEnd", 2000, .codex)
+        end.idle = 1940
+        mac.events = [Mac.event("UserPromptSubmit", 1, .codex), Mac.event("Stop", 60, .codex), end]
+        mac.run(from: 1900, until: 2100) { t in t < 2000 ? [Mac.process(.codex)] : [] }
+        #expect(mac.slept.count == 101)
+    }
+}
