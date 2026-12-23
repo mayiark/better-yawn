@@ -101,8 +101,9 @@ jobs:
             exit 1
           fi
           pictures=https://raw.githubusercontent.com/$GH_REPO/$GITHUB_REF_NAME/design/install-guide
+          zip=https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/Yawn-${GITHUB_REF_NAME#v}.zip # works once the draft is published
           gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Yawn ${GITHUB_REF_NAME#v}" --notes-file - <<END
-          Download **Yawn-${GITHUB_REF_NAME#v}.zip** below and open it. It needs a Mac with Apple silicon and macOS 14 or newer.
+          Download [**Yawn-${GITHUB_REF_NAME#v}.zip**]($zip) and open it. It needs a Mac with Apple silicon and macOS 14 or newer.
 
           Apple hasn't checked Yawn, so macOS blocks it the first time you open it.
 
