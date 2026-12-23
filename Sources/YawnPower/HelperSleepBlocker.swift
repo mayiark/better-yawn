@@ -10,7 +10,11 @@ protocol HelperInstalling: Sendable {
     func remove() async throws
     /// Anything of the helper still on this Mac, working or not.
     func leftovers() -> Bool
+    /// The user turned it off in System Settings. Then macOS doesn't start it, and only the user can change that, there.
+    func isSwitchedOff() -> Bool
 }
+
+extension HelperInstalling { func isSwitchedOff() -> Bool { false } }
 
 /// Sees broken links too.
 func isPresent(_ path: String) -> Bool {
@@ -62,7 +66,12 @@ public actor HelperSleepBlocker: SleepBlocking {
         let status = installer.status()
         if case .unavailable(let reason) = status { throw HelperUnavailable(reason: reason) }
         // One that is old or silent, usually after an app update, is replaced.
-        if status == .ready, await check() == .works { return }
+        if status == .ready {
+            let found = await check()
+            if found == .works { return }
+            // A new one wouldn't be started either.
+            if found == .silent, installer.isSwitchedOff() { throw HelperError.switchedOff }
+        }
         try await installer.install()
         helperIsOld = false     // during a hold, only the next one asks again
     }

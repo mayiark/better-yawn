@@ -4,12 +4,13 @@ import Foundation
 
 public enum HelperError: LocalizedError, Equatable {
     case refused, notOnScreen, noAnswer
-    case cancelled, noHelperInApp, wrongPlace, unsafeFolder, wrongHelper, macOSRefused, sleepStillOff, leftBehind, failed(Int)
+    case switchedOff, cancelled, noHelperInApp, wrongPlace, unsafeFolder, wrongHelper, macOSRefused, sleepStillOff, leftBehind, failed(Int)
     public var errorDescription: String? {
         switch self {
         case .refused: "Yawn's helper couldn't do that."
         case .notOnScreen: "Yawn's helper only listens to the user on screen."
         case .noAnswer: "Yawn's helper isn't answering."
+        case .switchedOff: "Yawn's helper is turned off in System Settings, under General > Login Items. Turn it on there, then try again."
         case .cancelled: "Nothing was changed."
         case .noHelperInApp: "This copy of Yawn was built without its helper."
         case .wrongPlace: "Quit Yawn, move it to the Applications folder and open it there."

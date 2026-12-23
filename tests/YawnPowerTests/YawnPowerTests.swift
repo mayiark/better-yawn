@@ -959,11 +959,12 @@ private final class FakeInstaller: HelperInstalling, @unchecked Sendable {
     var current: BlockerStatus
     var afterInstall: BlockerStatus
     var installError: (any Error)?
-    var removeWorks = true
+    var removeWorks = true, switchedOff = false
     var calls: [String] = []
     init(_ status: BlockerStatus, after: BlockerStatus = .ready) { current = status; afterInstall = after }
     func status() -> BlockerStatus { current }
     func leftovers() -> Bool { current != .notInstalled }
+    func isSwitchedOff() -> Bool { switchedOff }
     func install() async throws {
         calls.append("install")
         current = afterInstall
@@ -1114,6 +1115,20 @@ private extension HelperSleepBlocker {
         let installer = FakeInstaller(.ready)
         await link.set(error: .noAnswer)
         try await HelperSleepBlocker(installer: installer, link: link).prepare()
+        #expect(installer.calls == ["install"])
+    }
+
+    /// The password would change nothing. One that answers is fine, whatever macOS says about it.
+    @Test func aHelperTurnedOffInSystemSettingsIsNotInstalledAgain() async throws {
+        let installer = FakeInstaller(.ready), blocker = HelperSleepBlocker(installer: installer, link: link)
+        installer.switchedOff = true
+        try await blocker.prepare()
+        await link.set(error: .noAnswer)
+        await #expect(throws: HelperError.switchedOff) { try await blocker.prepare() }
+        #expect(installer.calls.isEmpty)
+        #expect(HelperError.switchedOff.errorDescription?.contains("System Settings") == true)
+        installer.switchedOff = false
+        try await blocker.prepare()
         #expect(installer.calls == ["install"])
     }
 

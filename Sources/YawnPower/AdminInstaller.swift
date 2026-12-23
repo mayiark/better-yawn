@@ -1,6 +1,7 @@
 import Darwin.crt_externs
 import Foundation
 import MachO
+import ServiceManagement
 import YawnCore
 
 /// Copies the helper to folders only root can change, after macOS has asked for an admin password.
@@ -34,6 +35,9 @@ struct AdminInstaller: HelperInstalling {
     func leftovers() -> Bool {
         [files.helper, files.plist, files.marker].contains(where: isPresent)
     }
+
+    /// Apple made this for helpers that are installed like this one.
+    func isSwitchedOff() -> Bool { SMAppService.statusForLegacyPlist(at: URL(filePath: files.plist)) == .requiresApproval }
 }
 
 protocol AdminRunning: Sendable {
