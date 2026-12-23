@@ -94,7 +94,10 @@ final class HelperServer: @unchecked Sendable {
             xpc_connection_send_message(peer, reply)
         }
         work {
-            let mayAsk = op == .release || isAtTheMac(peer)
+            let isAtTheMac = isAtTheMac(peer), mayAsk = op == .release || isAtTheMac
+            // Somebody else is on screen now. This Yawn may no longer ask for sleep, so its hold ends as if the connection
+            // was lost, and `Lease` puts a closed Mac to sleep.
+            if !isAtTheMac, op != .keepConnection { lease.lost(holder) }
             switch op {
             case .release: answer(lease.release(holder), true)
             case .hold: answer(mayAsk && lease.hold(holder), mayAsk)

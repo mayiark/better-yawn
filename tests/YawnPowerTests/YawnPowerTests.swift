@@ -59,6 +59,26 @@ private final class FakeMac: PowerControl, @unchecked Sendable {
     func lease<H>(_: H.Type) -> Lease<H> { Lease(power: self, now: { self.time }) }
 }
 
+/// In a test everybody is the same user of the Mac, so this tells them apart by their connections.
+private final class People: @unchecked Sendable {
+    let numbers: Range<Int>
+    private let lock = NSLock()
+    private var known: [ObjectIdentifier] = [], speaking = 0, _onScreen: Int? = 0
+    init(count: Int) { numbers = 0..<count }
+    var onScreen: Int? { get { lock.withLock { _onScreen } } set { lock.withLock { _onScreen = newValue } } }
+
+    /// The helper calls this for each message, just before it asks who is on screen.
+    func isHeard(_ message: xpc_object_t) -> Bool {
+        guard let from = xpc_dictionary_get_remote_connection(message).map(ObjectIdentifier.init) else { return false }
+        return lock.withLock {
+            if !known.contains(from) { known.append(from) }
+            speaking = known.firstIndex(of: from)!
+            return numbers.contains(speaking)
+        }
+    }
+    func userOnScreen() -> uid_t? { lock.withLock { _onScreen.map { $0 == speaking ? getuid() : getuid() + 1 } } }
+}
+
 private func eventually(_ condition: () -> Bool) async -> Bool {
     for _ in 0..<300 {
         if condition() { return true }
@@ -454,14 +474,33 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         return (server, XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) })
     }
 
-    private func startServer(requirement: String? = ownRequirement, user: uid_t? = getuid(), leaving: Leaving? = nil,
+    /// The Yawns of several people, numbered in the order they first said something. `onScreen` is the one at the Mac.
+    private func start(people: Int) -> (HelperServer, [XPCHelperLink], onScreen: @Sendable (Int?) -> Void) {
+        let people = People(count: people)
+        let (server, endpoint) = startServer(user: { people.userOnScreen() }, allows: { people.isHeard($0) })
+        let links = people.numbers.map { _ in XPCHelperLink(timeout: 3, holdTimeout: 3) { _ in xpc_connection_create_from_endpoint(endpoint.value) } }
+        return (server, links, { people.onScreen = $0 })
+    }
+
+    /// Waits until the helper has looked at the Mac again.
+    private func pass(_ seconds: Double) async throws {
+        mac.time += seconds
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
+    private func startServer(requirement: String? = ownRequirement, user: uid_t?, leaving: Leaving? = nil,
+                             allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, Endpoint) {
+        startServer(requirement: requirement, user: { user }, leaving: leaving, allows: allows)
+    }
+
+    private func startServer(requirement: String? = ownRequirement, user: @escaping @Sendable () -> uid_t? = { getuid() }, leaving: Leaving? = nil,
                              allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, Endpoint) {
         let mac = mac, keeping = keeping
         let queue = DispatchQueue(label: "test.helper")
         let listener = xpc_connection_create(nil, queue)
         let keeper = ConnectionKeeper(isReal: { keeping.isReal($0, $1) }, request: { keeping.request($0, $2) })
         let server = HelperServer(listener: listener, queue: queue, lease: mac.lease(ObjectIdentifier.self), keeper: keeper, leaving: leaving,
-                                  rules: CallerRules(requirement: { requirement }, consoleUser: { user }, allows: allows),
+                                  rules: CallerRules(requirement: { requirement }, consoleUser: user, allows: allows),
                                   tickEvery: 0.02, watchdog: { mac.alarm = $0 })
         server.start()
         return (server, Endpoint(xpc_endpoint_create(listener)))
@@ -593,6 +632,113 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         await #expect(throws: HelperError.notOnScreen) { try await link.send(.sleepNow) }
         #expect(mac.changes == 0 && mac.sleeps.isEmpty)
         try await link.send(.release)
+        withExtendedLifetime(server) {}
+    }
+
+    // MARK: Somebody else comes on screen
+
+    /// The lid closes before or after Yawn hears that it may no longer hold the Mac.
+    @Test(arguments: [true, false]) func aClosedMacSleepsAfterSomebodyElseCameOnScreen(closedFirst: Bool) async throws {
+        let (server, links, onScreen) = start(people: 1), link = links[0]
+        try await link.send(.hold)
+        if closedFirst { mac.lid = true }
+        onScreen(nil)
+        if !closedFirst { mac.lid = true }
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.hold) }
+        try await link.send(.release)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.sleepNow) }
+        #expect(!mac.disabled && mac.sleeps.isEmpty)
+        try await pass(11)
+        #expect(mac.sleeps == [false])
+        try await pass(60)
+        #expect(mac.sleeps.count == 1)
+        withExtendedLifetime(server) {}
+    }
+
+    /// The agent finished before the next renewal, so the first thing the helper hears is the release.
+    @Test func aClosedMacSleepsIfTheWorkEndsAfterTheSwitch() async throws {
+        let (server, links, onScreen) = start(people: 1), link = links[0]
+        try await link.send(.hold)
+        onScreen(nil)
+        mac.lid = true
+        try await link.send(.release)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.sleepNow) }
+        #expect(!mac.disabled)
+        try await pass(11)
+        #expect(mac.sleeps == [false])
+        withExtendedLifetime(server) {}
+    }
+
+    /// The other person works with the lid open, or closed at a desk.
+    @Test(arguments: [true, false]) func aMacInUseStaysAwakeAfterTheSwitch(atADesk: Bool) async throws {
+        let (server, links, onScreen) = start(people: 1), link = links[0]
+        mac.lid = atADesk; mac.display = atADesk
+        try await link.send(.hold)
+        onScreen(nil)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.hold) }
+        try await link.send(.release)
+        for _ in 0..<4 { try await pass(6) }
+        #expect(!mac.disabled && mac.sleeps.isEmpty)
+        withExtendedLifetime(server) {}
+    }
+
+    /// The user is back, a moment after a refused renewal or only after the release.
+    @Test(arguments: [true, false]) func switchingBackKeepsTheMacAwake(released: Bool) async throws {
+        let (server, links, onScreen) = start(people: 1), link = links[0]
+        try await link.send(.hold)
+        onScreen(nil)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.hold) }
+        if released { try await link.send(.release) }
+        try await pass(3)
+        onScreen(0)
+        try await link.send(.hold)
+        mac.lid = true
+        for _ in 0..<4 { try await pass(8); try await link.send(.hold) }
+        #expect(mac.disabled && mac.sleeps.isEmpty)
+        withExtendedLifetime(server) {}
+    }
+
+    /// Two people have Yawn, and both of their agents work.
+    @Test func whoComesOnScreenTakesOver() async throws {
+        let (server, links, onScreen) = start(people: 2), (first, second) = (links[0], links[1])
+        try await first.send(.hold)
+        await #expect(throws: HelperError.notOnScreen) { try await second.send(.hold) }
+        onScreen(1)
+        try await second.send(.hold)
+        mac.lid = true
+        await #expect(throws: HelperError.notOnScreen) { try await first.send(.hold) }
+        try await first.send(.release)
+        await #expect(throws: HelperError.notOnScreen) { try await first.send(.sleepNow) }
+        try await pass(8)
+        try await second.send(.hold)
+        try await pass(8)
+        #expect(mac.disabled && mac.changes == 1 && mac.sleeps.isEmpty)
+        try await second.send(.sleepNow)
+        #expect(!mac.disabled && mac.sleeps == [false])
+        withExtendedLifetime(server) {}
+    }
+
+    /// Whatever a Yawn says whose user isn't on screen, also after it held the Mac itself.
+    @Test func nobodyElseCanPutAWorkingMacToSleep() async throws {
+        let (server, links, onScreen) = start(people: 2), (other, mine) = (links[0], links[1])
+        try await other.send(.hold)
+        onScreen(1)
+        try await mine.send(.hold)
+        mac.lid = true
+        // Every order of three requests.
+        for number in 0..<27 {
+            for place in [1, 3, 9] {
+                switch number / place % 3 {
+                case 0: _ = try? await other.send(.release)
+                case 1: _ = try? await other.send(.hold)
+                default: _ = try? await other.send(.sleepNow)
+                }
+                try await pass(2)
+                #expect(mac.disabled)
+            }
+            try await mine.send(.hold)
+        }
+        #expect(mac.disabled && mac.changes == 1 && mac.sleeps.isEmpty)
         withExtendedLifetime(server) {}
     }
 
