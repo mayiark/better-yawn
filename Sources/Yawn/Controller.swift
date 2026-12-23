@@ -528,7 +528,11 @@ struct NoPhone: PhoneLinking {
 
     private func state(of step: SetupStep) async -> StepState {
         switch step {
-        case .keepAwake: return await lookAtHelper() == .ready ? .done : .waiting
+        case .keepAwake:
+            let found = await lookAtHelper()
+            // Nothing works from another folder, the password included, so this doesn't wait until someone enters it.
+            if case .unavailable(let why) = found, why.contains("Applications folder") { return .failed(why) }
+            return found == .ready ? .done : .waiting
         case .claude: return hookState(.claude)
         case .codex: return hookState(.codex)
         case .phone:

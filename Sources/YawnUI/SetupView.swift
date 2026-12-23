@@ -237,12 +237,14 @@ struct SetupView: View {
     private var phonePart: SetupFlow.PhonePart { flow.movesOn ? .press : flow.phonePart }
 
     private var notAllowed: some View {
-        Screen {
+        // In another folder the password doesn't help.
+        let place = flow.problem.flatMap { $0.contains("Applications folder") ? $0 : nil }
+        return Screen {
             title(flow.isUpdate ? MenuWords.update : "Yawn can’t keep your Mac awake yet")
-            text(flow.isUpdate ? "Until then, the old one keeps your Mac awake while an agent is working."
-                : "Your Mac will sleep when you close the lid, even if an agent is working.")
+            text(place ?? (flow.isUpdate ? "Until then, the old one keeps your Mac awake while an agent is working."
+                : "Your Mac will sleep when you close the lid, even if an agent is working."))
             buttons {
-                main("Enter password") { flow.enterPassword() }
+                if place == nil { main("Enter password") { flow.enterPassword() } }
                 Button("Done", action: onClose).buttonStyle(QuietButton())
             }
         }

@@ -176,8 +176,9 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     }
     var off: Bool? = false, forgot = false, trashed = 0, quits = 0, trashFails = false
     var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?
+    var realBlocker: (any RemovableBlocking)?
     lazy var app = Controller(Pieces(
-        agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: blocker,
+        agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: realBlocker ?? blocker,
         phone: phone.map { ($0, URL(filePath: "/")) }, login: login, thisMac: thisMac, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
         trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
@@ -960,6 +961,22 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.app.run(.phone)
         let text = try #require(error.errorDescription)
         #expect(w.app.steps[.phone] == .failed(text) && !text.contains("That didn't work"))
+        await w.end()
+    }
+
+    /// macOS would never ask for the password there, so nothing may say that it's missing.
+    @Test func outsideApplicationsYawnSaysSoAtOnce() async {
+        struct Never: AdminRunning, HelperLinking {
+            func run(_ script: String, explaining: String) async throws { Issue.record("asks for the password") }
+            func send(_ op: HelperOp, _ connection: ConnectionEnds?) async throws -> UInt64 { throw HelperError.noAnswer }
+        }
+        let w = World()
+        w.realBlocker = RealBlocker(helper: HelperSleepBlocker(installer: AdminInstaller(app: "/Pretend/Yawn.app", runner: Never()), link: Never(), keepLink: Never()))
+        await w.app.start()
+        let reason = StepState.failed("Quit Yawn, move it to the Applications folder and open it there.")
+        #expect(w.app.steps[.keepAwake] == reason)
+        await w.app.run(.keepAwake)
+        #expect(w.app.steps[.keepAwake] == reason)
         await w.end()
     }
 

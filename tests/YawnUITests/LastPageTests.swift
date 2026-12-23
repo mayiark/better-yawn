@@ -80,6 +80,7 @@ import YawnCore
         #expect(read(trouble)[1] == Self.mightSleep)
         let neither = read(fake(none.merging([.keepAwake: .waiting, .phone: .waiting]) { $1 }))
         #expect(neither == ["Yawn can’t keep your Mac awake yet", Self.sleeps, "Enter password", "Done"], "the password comes first")
+        #expect(read(fake([.keepAwake: .failed(Shots.wrongPlace)])) == ["Yawn can’t keep your Mac awake yet", Shots.wrongPlace, "Done"], "the password doesn't help")
     }
 
     /// Someone skipped both the password and the agents, and does both after all.
