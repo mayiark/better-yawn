@@ -80,7 +80,7 @@ public struct AgentFinder: Sendable {
     }
 
     /// Fills in `~` and each `*`.
-    private func expand(_ place: String) -> [URL] {
+    func expand(_ place: String) -> [URL] {
         let inHome = place.hasPrefix("~")
         return place.dropFirst(inHome ? 1 : 0).split(separator: "/").reduce([inHome ? home : root]) { found, part in
             part == "*" ? found.flatMap(contents) : found.map { $0.appending(path: String(part)) }
@@ -92,7 +92,7 @@ public struct AgentFinder: Sendable {
     }
 
     /// Follows links, so what an uninstaller left behind doesn't count.
-    private func isProgram(_ file: URL) -> Bool {
+    func isProgram(_ file: URL) -> Bool {
         var isFolder: ObjCBool = false
         return FileManager.default.fileExists(atPath: file.path, isDirectory: &isFolder) && !isFolder.boolValue
             && FileManager.default.isExecutableFile(atPath: file.path)

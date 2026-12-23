@@ -39,22 +39,34 @@ public struct HookInstaller: HookInstalling {
     /// The turn starts, carries on, waits, stops, fails, is interrupted, or the session ends.
     /// Codex runs no Stop hook when a request to the model fails, hence its two model request hooks,
     /// and no PermissionRequest hook when it asks the user a question, hence PreToolUse for that one tool.
-    private static let events: [AgentKind: [(event: String, matcher: String?)]] = [
-        .claude: [("UserPromptSubmit", nil), ("PostToolBatch", nil), ("PermissionRequest", nil),
-                  ("Notification", "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog"),
-                  ("Stop", nil), ("StopFailure", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil)],
-        .codex: [("UserPromptSubmit", nil), ("PreModelRequest", nil), ("PostModelRequest", nil), ("PermissionRequest", nil),
-                 ("PreToolUse", "^request_user_input$"), ("Stop", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil)],
+    /// Codex skips the ones it doesn't know.
+    private static let codexEvents: [(event: String, matcher: String?)] = [
+        ("UserPromptSubmit", nil), ("PreModelRequest", nil), ("PostModelRequest", nil), ("PermissionRequest", nil),
+        ("PreToolUse", "^request_user_input$"), ("Stop", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil),
     ]
 
+    /// Claude Code shows a warning at every start if its settings name an event it doesn't know, and before 2.1.101 it
+    /// ignores all of the settings then, also the user's own. So each comes with the version that added it.
+    private static let claudeEvents: [(event: String, matcher: String?, since: AgentVersion?)] = [
+        ("UserPromptSubmit", nil, nil), (afterTools, nil, AgentVersion(2, 1, 152)), ("PermissionRequest", nil, AgentVersion(2, 0, 45)),
+        ("Notification", "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog", nil),
+        ("Stop", nil, nil), ("StopFailure", nil, AgentVersion(2, 1, 78)), ("SubagentStop", nil, nil),
+        ("Interrupt", nil, AgentVersion(2, 1, 335)), ("SessionEnd", nil, nil),
+    ]
+    /// Its version was never announced. It is in Claude Code's guide since April 2026, so one from the end of May has it.
+    /// Older ones have an event after each tool instead, which YawnHook takes for the same.
+    private static let afterTools = "PostToolBatch", afterEachTool = "PostToolUse"
+
     /// How many Codex asks the user to trust.
-    public static let codexCount = events[.codex]!.count
+    public static let codexCount = codexEvents.count
 
     private let paths: AgentPaths
     private let program: URL
     private let codex: @Sendable ([String]) throws -> Void
     /// Lets a test save the file at the worst possible moment.
     var beforeSaving: @Sendable () -> Void = {}
+    /// Which Claude Code must understand what Yawn writes. Nil if unknown.
+    var claudeCode: @Sendable () -> AgentVersion? = { AgentFinder().oldestClaudeCode() }
 
     /// `program` is the YawnHook inside the app.
     public init(paths: AgentPaths = .standard(), program: URL) {
@@ -70,7 +82,7 @@ public struct HookInstaller: HookInstalling {
 
     /// Codex gets a plugin. The rest of this file is about Claude Code's settings.
     private var plugin: CodexPlugin {
-        CodexPlugin(paths: paths, hooks: entries(.codex).map { .init(event: $0.event, matcher: $0.matcher, command: $0.command, timeout: $0.timeout) },
+        CodexPlugin(paths: paths, hooks: codexEntries.map { .init(event: $0.event, matcher: $0.matcher, command: $0.command, timeout: $0.timeout) },
                     codex: codex, save: { try save($0, to: $1, replacing: $2) })
     }
 
@@ -86,7 +98,9 @@ public struct HookInstaller: HookInstalling {
         guard let text = try? read(agent), !hooksTurnedOff else { return .notInstalled }
         let found = ours(in: text, agent).map(\.entry)
         if found.isEmpty { return .notInstalled }
-        return same(found, entries(agent)) && programIsCurrent ? .installed : .outdated
+        // Those for an older Claude Code work in a newer one too, until `refresh` adds the rest.
+        let fits = ([nil] + Self.claudeEvents.map(\.since)).contains { same(found, claudeEntries($0)) }
+        return fits && programIsCurrent ? .installed : .outdated
     }
 
     private var programIsCurrent: Bool {
@@ -113,10 +127,10 @@ public struct HookInstaller: HookInstalling {
         if hooksTurnedOff { throw HookError.hooksTurnedOff("settings.json") }
         try installProgram()
         paths.noteApp(program)
-        let found = ours(in: original, agent).map(\.entry), wanted = entries(agent)
+        let found = ours(in: original, agent).map(\.entry), wanted = claudeEntries(claudeCode())
         let madeFile = found.isEmpty ? !exists(paths.settings(agent)) : record(agent)?.madeFile ?? false
         if !same(found, wanted) {
-            let text = try addingOurs(to: original, agent), file = paths.settings(agent)
+            let text = try addingOurs(wanted, to: original, agent), file = paths.settings(agent)
             guard JSONText(text.data) != nil else { throw HookError.unreadable(file.lastPathComponent) }
             try save(text.data, to: file, replacing: original.data)
         }
@@ -124,15 +138,15 @@ public struct HookInstaller: HookInstalling {
     }
 
     /// Call once when the app starts, before watching the agents. After an update it brings Yawn's own copy of the
-    /// hook program up to date. An agent's settings change only if this version needs different entries and those of
-    /// the last version are all still there. Entries the user removed are never put back.
+    /// hook program up to date. An agent's settings change only if this version, or the Claude Code that is here now,
+    /// needs different entries and the last ones are all still there. Entries the user removed are never put back.
     public func refresh() {
         if plugin.isInstalled { try? install(for: .codex) }
         guard let text = try? read(.claude) else { return }
         let found = ours(in: text, .claude).map(\.entry)
         if found.isEmpty { return }
         try? installProgram()
-        if !same(found, entries(.claude)), let record = record(.claude), same(found, record.entries) { try? install(for: .claude) }
+        if !same(found, claudeEntries(claudeCode())), let record = record(.claude), same(found, record.entries) { try? install(for: .claude) }
     }
 
     public func uninstall(for agent: AgentKind) throws {
@@ -172,9 +186,18 @@ public struct HookInstaller: HookInstalling {
         return "if [ -x \(hook) ]; then \(hook) \(agent.rawValue)\(events); else cat >/dev/null; fi"
     }
 
-    private func entries(_ agent: AgentKind) -> [Entry] {
-        // Codex allows Interrupt and SessionEnd hooks 3 seconds at most.
-        return Self.events[agent]!.map { Entry(event: $0.event, matcher: $0.matcher, command: command(agent), timeout: 3) }
+    /// Codex allows Interrupt and SessionEnd hooks 3 seconds at most.
+    private var codexEntries: [Entry] {
+        Self.codexEvents.map { Entry(event: $0.event, matcher: $0.matcher, command: command(.codex), timeout: 3) }
+    }
+
+    /// What this version of Claude Code knows, or every version if it is nil.
+    private func claudeEntries(_ version: AgentVersion?) -> [Entry] {
+        Self.claudeEvents.compactMap { event, matcher, since in
+            let isKnown = since.map { since in version.map { $0 >= since } ?? false } ?? true
+            guard isKnown || event == Self.afterTools else { return nil }
+            return Entry(event: isKnown ? event : Self.afterEachTool, matcher: matcher, command: command(.claude), timeout: 3)
+        }
     }
 
     private func record(_ agent: AgentKind) -> Record? {
@@ -206,10 +229,10 @@ public struct HookInstaller: HookInstalling {
         return text
     }
 
-    private func addingOurs(to original: JSONText, _ agent: AgentKind) throws -> JSONText {
+    private func addingOurs(_ entries: [Entry], to original: JSONText, _ agent: AgentKind) throws -> JSONText {
         var text = removingOurs(from: original, agent)
         let unreadable = HookError.unreadable(paths.settings(agent).lastPathComponent)
-        for entry in entries(agent) {
+        for entry in entries {
             if text.root["hooks"] == nil { text.append("\"hooks\": {}", to: text.root, level: 1) }
             guard let hooks = text.root["hooks"], hooks.isObject else { throw unreadable }
             if hooks[entry.event] == nil { text.append("\"\(entry.event)\": []", to: hooks, level: 2) }

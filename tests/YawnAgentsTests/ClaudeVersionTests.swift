@@ -1,0 +1,147 @@
+import Foundation
+import Testing
+import YawnCore
+@testable import YawnAgents
+
+/// Nothing here touches the real home folder.
+private struct Place {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: "yawn-tests-\(UUID())")
+    var paths: AgentPaths { AgentPaths(claude: root.appending(path: "claude"), codex: root.appending(path: "codex"), yawn: root.appending(path: "yawn")) }
+    var oldest: AgentVersion? { AgentFinder(home: root.appending(path: "home"), root: root, path: "", apps: { _ in [] }).oldestClaudeCode() }
+
+    func add(_ path: String, _ text: String = "") throws {
+        let file = root.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+    func link(_ path: String, to target: String) throws {
+        let file = root.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: root.appending(path: target))
+    }
+    func addNative(_ version: String) throws {
+        try add("home/.local/share/claude/versions/\(version)")
+        try link("home/.local/bin/claude", to: "home/.local/share/claude/versions/\(version)")
+    }
+
+    func installer(_ version: AgentVersion?) throws -> HookInstaller {
+        try FileManager.default.createDirectory(at: paths.claude, withIntermediateDirectories: true)
+        try add("YawnHook", "program")
+        var installer = HookInstaller(paths: paths, program: root.appending(path: "YawnHook"))
+        installer.claudeCode = { version }
+        return installer
+    }
+    var settings: String { (try? String(contentsOf: paths.settings(.claude), encoding: .utf8)) ?? "" }
+    var events: Set<String> {
+        let all = (try? JSONSerialization.jsonObject(with: Data(settings.utf8))) as? [String: Any]
+        return Set((all?["hooks"] as? [String: Any] ?? [:]).keys)
+    }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+private let always: Set = ["UserPromptSubmit", "Notification", "Stop", "SubagentStop", "SessionEnd"]
+private let all = always.union(["PostToolBatch", "PermissionRequest", "StopFailure", "Interrupt"])
+
+@Suite struct ClaudeVersionTests {
+    @Test func comparesNumbers() {
+        #expect(AgentVersion("2.1.99")! < AgentVersion("2.1.101")!)
+        #expect(AgentVersion("2.1.335-darwin-arm64") == AgentVersion(2, 1, 335))
+        for text in ["", "2.1", "latest", "2.1.3.4", "v2.1.3"] { #expect(AgentVersion(text) == nil) }
+    }
+
+    private static let package = #"{ "name": "@anthropic-ai/claude-code", "version": "2.1.90" }"#
+
+    @Test func findsTheVersionOfEveryInstallation() throws {
+        func oldest(_ make: (Place) throws -> Void) throws -> AgentVersion? {
+            let place = Place(); defer { place.remove() }
+            try make(place)
+            return place.oldest
+        }
+        let known = AgentVersion(2, 1, 90)
+        #expect(try oldest { _ in } == nil)
+        #expect(try oldest { try $0.addNative("2.1.90") } == known)
+        #expect(try oldest {        // npm with nvm, whose folder has a version too
+            let node = "home/.nvm/versions/node/v24.1.0"
+            try $0.add("\(node)/lib/node_modules/@anthropic-ai/claude-code/package.json", Self.package)
+            try $0.add("\(node)/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe")
+            try $0.link("\(node)/bin/claude", to: "\(node)/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe")
+        } == known)
+        #expect(try oldest {        // Claude's older installer
+            try $0.add("home/.claude/local/claude", "#!/bin/sh")
+            try $0.add("home/.claude/local/node_modules/@anthropic-ai/claude-code/package.json", Self.package)
+        } == known)
+        for cask in ["claude-code", "claude-code@latest"] {
+            #expect(try oldest {
+                try $0.add("opt/homebrew/Caskroom/\(cask)/2.1.90/claude")
+                try $0.link("opt/homebrew/bin/claude", to: "opt/homebrew/Caskroom/\(cask)/2.1.90/claude")
+            } == known)
+        }
+        #expect(try oldest {
+            try $0.add("nix/store/abc-claude-code-2.1.90/bin/claude")
+            try $0.link("home/.nix-profile/bin/claude", to: "nix/store/abc-claude-code-2.1.90/bin/claude")
+        } == known)
+        #expect(try oldest { try $0.add("home/Library/Application Support/Claude/claude-code/2.1.90/a/claude.app/Contents/Info.plist") } == known)
+        #expect(try oldest { try $0.add("home/.vscode/extensions/anthropic.claude-code-2.1.90-darwin-arm64/package.json") } == known)
+    }
+
+    @Test func theOldestDecides() throws {
+        let place = Place(); defer { place.remove() }
+        try place.addNative("2.1.350")
+        try place.add("home/Library/Application Support/Claude/claude-code/2.1.340/a/claude")
+        try place.add("home/Library/Application Support/Claude/claude-code/next", "2.1.360")
+        #expect(place.oldest == AgentVersion(2, 1, 340))
+        // What an update leaves behind isn't used any more.
+        for version in ["2.1.90", "2.1.339"] { try place.add("home/.cursor/extensions/anthropic.claude-code-\(version)-darwin-arm64/package.json") }
+        try place.add("home/.local/share/claude/versions/2.1.80")
+        #expect(place.oldest == AgentVersion(2, 1, 339))
+        try place.add("home/bin/claude", "#!/bin/sh\nexec claude-from-elsewhere")
+        #expect(place.oldest == nil, "nobody knows what this one runs")
+    }
+
+    @Test(arguments: [
+        (AgentVersion(2, 1, 335), all),
+        (AgentVersion(2, 1, 334), all.subtracting(["Interrupt"])),
+        (AgentVersion(2, 1, 101), always.union(["PermissionRequest", "StopFailure", "PostToolUse"])),
+        (AgentVersion(2, 1, 77), always.union(["PermissionRequest", "PostToolUse"])),
+        (nil, always.union(["PostToolUse"])),
+    ] as [(AgentVersion?, Set<String>)]) func writesOnlyWhatClaudeCodeKnows(version: AgentVersion?, expected: Set<String>) throws {
+        let place = Place(); defer { place.remove() }
+        let hooks = try place.installer(version)
+        try place.add("claude/settings.json", #"{"permissions":{"deny":["Read(./.env)"]}}"#)
+        try hooks.install(for: .claude)
+        #expect(place.events == expected)
+        #expect(hooks.status(of: .claude) == .installed)
+        try hooks.uninstall(for: .claude)
+        #expect(place.settings.contains("Read(./.env)") && !place.settings.contains("yawn-hook"))
+    }
+
+    /// Someone who has Yawn since before it looked at the version, then updates Claude Code.
+    @Test func putsRightWhatIsThereAndAddsTheRestLater() throws {
+        let place = Place(); defer { place.remove() }
+        try place.installer(AgentVersion(3, 0, 0)).install(for: .claude)
+        #expect(place.events == all)
+        let old = try place.installer(AgentVersion(2, 1, 334))
+        old.refresh()
+        #expect(place.events == all.subtracting(["Interrupt"]))
+        let updated = try place.installer(AgentVersion(2, 1, 357))
+        #expect(updated.status(of: .claude) == .installed, "it works all the same until then")
+        updated.refresh()
+        #expect(place.events == all)
+        let text = place.settings
+        updated.refresh()
+        #expect(place.settings == text)
+    }
+
+    @Test func anUpdatePutsNothingBackThatTheUserRemoved() throws {
+        let place = Place(); defer { place.remove() }
+        try place.installer(AgentVersion(2, 1, 334)).install(for: .claude)
+        var all = try JSONSerialization.jsonObject(with: Data(place.settings.utf8)) as! [String: Any], hooks = all["hooks"] as! [String: Any]
+        hooks["Stop"] = nil; all["hooks"] = hooks
+        try JSONSerialization.data(withJSONObject: all).write(to: place.paths.settings(.claude))
+        let text = place.settings
+        try place.installer(AgentVersion(2, 1, 357)).refresh()
+        #expect(place.settings == text)
+    }
+}

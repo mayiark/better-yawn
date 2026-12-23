@@ -10,7 +10,11 @@ private struct Sandbox {
     var paths: AgentPaths { AgentPaths(claude: root.appending(path: "claude"), codex: root.appending(path: "codex"), yawn: root.appending(path: "it's Yawn")) }
     var program: URL { root.appending(path: "YawnHook") }
     var config: URL { paths.codex.appending(path: "config.toml") }
-    var installer: HookInstaller { HookInstaller(paths: paths, program: program, codex: pretendCodex) }
+    var installer: HookInstaller {
+        var installer = HookInstaller(paths: paths, program: program, codex: pretendCodex)
+        installer.claudeCode = { AgentVersion(3, 0, 0) }
+        return installer
+    }
 
     /// Does what Codex's own program does with the plugin (seen with codex-cli 0.179.0).
     func pretendCodex(_ arguments: [String]) throws {
@@ -410,6 +414,7 @@ extension SessionTracker {
         (#""hook_event_name":"PermissionRequest","tool_name":"mcp__SECRET__x""#, "ToolRequest"),
         (#""hook_event_name":"PermissionRequest","tool_name":"Bash""#, "PermissionRequest"),
         (#""hook_event_name":"Notification","notification_type":"permission_prompt""#, "RequestReminder"),
+        (#""hook_event_name":"PostToolUse","tool_name":"SECRET""#, "PostToolBatch"),
         (#""hook_event_name":"Notification","notification_type":"elicitation_dialog""#, "Notification"),
     ]) func tellsRequestsApart(json: String, name: String) throws {
         let box = try Sandbox(); defer { box.remove() }

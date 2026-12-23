@@ -1,0 +1,56 @@
+import Foundation
+
+/// A version such as 2.1.335.
+struct AgentVersion: Comparable, Sendable {
+    private let parts: [Int]
+
+    init(_ major: Int, _ minor: Int, _ patch: Int) { parts = [major, minor, patch] }
+
+    /// The start of the text, so "2.1.335-darwin-arm64" works too.
+    init?(_ text: some StringProtocol) {
+        parts = text.prefix { $0.isASCII && ($0.isNumber || $0 == ".") }.split(separator: ".").compactMap { Int($0) }
+        if parts.count != 3 { return nil }
+    }
+
+    static func < (a: Self, b: Self) -> Bool { a.parts.lexicographicallyPrecedes(b.parts) }
+}
+
+extension AgentFinder {
+    /// Editors keep their extensions in folders of their own.
+    private static let editors = ["~/.vscode", "~/.vscode-insiders", "~/.vscode-oss", "~/.cursor", "~/.windsurf"]
+
+    /// The oldest Claude Code here, as they all read the same settings: in Terminal, inside the Claude app and in editors.
+    /// Nil if there is none or one doesn't tell its version. Only looks at files, like the rest of this.
+    func oldestClaudeCode() -> AgentVersion? {
+        let commands = Set(folders().map { $0.appending(path: "claude") }.filter(isProgram).map { $0.resolvingSymlinksInPath() }).map(version(of:))
+        // The app downloads its own, one folder for each version.
+        let inApp = expand("~/Library/Application Support/Claude/claude-code/*").compactMap { AgentVersion($0.lastPathComponent) }
+        // An editor leaves the last version of an extension there for a while.
+        let inEditors = Self.editors.compactMap { expand("\($0)/extensions/*").compactMap { Self.named($0.lastPathComponent) }.max() }
+        return commands.contains(nil) ? nil : (commands.compactMap { $0 } + inApp + inEditors).min()
+    }
+
+    private func version(of program: URL) -> AgentVersion? {
+        // npm's says so in its package. Claude's older installer puts a script next to the package's folder.
+        var folder = program.deletingLastPathComponent(), package = version(in: folder.appending(path: "node_modules/@anthropic-ai/claude-code"))
+        for _ in 0..<3 where package == nil { package = version(in: folder); folder.deleteLastPathComponent() }
+        if let package { return package }
+        // Claude's installer makes claude/versions/2.1.335, Homebrew claude-code/2.1.335/claude.
+        let path = program.pathComponents
+        return path.indices.dropFirst(2).lazy.compactMap { i in
+            path[i - 1].hasPrefix("claude") || path[i - 1] == "versions" && path[i - 2] == "claude" ? AgentVersion(path[i]) : Self.named(path[i])
+        }.first
+    }
+
+    private func version(in folder: URL) -> AgentVersion? {
+        struct Package: Decodable { var name, version: String }
+        guard let data = try? Data(contentsOf: folder.appending(path: "package.json")), let package = try? JSONDecoder().decode(Package.self, from: data),
+              package.name.hasPrefix("@anthropic-ai/claude-code") else { return nil }
+        return AgentVersion(package.version)
+    }
+
+    /// The version in a folder's name, such as anthropic.claude-code-2.1.335-darwin-arm64.
+    private static func named(_ name: String) -> AgentVersion? {
+        name.range(of: "claude-code-").flatMap { AgentVersion(name[$0.upperBound...]) }
+    }
+}

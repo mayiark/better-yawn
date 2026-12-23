@@ -97,6 +97,7 @@ guard args.count > 1, let agent = clean(args[1]), let hook = parse(input),
 if event == "PostModelRequest" { event = hook["status"] as? String == "failed" ? "ModelRequestFailed" : "ModelRequestDone" }
 // Once approved, a command shows up as a process. An MCP tool doesn't, so Yawn must know it may be running.
 if event == "PermissionRequest", (hook["tool_name"] as? String)?.hasPrefix("mcp__") == true { event = "ToolRequest" }
+if event == "PostToolUse" { event = "PostToolBatch" }    // only from a Claude Code too old for the second
 if event == "Notification", hook["notification_type"] as? String == "permission_prompt" { event = "RequestReminder" }
 
 if event == "Notification", hook["notification_type"] as? String == "idle_prompt" { event = "IdleReminder" }   // not a question
