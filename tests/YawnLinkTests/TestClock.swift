@@ -38,6 +38,14 @@ final class TestClock: Sendable {
         try await settle(grace: true, poke)
     }
 
+    /// The Mac sleeps until something arrives.
+    func sleep(_ seconds: Double, until arrival: () -> Void, _ poke: () -> Void) async throws {
+        try await settle(poke)
+        state.withLock { $0.asleep += seconds }
+        arrival()
+        try await settle(poke)
+    }
+
     func sleep(_ seconds: Double, looks: Int = 6, grace: Bool = true, _ poke: () -> Void) async throws {
         try await settle(looks: looks, poke)
         state.withLock { $0.asleep += seconds }

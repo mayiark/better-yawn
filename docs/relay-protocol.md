@@ -79,7 +79,7 @@ Right after pairing, or if it lost what it had saved, the Mac has no newest `ts`
 `forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app. The relay may send the same message twice, so a repeat is normal: for a minute the Mac gives an exact repeat the same answer again, without counting it as another wake. After that it ignores it. One limit remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
 The Mac may send at most 20 messages a minute; the relay closes a connection that sends more (code 4008). An error page that isn't JSON must be treated as "try again later", waiting longer each time.
 
-Anything that arrives can wake a closed Mac. So after more than 100 useless arrivals in an hour, hang-ups included, the Mac stays away from the relay for 5 to 6 minutes.
+Anything that arrives can wake a closed Mac. So after more than 100 useless arrivals in an hour, hang-ups and a `yawn-pong` that comes during sleep included, the Mac stays away from the relay for 5 to 6 minutes.
 
 ## The Mac's answer
 

@@ -588,15 +588,14 @@ private final class Setup {
         try await s.connect()
         let bytes: [UInt8] = switch kind {
         case "junk": [0x81, 1, 65]
-        case "unasked pong": [0x81, 9] + Array("yawn-pong".utf8)
+        case "unasked pong": [0x81, 9] + Array("yawn-pong".utf8) + [0x81, 9] + Array("yawn-pong".utf8)    // the first is welcome
         case "unfinished message": [0x01, 1, 65]
         case "control frame": [0x8a, 0]
         default: [65]
         }
         s.relay.mute()  // so nothing but these bytes arrives
         if kind == "unfinished frame" { try await s.push(raw: [0x81, 126, 0x20, 0]) }
-        // Each pretended sleep asks for a pong, up to 14 times, and those are welcome.
-        let harmless = switch kind { case "unasked pong": 14; case "unfinished frame": -1; default: 0 }
+        let harmless = kind == "unfinished frame" ? -1 : 0
         for _ in 0..<(Connection.junkPerHour + harmless) { try await s.push(raw: bytes) }
         try await s.events.expect(states: [false, true])
         try await s.push(raw: bytes)

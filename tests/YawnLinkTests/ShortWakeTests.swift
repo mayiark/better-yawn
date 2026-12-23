@@ -87,4 +87,31 @@ private final class Napping: Sendable {
         try await mac.sleep()
         try await mac.isUp(2)       // no time passes in this wake
     }
+
+    /// A relay that keeps every answer until the Mac sleeps would wake it each time, and each wake asks again.
+    @Test func answersThatWakeTheMacAreNotEndless() async throws {
+        let mac = try Napping()
+        try await mac.isUp()
+        mac.relay.mute()
+        try await mac.sleep()
+        let pong = [0x81, 9] + Array("yawn-pong".utf8)
+        for _ in 1...Connection.junkPerHour { try await mac.time.sleep(30, until: { mac.relay.push(raw: pong) }, mac.connection.poke) }
+        #expect(mac.downs == 0)
+        try await mac.time.sleep(30, until: { mac.relay.push(raw: pong) }, mac.connection.poke)
+        try await until("left alone for a while") { mac.downs == 1 }
+        try await mac.time.settle(grace: true, mac.connection.poke)
+        #expect(mac.ups == 1)
+    }
+
+    /// All of these wakes together last less than a minute, but the limit on what the Mac says is about real minutes.
+    @Test func everyWakeAsks() async throws {
+        let mac = try Napping()
+        try await mac.isUp()
+        for count in 1...22 {
+            try await mac.sleep()
+            try await until("an answered ping") { mac.relay.pongsSent == count }
+            try await mac.awake()
+        }
+        #expect(mac.relay.pings == 22 && mac.ups == 1)
+    }
 }

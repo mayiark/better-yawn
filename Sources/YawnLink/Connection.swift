@@ -292,7 +292,7 @@ final class Connection: @unchecked Sendable {
     private func listen(_ channel: any Channel, _ fd: Int32, _ early: [UInt8], isIPv4: Bool) throws {
         var reader = WebSocket.Reader()
         reader.buffer = early
-        var pongLimit: Double?, unanswered = 0, woken = false
+        var pongLimit: Double?, unanswered = 0, woken = false, cameInSleep = false
         /// `clock.asleep` when the first ping was sent that nothing has come after.
         var doubtedSince: Double?
         lastSent = clock.awake()
@@ -300,7 +300,10 @@ final class Connection: @unchecked Sendable {
             while let frame = try reader.next() {
                 woken = false
                 switch frame {
-                case .text("yawn-pong") where unanswered > 0: unanswered -= 1
+                case .text("yawn-pong") where unanswered > 0:
+                    unanswered -= 1
+                    // Each wake asks again, so answers that always come during sleep would keep waking the Mac.
+                    if cameInSleep { try countJunk() }
                 case .text(let text): if !onEvent(.message(text)) { try countJunk() }
                 case .other: try countJunk()
                 case .ping(let data):
@@ -340,6 +343,7 @@ final class Connection: @unchecked Sendable {
             let news = pause(for: [fd], seconds: next.map { $0 - clock.awake() })
             let bytes = try channel.read()
             woken = !news.ready.isEmpty
+            cameInSleep = news.slept && !bytes.isEmpty
             // Anything at all shows it works. After a sleep or on a new network the last ping says nothing, so ask again.
             if !bytes.isEmpty || news.slept || news.newNetwork { pongLimit = nil }
             if !bytes.isEmpty { doubtedSince = nil }
@@ -374,13 +378,14 @@ final class Connection: @unchecked Sendable {
         if junk.count > Self.junkPerHour { throw LinkFailure.noisy }
     }
 
-    /// Counts one message, unless that would go over the limit. `leaving` keeps room for answers.
+    /// Counts one message, unless that would go over the limit. `leaving` keeps room for answers. Time asleep counts, as it
+    /// does for the relay: a minute awake can be a whole night of short wakes, each with a ping of its own.
     private func mayTalk(leaving room: Int = 0) -> Bool {
-        let now = clock.awake()
+        let now = clock.uptime
         sent.removeAll { now - $0 > 60 }
         guard sent.count < Self.messagesPerMinute - room else { return false }
         sent.append(now)
-        lastSent = now
+        lastSent = clock.awake()
         return true
     }
 }
