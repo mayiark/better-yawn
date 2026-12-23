@@ -14,7 +14,7 @@ import { readSleepLog } from "../battery/sleep-log.mjs";
 import { causeOf, readChip, readRequests, refusal } from "../sleep-keepalive/judge.mjs";
 
 const HOUR = 3600_000, MINUTE = 60_000;
-const clock = (at) => new Date(at).toLocaleTimeString("en-GB");
+export const clock = (at) => new Date(at).toLocaleTimeString("en-GB");
 
 const REASONS = {
   stopped: "Yawn was quit, or \"Let my iPhone wake this Mac\" was turned off",
@@ -28,17 +28,18 @@ const REASONS = {
   replaced: "another Mac, or a second Yawn, has the same iPhone key",
   noisy: "too much useless traffic, so Yawn rests for 5 minutes",
 };
-const reason = (code = "") => REASONS[code] ?? (code.startsWith("tls") ? "the secure connection failed" : code || "unknown");
+export const reason = (code = "") => REASONS[code] ?? (code.startsWith("tls") ? "the secure connection failed" : code || "unknown");
 
 // Yawn's helper asks macOS to keep the connection alive. The log only has the first 15 letters of its name.
-const HELPER = "/Library/PrivilegedHelperTools/sh.starlit.yawn.roothelper", HELPER_IN_LOG = "sh.starlit.yawn";
+export const HELPER_IN_LOG = "sh.starlit.yawn";
+const HELPER = "/Library/PrivilegedHelperTools/sh.starlit.yawn.roothelper";
 const SAID = {
   refused: "Yawn's helper refused to keep it, or macOS refused the helper",
   noAnswer: "Yawn's helper didn't answer",
   notOnScreen: "Yawn's helper only listens to the user on screen, and that was someone else",
 };
 
-// Lines of `log show --style ndjson` from Yawn: [{ at, what, code }]
+// Lines of `log show --style ndjson` from Yawn: [{ at, what, code, pid }]
 export function readYawn(text) {
   const out = [];
   for (const line of text.split("\n")) {
@@ -46,7 +47,7 @@ export function readYawn(text) {
     try { entry = JSON.parse(line); } catch { continue; }
     if (typeof entry.eventMessage !== "string" || typeof entry.timestamp !== "string") continue;
     const [what, code] = entry.eventMessage.split(": ");
-    out.push({ at: Date.parse(entry.timestamp.replace(" ", "T").replace(/([+-]\d\d)(\d\d)$/, "$1:$2")), what, code });
+    out.push({ at: Date.parse(entry.timestamp.replace(" ", "T").replace(/([+-]\d\d)(\d\d)$/, "$1:$2")), what, code, ...(entry.processID && { pid: entry.processID }) });
   }
   return out;
 }
@@ -118,6 +119,8 @@ export function explain({ at, yawn, sleeps, chip = { handovers: [], wakes: [] },
   return [`The Mac slept since ${clock(last.at)} and nothing woke it. Yawn thought it was connected since ${clock(before.at)}.`, ...dead,
     before.code === "IPv6" ? `The likely reason: ${IPV6}.`
       : handed ? "macOS had given this connection to the Wi-Fi chip, so the message got lost before it reached the Mac."
+      // macOS only keeps the chip's lines for a short time.
+      : !chip.handovers.length && !kept ? "macOS had agreed to keep this connection alive, so the message probably got lost on its way. The router may have forgotten the connection."
       : `The likely reason: macOS hadn't given this connection to the Wi-Fi chip${kept ? `: ${kept}` : ""}.`];
 }
 

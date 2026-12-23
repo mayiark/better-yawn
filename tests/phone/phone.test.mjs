@@ -43,7 +43,7 @@ test("a press that arrived, but not smoothly", () => {
 });
 test("a press that never arrived", () => {
   assert.match(why([up, ["12:20:00", "not connected: noAddress"]]), /no connection to the server since 12:20:00.*no internet/);
-  assert.match(why([up]), /slept since 12:05:00 and nothing woke it.*hadn't given this connection to the Wi-Fi chip\.$/);
+  assert.match(why([up]), /slept since 12:05:00 and nothing woke it.*had agreed to keep.*got lost on its way/);        // the chip's lines are gone
   assert.match(why([up], { kept: "Yawn's helper didn't answer" }), /hadn't given.*helper didn't answer\.$/);
   assert.match(why([up], { chip: { handovers, wakes: [] } }), /macOS had given/);
   assert.match(why([up], { chip: { handovers: [{ ...handovers[0], port: 50001 }], wakes: [] } }), /macOS hadn't given/);     // only another program's
@@ -83,7 +83,7 @@ test("whether testing can start", () => {
 test("it knows every line and reason that Yawn writes", () => {
   const source = (name) => fs.readFileSync(new URL(`../../Sources/${name}.swift`, import.meta.url), "utf8");
   const link = source("YawnLink/Connection") + source("YawnLink/PhoneLink") + source("Yawn/Real"), script = fs.readFileSync(new URL("why.mjs", import.meta.url), "utf8");
-  const lines = [...link.matchAll(/\b(?:log|macOSLog)\("([^":]+)/g)].map((m) => m[1]);
+  const lines = [...new Set([...link.matchAll(/\b(?:log|macOSLog)\("([^":]+)/g)].map((m) => m[1]))];
   assert.deepEqual(lines.sort(), ["answered", "connected", "helper", "ignored something", "not connected", "press", "the same press again"]);
   for (const line of lines) assert.ok(script.includes(`"${line}"`), line);
   const cases = /enum LinkFailure[^{]*\{([\s\S]*?)\n\}/.exec(link)[1].replace(/\/\/.*/g, "").match(/\w+(?=\(|,|\n)/g).filter((w) => !["case", "OSStatus", "tls"].includes(w));
