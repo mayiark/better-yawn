@@ -145,7 +145,7 @@ struct NoPhone: PhoneLinking {
 
     private func updatePopUp() {
         popUps?.update(questions: status.questions, need: need, lidClosed: status.mac.lidClosedSince != nil,
-                       turnedOn: settings.enabled && settings.popsUp)
+                       turnedOn: settings.popsUp)
     }
 
     private func stepsChanged() {

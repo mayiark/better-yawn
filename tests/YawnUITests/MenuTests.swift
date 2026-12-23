@@ -77,9 +77,16 @@ import YawnCore
         #expect(titles(controller(.init(), [.keepAwake: .failed("")])) == ["Enter password", "Finish setup", "Settings", "Quit Yawn"])
         let off = controller()
         off.settings.enabled = false
-        #expect(titles(off) == ["Turn on Yawn", "Settings", "Quit Yawn"])
+        off.status.decision = .allowSleep(.turnedOff)
+        #expect(titles(off) == ["Turn it on", "Settings", "Quit Yawn"])
         MenuCard(off, enterPassword: {}, openSetup: {}, openSettings: {}).main?.press()
         #expect(off.settings.enabled)
+        // Then the menu is about something else, and "it" would mean nothing.
+        off.settings.enabled = false
+        off.status.problem = "Yawn couldn't save your settings."
+        #expect(titles(off) == ["Settings", "Quit Yawn"])
+        off.status = .init(decision: .hold(.phoneInUse))
+        #expect(titles(off) == ["Settings", "Quit Yawn"])
     }
 
     @Test func theKeyboardGoesThroughTheButtons() {

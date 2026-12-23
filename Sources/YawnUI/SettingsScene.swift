@@ -1,7 +1,7 @@
 import SwiftUI
 import YawnCore
 
-/// The pillow in Settings. It shows what was just changed, watches the pointer, and is asleep while Yawn is off.
+/// The pillow in Settings. It shows what was just changed, watches the pointer, and is asleep while agents don't keep the Mac awake.
 struct SettingsScene: View {
     let stage: SettingsStage
     let mood: SettingsStage.Mood

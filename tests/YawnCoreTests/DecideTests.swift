@@ -34,7 +34,18 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
     #expect(run(busy, phone: now, mac: .init(heat: .serious)) == .allowSleep(.heat))
     #expect(run(busy, mac: .init(heat: .warm)) == .hold(.agentsWorking))
     #expect(run(busy, mac: .init(lidClosedSince: ago(30 * 60), onBattery: true)) == .hold(.agentsWorking), "work has no time limit")
-    #expect(run(busy) { $0.enabled = false } == .allowSleep(.turnedOff))
+}
+
+/// The switch says "Keep my Mac awake while agents work", so a press on the iPhone counts without it.
+@Test func theSwitchIsOnlyAboutTheAgents() {
+    let agents = [session(.claude, .working, 1), session(.codex, .waitingForUser, 1, commands: 1)]
+    func off(_ phone: Date? = nil, _ mac: MacState = .init()) -> Decision { run(agents, phone: phone, mac: mac) { $0.enabled = false } }
+    #expect(off() == .allowSleep(.turnedOff))
+    #expect(off(ago(4)) == .hold(.phoneInUse))
+    #expect(off(ago(6)) == .allowSleep(.turnedOff))
+    #expect(off(ago(4), .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.batteryFloor))
+    #expect(off(ago(4), .init(heat: .serious)) == .allowSleep(.heat))
+    #expect(off(nil, .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.turnedOff))
 }
 
 @Test func aClockFarInTheFutureCannotHoldForever() {

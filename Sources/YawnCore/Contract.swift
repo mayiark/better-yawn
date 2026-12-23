@@ -92,6 +92,7 @@ public struct MacState: Equatable, Sendable {
 }
 
 public struct YawnSettings: Codable, Equatable, Sendable {
+    /// Whether agents keep the Mac awake. The iPhone does either way.
     public var enabled = true
     public var batteryFloor = 20
     public var heatLimit = Heat.serious
@@ -128,7 +129,9 @@ extension YawnSettings {
 
 public enum HoldReason: String, Codable, Sendable { case agentsWorking, waitingForYou, phoneInUse }
 public enum SleepReason: String, Codable, Sendable {
-    case agentsDone, batteryFloor, heat, turnedOff
+    case agentsDone, batteryFloor, heat
+    /// Agents don't keep this Mac awake, because the user doesn't want that. Also while Yawn quits.
+    case turnedOff
     /// Yawn couldn't hold the Mac awake.
     case yawnFailed
     /// The Mac slept while Yawn was holding it, usually because the user chose Sleep.

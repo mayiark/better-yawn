@@ -341,7 +341,7 @@ public struct SystemClock: TimeKeeping {
 
             if decision == .hold(.phoneInUse) || decision == .hold(.waitingForYou), mac.lidClosedSince != nil, mac.onBattery,
                let offlineSince, steady - offlineSince >= Self.longestOffline {
-                decision = .allowSleep(.agentsDone)
+                decision = .allowSleep(settings.enabled ? .agentsDone : .turnedOff)
             }
 
             if mac.lidClosedSince != nil {

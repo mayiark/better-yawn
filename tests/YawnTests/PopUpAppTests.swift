@@ -79,6 +79,12 @@ private struct Login: LoginItem {
     send(asking: false)
     #expect(await until { popUps.popUp == nil })
     try await Task.sleep(for: .milliseconds(50))
+    app.settings.enabled = false
+    send(asking: true)
+    #expect(await until { popUps.popUp != nil }, "it has its own switch")
+    send(asking: false)
+    #expect(await until { popUps.popUp == nil })
+    try await Task.sleep(for: .milliseconds(50))
     app.settings.popsUp = false
     send(asking: true)
     // It would show after 10 ms and go away by itself after 90, so look all the time.

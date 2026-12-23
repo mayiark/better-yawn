@@ -24,8 +24,8 @@ struct MenuCard: Equatable {
         if controller.needsPassword {
             main = .init(title: "Enter password", press: enterPassword)
             later = setup
-        } else if !controller.settings.enabled {
-            main = .init(title: "Turn on Yawn") { controller.settings.enabled = true }
+        } else if controller.status.decision == .allowSleep(.turnedOff), controller.status.problem == nil {
+            main = .init(title: "Turn it on") { controller.settings.enabled = true }
             later = setup
         } else {
             main = setup
@@ -170,7 +170,7 @@ extension YawnStatus {
             return .init(title: waiting, text: "Your Mac stays awake for up to \(minutes(settings.graceMinutes)) so you can reply.")
         case .hold(.phoneInUse):
             return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
-        case .allowSleep(.turnedOff): return .init(title: "Yawn is off", text: "Your Mac goes to sleep as usual.")
+        case .allowSleep(.turnedOff): return .init(title: "Your Mac goes to sleep as usual", text: "Staying awake while agents work is off.")
         case .allowSleep(.batteryFloor):
             return .init(title: "The battery is low", text: "It’s at \(mac.batteryPercent)%, so your Mac goes to sleep even if an agent is working.",
                          extra: .battery)

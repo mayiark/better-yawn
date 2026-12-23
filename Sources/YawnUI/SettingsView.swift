@@ -22,6 +22,8 @@ struct SettingsView: View {
     private static let picture = 344.0
     private var column: Double { 430 * u }
     private var on: Bool { controller.settings.enabled }
+    /// The limits count for a press on the iPhone too.
+    var limitsCount: Bool { on || controller.phoneIsPaired && controller.settings.wakesFromPhone }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -98,7 +100,7 @@ struct SettingsView: View {
                 choice("The Mac gets", \.heatLimit, [.warm, .serious, .critical]) { $0.name }
                 Lines(Self.limits, 13, 600, line: 17, width: column).padding(.top, 3)
             }
-            .modifier(Off(!on))
+            .modifier(Off(!limitsCount))
         }
         .padding(EdgeInsets(top: 44, leading: 0, bottom: 34, trailing: 0))
     }

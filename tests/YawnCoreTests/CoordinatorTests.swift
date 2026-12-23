@@ -225,6 +225,25 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.sleep) == 1)
     }
 
+    @Test(arguments: [true, false]) func wakesWithoutTheAgentsSwitch(low: Bool) async {
+        let w = await World()
+        w.yawn.settings.enabled = false
+        await w.workWithLidClosed()
+        #expect(w.blocker.calls.isEmpty)
+        if low { w.change { $0.onBattery = true; $0.batteryPercent = 15 }; await w.settle() }
+        w.clock.nap(3600)
+        let reply = await w.phone.ask?(.wake(w.clock.now))
+        #expect(reply?.awake == !low && w.blocker.calls == (low ? [] : [.block]))
+        #expect(w.yawn.status.decision == (low ? .allowSleep(.batteryFloor) : .hold(.phoneInUse)))
+        await w.wait(290)
+        #expect(low || w.blocker.count(.release) == 0)
+        await w.wait(20)
+        #expect(w.blocker.count(.sleep) == 1, "the agent still works")
+        await w.lid(closed: false)
+        #expect(w.yawn.status.decision == .allowSleep(.turnedOff))
+        #expect(w.yawn.status.lastSleep == .turnedOff, "so nothing says that the agent was cut off")
+    }
+
     @Test func theAnswerKnowsAboutThePressItAnswers() async {
         let w = await World()
         await w.workWithLidClosed()
@@ -1007,6 +1026,21 @@ private struct FakeSensors: MacSensing {
         w.yawn.settings.enabled = false
         await w.settle()
         #expect(w.blocker.calls.last == .release && w.yawn.status.decision == .allowSleep(.turnedOff))
+    }
+
+    @Test func withoutTheAgentsSwitchNothingTalksAboutThem() async {
+        let w = await World()
+        w.yawn.settings.enabled = false
+        w.yawn.settings.phoneMinutes = 20
+        w.change { $0.onBattery = true }
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        await w.pressWake()
+        w.phone.input.yield(.connected(false))
+        await w.wait(290)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        await w.wait(20)
+        #expect(w.yawn.status.decision == .allowSleep(.turnedOff) && w.blocker.count(.sleep) == 1)
     }
 
     @Test func quitWhileTheMacShutsDownDoesNotAskForSleep() async {

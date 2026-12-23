@@ -30,6 +30,18 @@ import YawnCore
         #expect(SettingsView.offered([10, 15, 20], 15) == [10, 15, 20])
     }
 
+    /// They hold back the iPhone too, so they stay useful without the agents.
+    @Test func theLimitsCountForAnyoneWhoKeepsTheMacAwake() {
+        let fake = FakeController()
+        #expect(SettingsView(controller: fake).limitsCount)
+        fake.settings.enabled = false
+        #expect(!SettingsView(controller: fake).limitsCount)
+        fake.phoneIsPaired = true
+        #expect(SettingsView(controller: fake).limitsCount)
+        fake.settings.wakesFromPhone = false
+        #expect(!SettingsView(controller: fake).limitsCount)
+    }
+
     @Test func thePillowShowsWhatChanged() {
         let stage = SettingsStage(), old = YawnSettings()
         var new = old
