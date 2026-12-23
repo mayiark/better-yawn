@@ -46,6 +46,7 @@ private actor Events {
 }
 
 private final class Setup {
+    let chip = Chip()
     let relay: LocalRelay, folder: URL, store = MemoryStore(), next = MemoryStore(), link: PhoneLink, events: Events
     let slept = OSAllocatedUnfairLock(initialState: 0.0), awake = OSAllocatedUnfairLock(initialState: 0.0)
 
@@ -58,7 +59,7 @@ private final class Setup {
         clock.asleep = { [slept] in slept.withLock { $0 } }
         clock.awake = { [awake, real = clock.awake] in awake.withLock { $0 } + real() }
         link = try PhoneLink(relay: secure ? relay.secure : relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: next,
-                             clock: clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.2)
+                             clock: clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.2, keepAlive: chip.ask)
         events = Events(link.events())
     }
     deinit { try? FileManager.default.removeItem(at: folder) }
@@ -694,21 +695,24 @@ private final class Setup {
         #expect(await s.events.all == [.connected(false), .connected(true)])
     }
 
-    @Test func tellsWhichConnectionIsLive() async throws {
+    /// The Wi-Fi chip can only keep the very connection that is up, and only for as long as it is.
+    @Test func macOSIsAskedToKeepEachConnectionWhileItLasts() async throws {
         let s = try Setup()
-        var changes = s.link.liveConnections().makeAsyncIterator()
-        let atFirst = await changes.next()
-        try await s.connect()
-        let first = await changes.next()
+        await s.start()
+        #expect(s.chip.asked.isEmpty)
+        try await s.link.pair()
+        try await s.events.connected(1)
+        try await s.chip.until { $0.asked.count == 1 && $0.kept == $0.asked }
+        #expect(s.chip.asked[0].server == s.relay.plain.port)
+        s.pretendSleep()        // it survives that, so nothing changes
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(s.chip.asked.count == 1)
         s.relay.cut()
-        let gone = await changes.next(), second = await changes.next()
+        try await s.events.connected(2)
+        try await s.chip.until { $0.asked.count == 2 && $0.kept == [$0.asked[1]] }
+        #expect(s.chip.asked[1].mac != s.chip.asked[0].mac)
         await s.link.stop()
-        let atLast = await changes.next()
-        #expect(atFirst == .some(nil) && gone == .some(nil) && atLast == .some(nil))
-        let one = try #require(first ?? nil), two = try #require(second ?? nil)
-        #expect(one.server.address == "127.0.0.1" && Int(one.server.port) == s.relay.plain.port)
-        #expect(one.mac.address == "127.0.0.1" && one.mac.port != 0)
-        #expect(two.server == one.server && two.mac != one.mac)
+        try await s.chip.until { $0.kept.isEmpty }
     }
 
     @Test func everyErrorSaysWhatToDo() {
@@ -770,10 +774,18 @@ private final class Setup {
     /// Connects once, and tells which of the relay's addresses was used and how long it took.
     private func used(_ relay: LocalRelay, _ addresses: [Data]) async throws -> (address: String, ms: Double) {
         let used = OSAllocatedUnfairLock(initialState: String?.none), began = ContinuousClock.now
-        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), resolver: Resolver { _, _ in addresses }) { event in
-            if case .up(let live) = event { used.withLock { $0 = live.server.address } }
-            return true
-        }
+        let connection = Connection(.init(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64)), resolver: Resolver { _, _ in addresses }, keepAlive: { socket, _, _ in
+            var server = sockaddr_storage(), size = socklen_t(MemoryLayout<sockaddr_storage>.size), host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            withUnsafeMutablePointer(to: &server) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    _ = getpeername(socket, $0, &size)
+                    getnameinfo($0, size, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+                }
+            }
+            let address = String(decoding: host.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+            used.withLock { $0 = address }
+            return {}
+        }) { _ in true }
         connection.start()
         defer { connection.stop() }
         while true {

@@ -21,8 +21,6 @@ extension Pieces {
     @MainActor static func real() -> Pieces {
         precondition(Launch.current == .real, "Only the real app may touch the Mac.")
         let helper = HelperSleepBlocker(), phone = phone()
-        var reachable: (@Sendable () async -> Void)?
-        if let link = phone?.link { reachable = { await keepReachable(link.liveConnections().map { $0.flatMap(KeptConnection.init) }) { try await helper.keep($0) } } }
         let hooks = HookInstaller(program: Bundle.main.bundleURL.appending(path: "Contents/MacOS/YawnHook"))
         return Pieces(
             agents: AgentMonitor(hooksWork: { hooks.status(of: $0) == .installed }),
@@ -39,8 +37,7 @@ extension Pieces {
             open: { open($0) },
             forgetPreferences: { UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID) },
             trashYawn: { try Trash.move(Bundle.main.bundleURL) },
-            quit: quitYawn, surroundings: MacSurroundings(),
-            keepPhoneReachable: reachable)
+            quit: quitYawn, surroundings: MacSurroundings())
     }
 
     private static func phone() -> (link: PhoneLink, shortcut: URL)? {
@@ -64,34 +61,6 @@ extension Pieces {
         } else if let app = app ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
             NSWorkspace.shared.openApplication(at: app, configuration: .init())
         }
-    }
-}
-
-/// Tells the helper about every new connection of the iPhone link. There only is one while an iPhone is paired and may
-/// wake this Mac. Asks again every minute, because the helper may have been restarted, updated or installed since.
-func keepReachable<Connections: AsyncSequence>(_ connections: Connections, clock: any TimeKeeping = SystemClock(),
-                   _ keep: @escaping @Sendable (KeptConnection?) async throws -> Void) async
-where Connections.Element == KeptConnection? {
-    var asking: Task<Void, Never>?
-    var news = connections.makeAsyncIterator()
-    while let connection = try? await news.next() {
-        asking?.cancel()
-        // One at a time, so an old request never arrives after a new one.
-        asking = Task { [asking] in
-            await asking?.value
-            while !Task.isCancelled {
-                try? await keep(connection)
-                guard connection != nil else { return }
-                try? await clock.sleep(60)
-            }
-        }
-    }
-    asking?.cancel()
-}
-
-extension KeptConnection {
-    init?(_ live: LiveConnection) {
-        self.init(mac: live.mac.address, port: live.mac.port, server: live.server.address, serverPort: live.server.port)
     }
 }
 

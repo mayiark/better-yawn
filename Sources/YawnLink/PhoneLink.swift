@@ -42,25 +42,23 @@ public final class PhoneLink: PhoneLinking {
         /// Nil until it was read from disk.
         var check: MessageCheck?
         var answered: [Answered] = []
-        /// Nil while disconnected.
-        var live: LiveConnection?
+        var isUp = false
         var isPaired: Bool?
         /// Goes up with every `connect`, so an older plan to try again does nothing.
         var turn = 0
         var listeners: [UUID: AsyncStream<PhoneEvent>.Continuation] = [:]
-        var liveListeners: [UUID: AsyncStream<LiveConnection?>.Continuation] = [:]
 
         func tell(_ event: PhoneEvent) { listeners.values.forEach { $0.yield(event) } }
-        mutating func set(_ new: LiveConnection?) {
-            live = new
-            tell(.connected(new != nil))
-            liveListeners.values.forEach { $0.yield(new) }
+        mutating func set(up: Bool) {
+            isUp = up
+            tell(.connected(up))
         }
     }
 
     private let relay: URL, region: String?, folder: URL, history: URL
     /// `next` holds new secrets until the pairing file has them. See `current`.
     private let store: any SecretStore, next: any SecretStore, clock: Clock, anchors: [SecCertificate]?, readAgain: Double
+    private let keepAlive: SleepKeepalive.Ask
     private let state = OSAllocatedUnfairLock(initialState: State())
     /// Pairing, starting and stopping, one after the other.
     private let queue = DispatchQueue(label: "Yawn iPhone link", qos: .userInitiated)
@@ -78,12 +76,12 @@ public final class PhoneLink: PhoneLinking {
     }
 
     init(relay: URL, region: String? = nil, pairingFolder: URL, supportFolder: URL, store: any SecretStore, next: any SecretStore, clock: Clock = Clock(),
-         anchors: [SecCertificate]? = nil, readAgain: Double = 60) throws {
+         anchors: [SecCertificate]? = nil, readAgain: Double = 60, keepAlive: @escaping SleepKeepalive.Ask = SleepKeepalive.macOS) throws {
         guard relay.scheme == "https" && relay.host() != nil || relay.scheme == "http" && relay.host() == "127.0.0.1" else {
             throw PhoneLinkError.badRelay
         }
         self.relay = relay; self.region = region; folder = pairingFolder
-        self.store = store; self.next = next; self.clock = clock; self.anchors = anchors; self.readAgain = readAgain
+        self.store = store; self.next = next; self.clock = clock; self.anchors = anchors; self.readAgain = readAgain; self.keepAlive = keepAlive
         history = supportFolder.appending(path: "messages.json")
     }
 
@@ -178,19 +176,7 @@ public final class PhoneLink: PhoneLinking {
             continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.listeners[id] = nil } }
             state.withLock {
                 $0.listeners[id] = continuation
-                continuation.yield(.connected($0.live != nil))
-            }
-        }
-    }
-
-    /// The connection that is up, now and whenever it changes, or nil while there is none.
-    public func liveConnections() -> AsyncStream<LiveConnection?> {
-        AsyncStream { continuation in
-            let id = UUID()
-            continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.liveListeners[id] = nil } }
-            state.withLock {
-                $0.liveListeners[id] = continuation
-                continuation.yield($0.live)
+                continuation.yield(.connected($0.isUp))
             }
         }
     }
@@ -246,7 +232,7 @@ public final class PhoneLink: PhoneLinking {
             }
             let address = Connection.Address(url: relay, lane: Self.lane, region: region, pass: secrets.pass, anchors: anchors)
             let id = Box()
-            let connection = Connection(address, clock: clock) { [weak self] in self?.handle($0, from: id, key: secrets.key) ?? false }
+            let connection = Connection(address, clock: clock, keepAlive: keepAlive) { [weak self] in self?.handle($0, from: id, key: secrets.key) ?? false }
             id.connection = connection
             (state.connection, state.key) = (connection, secrets.key)
             connection.start()
@@ -257,7 +243,7 @@ public final class PhoneLink: PhoneLinking {
     private func disconnect(_ state: inout State) {
         state.connection?.stop()
         state.connection = nil
-        if state.live != nil { state.set(nil) }
+        if state.isUp { state.set(up: false) }
     }
 
     /// Returns whether a message was a genuine new one.
@@ -266,8 +252,8 @@ public final class PhoneLink: PhoneLinking {
             // A connection that was just replaced has nothing more to say.
             guard let connection = state.connection, connection === id.connection else { return true }
             switch event {
-            case .up(let live): state.set(live)
-            case .down: state.set(nil)
+            case .up: state.set(up: true)
+            case .down: state.set(up: false)
             case .message(let text):
                 let now = clock.now(), uptime = clock.uptime, message = Data(text.utf8)
                 state.answered.removeAll { uptime - $0.at > Self.keepAnswers.seconds }
