@@ -77,8 +77,10 @@ CANT_STAY = "If the battery is low, charge your Mac. If it's hot, let it cool do
 # The places in relay/src/protocol.js. A test checks that they are the same.
 REGIONS = ["wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me"]
 
-# Every kind of digit a region can switch an iPhone to: Western, Arabic, Persian, Hindi and Bengali.
-DIGITS = ["٠۰०০", "١۱१১", "٢۲२২", "٣۳३৩", "٤۴४৪", "٥۵५৫", "٦۶६৬", "٧۷७৭", "٨۸८৮", "٩۹९৯"]
+# The other digits an iPhone's language can bring along, by their zero: Arabic, Persian, Hindi, Bengali, Punjabi, Gujarati,
+# Odia, Tamil, Telugu, Kannada, Malayalam, Thai, Lao, Tibetan, Burmese, Khmer, Santali and Manipuri. Nine more follow each zero.
+ZEROS = "٠۰०০੦૦୦௦౦೦൦๐໐༠၀០᱐꯰"
+DIGITS = ["".join(chr(ord(zero) + digit) for zero in ZEROS) for digit in range(10)]
 
 APPS = [("Claude", "com.anthropic.claude", "Q6L2SF6YDW"), ("ChatGPT", "com.openai.chat", "2DC432GLL2")]
 

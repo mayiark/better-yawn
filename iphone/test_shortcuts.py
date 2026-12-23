@@ -287,6 +287,12 @@ class WakeTests(unittest.TestCase):
         phone = self.press(digits=ARABIC)  # the pretend relay checks the proof and the time
         self.assertEqual(phone.shown[0][1], "Your Mac is awake")
 
+    def test_every_kind_of_digit_gives_the_right_time(self):
+        for zero in (0x660, 0x6F0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xE50, 0xED0, 0xF20, 0x1040,
+                     0x17E0, 0x1C50, 0xABF0):
+            phone = self.press(digits="".join(chr(zero + n) for n in range(10)))
+            self.assertEqual(phone.shown[0][1], "Your Mac is awake", chr(zero))
+
     def test_secrets_never_in_the_address_and_key_never_sent(self):
         sent = self.press().sent[0]
         self.assertNotIn(R, sent["WFURL"])
