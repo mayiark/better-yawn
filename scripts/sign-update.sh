@@ -51,4 +51,5 @@ fi
 echo "4. Signing"
 "$root/scripts/make-feed.sh" "$work/$zip" "https://github.com/$repo/releases/download/$tag/$zip" "$work/appcast.xml" --account "$account"
 gh release upload "$tag" "$work/appcast.xml" --repo "$repo" --clobber
-echo "Done. Look at the draft on GitHub, then press Publish."
+echo "Done. Look at the draft on GitHub, then publish it as a normal release, not as a pre-release."
+echo "The website comes after that. website/check-install.sh says how."

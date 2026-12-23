@@ -1,7 +1,10 @@
 # Runs when a tag like v1.2.3 is pushed. Builds Yawn, has GitHub sign where the files came from, and prepares a draft
 # release. Nobody can see the draft until someone publishes it by hand.
 #
-# Before publishing, run scripts/sign-update.sh on the Mac that has the key. Without it, no Yawn hears of the new version.
+# What is left to do by hand, in this order, on the Mac that has the key:
+#   1. Run scripts/sign-update.sh. Without it, no Yawn hears of the new version.
+#   2. Publish the draft as a normal release. GitHub leaves a pre-release out of "latest", where Yawn and the website look.
+#   3. Only then put install.sh on the website. website/check-install.sh says how.
 #
 # While the repository is private, a tag only gives a skipped run: GitHub signs files for public repositories only.
 #
