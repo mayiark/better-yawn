@@ -366,6 +366,22 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         #expect([0, 1, 2, 3, 4].map(SystemPower.criticalHeat(level:)) == [false, false, false, true, true])
     }
 
+    /// macOS lists one that is connected with a USB cable beside the battery, or alone on a desktop Mac.
+    @Test func aUPSIsNoBatteryOfTheMac() {
+        let ups: [String: Any] = ["Type": "UPS", "Transport Type": "USB", "Power Source State": "AC Power", "Current Capacity": 5, "Max Capacity": 100]
+        let battery: [String: Any] = ["Type": "InternalBattery", "Current Capacity": 80, "Max Capacity": 100]
+        #expect(SystemPower.battery(in: [ups], hasLid: false) == .none)
+        #expect(SystemPower.battery(in: [ups, ups], hasLid: false) == .none)
+        // In a MacBook its own battery decides, and has to be there.
+        #expect(SystemPower.battery(in: [ups, battery], hasLid: true) == .percent(80))
+        #expect(SystemPower.battery(in: [battery, ups], hasLid: true) == .percent(80))
+        #expect(SystemPower.battery(in: [ups, ["Type": "InternalBattery"]], hasLid: true) == .unreadable)
+        #expect(SystemPower.battery(in: [ups], hasLid: true) == .unreadable)
+        // Something that can't be read stays a reason to be careful.
+        #expect(SystemPower.battery(in: [ups, [:]], hasLid: false) == .unreadable)
+        #expect(SystemPower.battery(in: [["Type": "Something new"]], hasLid: false) == .unreadable)
+    }
+
     /// Renews every 10 s with a tick every 5. False as soon as a hold is refused or normal sleep is back for a moment.
     private func holds(_ lease: Lease<Int>, hours: Double) -> Bool {
         let end = mac.time + hours * 3600

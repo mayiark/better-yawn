@@ -37,7 +37,8 @@ struct SystemPower: PowerControl {
 
     static func battery(in sources: [[String: Any]], hasLid: Bool) -> Danger.Battery {
         guard let battery = sources.first(where: { $0[kIOPSTypeKey] as? String == kIOPSInternalBatteryType }) else {
-            return hasLid || !sources.isEmpty ? .unreadable : .none
+            // On a Mac without a battery, a UPS connected with USB is listed alone. It isn't the Mac's own.
+            return hasLid || !sources.allSatisfy { $0[kIOPSTypeKey] as? String == kIOPSUPSType } ? .unreadable : .none
         }
         guard let charge = battery[kIOPSCurrentCapacityKey] as? Int, charge >= 0,
               let full = battery[kIOPSMaxCapacityKey] as? Int, full > 0 else { return .unreadable }
