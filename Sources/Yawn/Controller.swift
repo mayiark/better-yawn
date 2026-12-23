@@ -146,6 +146,8 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var helperCheck: Task<Void, Never>?
     /// The helper worked before, and still didn't answer after a while.
     @ObservationIgnored private var helperIsLost = false
+    /// The pop-up about it was seen since Yawn was opened.
+    @ObservationIgnored private var helperWasTold = false
     @ObservationIgnored private var reachable: Task<Void, Never>?
     /// Nil if the iPhone can wake this Mac, or nobody knows yet.
     @ObservationIgnored private var trouble: PhoneTrouble?
@@ -223,11 +225,14 @@ struct NoPhone: PhoneLinking {
 
     /// Only what worked before. Steps the user skipped are their choice.
     private var need: YawnNeed? {
-        if helperIsLost, steps[.keepAwake] == .waiting { return .password }
-        guard refreshed else { return nil }
+        let password: YawnNeed? = helperIsLost && steps[.keepAwake] == .waiting ? .password : nil
+        if password != nil, !helperIsOutdated { return password }
+        // The old helper still works, so what Yawn no longer hears goes first. Once is enough for the update.
+        let update = helperWasTold ? nil : password
+        guard refreshed else { return update }
         if stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex) { return .setup }
         let gone = Self.agents.filter { steps[$0] == .waiting && lost.contains($0) && isLost($0, $1) }.map(\.1)
-        return gone.isEmpty ? nil : .connection(gone)
+        return gone.isEmpty ? update : .connection(gone)
     }
 
     /// An agent that was uninstalled is `.notNeeded`.
@@ -277,7 +282,7 @@ struct NoPhone: PhoneLinking {
     private func wasSeen(_ need: YawnNeed) {
         var told: Set<SetupStep> = [], silent: [SetupStep] = []
         switch need {
-        case .password: break
+        case .password: helperWasTold = true
         case .setup: (told, silent) = (lost, Self.agents.filter { isSilent($1) }.map(\.0))
         case .connection(let agents): told = lost.intersection(Self.agents.filter { agents.contains($0.1) }.map(\.0))
         }

@@ -118,7 +118,10 @@ public struct PopUpRules: Sendable {
         let wasAway = isAway
         switch event {
         case .questions(let new, let apps): questions = new; self.apps = apps
-        case .need(let new): if new != need { need = new; needHandled = false }
+        case .need(let new) where new != need:
+            need = new; needHandled = false
+            if showingNeed { until = now + Self.stays }     // it says something else now, and that is only said once
+        case .need: break
         case .front(let pid): front = pid
         case .lid(let closed): lidClosed = closed
         case .screen(let visible): screenVisible = visible
@@ -190,7 +193,7 @@ public struct PopUpRules: Sendable {
         let sessions = Set(showing.map(\.session))
         for question in questions where sessions.contains(question.session) { markHandled(question) }
         if !showing.isEmpty { needNotBefore = now + Self.pauseBeforeNeed }
-        if showingNeed { needHandled = true }
+        if showingNeed { needHandled = true; needNotBefore = now + Self.pauseBeforeNeed }
         showing = []; showingNeed = false
     }
 

@@ -89,10 +89,10 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     }
 
     /// Whether Yawn says something about itself in this many seconds.
-    func isTold(within seconds: Double = 200) async -> Bool {
+    func isTold(_ need: YawnNeed = .connection([.claude]), within seconds: Double = 200) async -> Bool {
         for _ in 0..<Int(seconds) {
             if let popUp = app.popUps?.popUp {
-                #expect(popUp == .yawn(.connection([.claude])))
+                #expect(popUp == .yawn(need))
                 return true
             }
             try? await Task.sleep(for: .milliseconds(2))
@@ -242,6 +242,37 @@ private final class Phone: PhonePairing, @unchecked Sendable {
             #expect((try? Data(contentsOf: mac.settings)) == left, "Yawn says what is in the way and leaves it alone")
         }
         flow?.close()
+        await mac.end()
+    }
+
+    /// Yawn was updated, and the password for the new helper can wait, because the old one works.
+    @Test func aLostConnectionIsToldAlsoWhileTheHelperNeedsAnUpdate() async throws {
+        let mac = try await Mac.connected()
+        await mac.helper.set(.outdated)
+        await mac.open()
+        #expect(await mac.isTold(.password, within: 1000))
+        mac.app.popUps?.close()
+        #expect(!(await mac.isTold(within: 800)))
+        try Data("{}".utf8).write(to: mac.settings)
+        #expect(await mac.isTold(within: 2000), "while Yawn is open")
+        mac.app.popUps?.close()
+        #expect(!(await mac.isTold(within: 800)), "each of them once")
+        await mac.open()
+        #expect(await mac.isTold(.password, within: 1000), "the update again when Yawn is opened, and only that")
+        mac.app.popUps?.close()
+        #expect(!(await mac.isTold(within: 800)))
+        await mac.end()
+    }
+
+    /// Then nothing keeps the Mac awake, and that matters more.
+    @Test func withoutAHelperThePasswordGoesFirst() async throws {
+        let mac = try await Mac.connected()
+        await mac.helper.set(.notInstalled)
+        try Data("{}".utf8).write(to: mac.settings)
+        await mac.open()
+        #expect(await until { mac.app.popUps?.popUp == .yawn(.password) })
+        mac.app.popUps?.close()
+        #expect(!(await mac.isTold(within: 800)))
         await mac.end()
     }
 

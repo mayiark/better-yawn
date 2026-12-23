@@ -258,6 +258,21 @@ private struct Desk {
     desk.tell(.putOff); #expect(desk.title == "Claude Code needs an answer", "only for Yawn's own")
 }
 
+@Test func twoThingsAboutYawnDoNotFollowEachOther() {
+    var desk = Desk()
+    desk.tell(.need(.connection([.claude]))); desk.tell(.closed); desk.tell(.need(.password))
+    desk.wait(29); #expect(desk.title == nil)
+    desk.wait(2); #expect(desk.title == "Yawn needs your password again")
+}
+
+/// The new text would otherwise be gone after a moment, and count as seen.
+@Test func whatReplacesTheTextStaysAsLong() {
+    var desk = Desk()
+    desk.tell(.need(.password)); desk.wait(7); desk.tell(.need(.connection([.claude])))
+    desk.wait(7); #expect(desk.title == "Yawn lost Claude Code")
+    desk.wait(2); #expect(desk.title == nil)
+}
+
 @Test func yawnIsQuietWhileItsOwnWindowIsInFront() {
     var desk = Desk()
     desk.tell(.front(yawn)); desk.tell(.need(.password)); desk.tell(.front(50)); desk.wait(60)
