@@ -420,16 +420,8 @@ struct NoPhone: PhoneLinking {
         await removing?.value       // half removed is worse than a moment later
         forgetting?.cancel()
         pieces.ownShortcut?.clean()
-        checker?.cancel()
-        watching?.cancel()
-        helperCheck?.cancel()
-        sleepWatch?.cancel()
-        sleepLook?.cancel()
-        reachable?.cancel()
-        troubleLasts?.cancel()
-        afterWake?.cancel()
+        stopWatching()
         updating?.cancel()
-        sharing?.cancel()
         popUps?.stop()
         if !macIsShuttingDown { readLoginItem() }       // it may have been switched off meanwhile
         await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
@@ -444,6 +436,18 @@ struct NoPhone: PhoneLinking {
             if !triedTrash { triedTrash = true; try? pieces.trashYawn() }
             pieces.quit()
         }
+    }
+
+    private func stopWatching() {
+        checker?.cancel()
+        watching?.cancel()
+        helperCheck?.cancel()
+        sleepWatch?.cancel()
+        sleepLook?.cancel()
+        reachable?.cancel()
+        troubleLasts?.cancel()
+        afterWake?.cancel()
+        sharing?.cancel()
     }
 
     // MARK: - Sleep turned off by something else
@@ -955,15 +959,7 @@ struct NoPhone: PhoneLinking {
         }
         removed = true
         popUps?.stop()
-        checker?.cancel()
-        watching?.cancel()
-        helperCheck?.cancel()
-        sleepWatch?.cancel()
-        sleepLook?.cancel()
-        reachable?.cancel()
-        troubleLasts?.cancel()
-        afterWake?.cancel()
-        sharing?.cancel()
+        stopWatching()
         pieces.updates?.forget()
         do { if pieces.login.state != .off { try pieces.login.turnOff() } } catch {
             left.append("Remove Yawn in System Settings, under General > Login Items.")
