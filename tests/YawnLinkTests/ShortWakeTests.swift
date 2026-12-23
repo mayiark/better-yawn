@@ -11,6 +11,9 @@ private final class Napping: Sendable {
     /// The Mac has joined another network, so it no longer has the address that its connection was made from.
     let moved = OSAllocatedUnfairLock(initialState: false)
     private let events = OSAllocatedUnfairLock(initialState: (ups: 0, downs: 0, messages: 0))
+    private let lookups = OSAllocatedUnfairLock(initialState: 0)
+    /// How often it tried to connect.
+    var tries: Int { lookups.withLock { $0 } }
     var ups: Int { events.withLock { $0.ups } }
     var downs: Int { events.withLock { $0.downs } }
     var messages: Int { events.withLock { $0.messages } }
@@ -18,7 +21,7 @@ private final class Napping: Sendable {
     init(ipv6: Bool = false, hidesAddress: Bool = false) throws {
         relay = try LocalRelay()
         addresses = OSAllocatedUnfairLock(initialState: Resolver.ask(ipv6 ? "::1" : "127.0.0.1", relay.plain.port!))
-        let resolver = Resolver { [addresses] _, _ in addresses.withLock { $0 } }
+        let resolver = Resolver { [addresses, lookups] _, _ in lookups.withLock { $0 += 1 }; return addresses.withLock { $0 } }
         let address = Connection.Address(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64))
         connection = Connection(address, clock: time.clock, resolver: resolver, log: { _ in },
                                 hasAddress: { [moved] _ in !hidesAddress && !moved.withLock { $0 } }) { [events, moved] event in
@@ -65,6 +68,27 @@ private final class Napping: Sendable {
         try await mac.sleep()
         try await mac.isUp(2)       // no time passes in this wake
         #expect(mac.downs == 1)
+    }
+
+    /// The internet was gone for a while behind a Wi-Fi that stayed, so macOS says nothing when it is back.
+    @Test func aLongOutageEndsSoonAfterwards() async throws {
+        let mac = try Napping(), nowhere = try SilentPort()
+        try await mac.isUp()
+        let good = mac.addresses.withLock { $0 }, refused = Resolver.ask("127.0.0.1", nowhere.port)
+        nowhere.shut()
+        mac.addresses.withLock { $0 = refused }
+        mac.relay.cut()
+        try await until("down") { mac.downs == 1 }
+        for _ in 1...12 { try await mac.awake(75) }
+        for round in 1...4 {
+            let before = mac.tries
+            try await mac.awake(75)
+            #expect(mac.tries > before, "round \(round)")
+        }
+        #expect(mac.ups == 1)
+        mac.addresses.withLock { $0 = good }
+        try await mac.awake(75)
+        try await mac.isUp(2)
     }
 
     /// After a short drop of the Wi-Fi, IPv6 is often back before IPv4. macOS doesn't keep a connection over IPv6 alive in sleep, so

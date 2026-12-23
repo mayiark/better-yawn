@@ -98,9 +98,11 @@ final class Connection: @unchecked Sendable {
     func poke() { waiter.poke() }
     func send(_ text: String) { shared.withLock { $0.outbox.append(text) }; waiter.poke() }
 
-    /// Seconds to wait after this many failures in a row: none, then 1, 2, 4 and so on up to 5 minutes.
-    static func delay(after failures: Int) -> Double {
-        failures == 0 ? 0 : min(300, pow(2, Double(min(failures, 10) - 1)))
+    /// Seconds to wait after this many failures in a row: none, then 1, 2, 4 and so on up to 5 minutes. Only up to one if the
+    /// server wasn't even reached: macOS doesn't tell when the internet is back behind a Wi-Fi that never went, and a Mac
+    /// that is closed before the next try can't be woken.
+    static func delay(after failures: Int, reachedServer: Bool = true) -> Double {
+        failures == 0 ? 0 : min(reachedServer ? 300 : 60, pow(2, Double(min(failures, 10) - 1)))
     }
 
     private func run() {
@@ -108,13 +110,14 @@ final class Connection: @unchecked Sendable {
         while !isStopped {
             changed = false
             replacedItself = false
-            var refused = false, rest: Double?
+            var refused = false, wasUp = false, rest: Double?
             do {
                 try connected { channel, fd, early in
                     let live = try LiveConnection(socket: fd)
                     // macOS's Wi-Fi log names this port as what woke the Mac. An IPv6 connection isn't kept alive in sleep.
                     log("connected: \(live.mac.address.contains(":") ? "IPv6" : "\(live.mac.port)")")
                     upSince = clock.uptime
+                    wasUp = true
                     shared.withLock { $0.outbox = [] }  // answers to messages from an older connection
                     _ = onEvent(.up(live))
                     defer {
@@ -154,7 +157,7 @@ final class Connection: @unchecked Sendable {
                 failures = 0
                 continue
             }
-            let until = clock.awake() + Self.delay(after: failures) * .random(in: 0.8...1.2)
+            let until = clock.awake() + Self.delay(after: failures, reachedServer: refused || wasUp) * .random(in: 0.8...1.2)
             while !changed, !isStopped, clock.awake() < until { pause(seconds: until - clock.awake()) }
             failures = changed && !refused ? 0 : failures + 1
         }

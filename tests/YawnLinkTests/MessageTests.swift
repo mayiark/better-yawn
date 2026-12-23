@@ -204,7 +204,8 @@ private let now = 1_800_000_000
     }
 
     @Test func backOff() {
-        #expect((0...10).map(Connection.delay) == [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 300])
+        #expect((0...10).map { Connection.delay(after: $0) } == [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 300])
         #expect(Connection.delay(after: 5000) == 300)
+        #expect((5...9).map { Connection.delay(after: $0, reachedServer: false) } == [16, 32, 60, 60, 60])
     }
 }
