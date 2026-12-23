@@ -1037,6 +1037,16 @@ extension SessionTracker {
         #expect(try box.text(agent) == text)
     }
 
+    /// JSONSerialization can read it, so it could look fine.
+    @Test(arguments: [String.Encoding.utf16LittleEndian, .utf16BigEndian, .utf16]) func refusesUTF16(encoding: String.Encoding) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let data = try #require("{\n  \"model\": \"opus\"\n}\n".data(using: encoding)), file = box.paths.settings(.claude)
+        try data.write(to: file)
+        #expect(box.installer.status(of: .claude) != .installed)
+        #expect(throws: HookError.unreadable("settings.json")) { try box.installer.install(for: .claude) }
+        #expect(try Data(contentsOf: file) == data)
+    }
+
     @Test func keepsPermissionsLinksAndAttributes() throws {
         let box = try Sandbox(); defer { box.remove() }
         let real = box.root.appending(path: "dotfile"), link = box.paths.settings(.claude)

@@ -18,7 +18,8 @@ struct JSONText {
     private(set) var root = Node()
 
     init?(_ data: Data) {
-        guard String(data: data, encoding: .utf8) != nil, (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return nil }
+        // JSONSerialization also reads UTF-16, which is full of zero bytes. JSON in UTF-8 never has any.
+        guard !data.contains(0), String(data: data, encoding: .utf8) != nil, (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return nil }
         bytes = Array(data)
         guard bytes.first(where: { !Self.isSpace($0) }) == UInt8(ascii: "{") else { return nil }
         scan()
