@@ -147,19 +147,38 @@ svg text { font-weight: 850 }
 .star { fill: var(--star); stroke-width: 36 }
 g:not(.done) > .check, .done > .prompt { display: none }
 
-@media (max-width: 1040px), (max-aspect-ratio: 1/1) {
+/* A phone on its side, or a small window: the words get all the room next to the picture. svh is the height a phone shows between the browser's bars. */
+@media (max-width: 1040px) and (min-aspect-ratio: 1001/1000) {
+  body {
+    --u: min(1.12svh, .615vw);
+    --column: 1fr;
+    --side: 5vw;
+    min-height: 100svh;
+    padding-block: 12px;
+    column-gap: 3vw;
+  }
+  .needs { line-height: 1.4 }
+}
+
+/* Upright, the picture takes the height that is left, so the whole page is on the screen. */
+@media (max-aspect-ratio: 1/1) {
   body {
     --u: 1.12vw;
-    padding: 40px max(24px, 6vw) 48px;
+    --word: min(35.8vw, 22.5svh);
+    --picture: calc(24px + 382 / 426 * min(81vw, 640px));
+    height: 100svh;
+    min-height: 0;
+    padding: 40px max(24px, 6vw) 0;
     grid-template: "words" auto
-                   "scene" auto
+                   "scene" minmax(170px, var(--picture))
                    "get"   auto / 100%;
     align-content: start;
   }
-  h1 { font-size: 35.8vw }
-  .slogan { margin-top: max(26px, 5vw); font-size: 6.3vw }
+  h1 { font-size: var(--word) }
+  .slogan { margin-top: max(26px, var(--word) * 5 / 35.8); font-size: calc(var(--word) * 6.3 / 35.8) }
   .about { margin-top: max(16px, 2.6vw); font-size: clamp(17px, 3.2vw, 27px) }
-  svg { justify-self: center; width: min(92%, 640px); height: auto; margin: 24px 0 0 }
+  svg { place-self: start center; width: min(92%, 640px); height: calc(100% - 24px); margin: 24px 0 0 }
+  .get { padding-bottom: 48px }
   .install { height: 68px; margin-top: 32px; padding-left: 22px }
   code { font-size: clamp(11px, 2.75vw, 17px) }
   button { min-width: 4.4em; font-size: 18px }
@@ -168,7 +187,7 @@ g:not(.done) > .check, .done > .prompt { display: none }
 }
 
 /* On a phone or tablet there is nothing to install, so GitHub is the button. The same where the install line has no room. */
-@media (max-width: 400px), (hover: none) and (pointer: coarse) {
+@media (max-width: 400px), (max-width: 799px) and (min-aspect-ratio: 1001/1000), (hover: none) and (pointer: coarse) {
   .install, .download { display: none }
   .github {
     flex: 1;
@@ -183,24 +202,31 @@ g:not(.done) > .check, .done > .prompt { display: none }
   }
 }
 
-@media (max-width: 600px) {
+@media (max-width: 600px) and (max-aspect-ratio: 1/1) {
   body {
-    padding: 18px 24px 40px;
+    --word: min(.4065 * (100vw - 48px), 21.5svh);
+    --picture: calc(.897 * (100vw - 34px) - 5px);
+    --gap: min(20px, 2.5svh);
+    padding: min(18px, 2.5svh) 24px 0;
     grid-template: "words" auto
-                   "scene" auto
+                   "scene" minmax(170px, var(--picture))
                    "about" auto
                    "get"   auto / 100%;
   }
   .words { display: contents }
-  h1 { grid-area: words; font-size: calc((100vw - 48px) * .4065) }
-  .slogan { grid-area: words; margin-top: calc((100vw - 48px) * .345); font-size: calc((100vw - 48px) * .0725) }
+  h1 { grid-area: words }
+  .slogan { grid-area: words; margin-top: calc(.849 * var(--word)); font-size: calc(.1784 * var(--word)) }
   .about { grid-area: about; margin-top: 14px; font-size: 15.5px; line-height: 1.42 }
-  svg { width: calc(100vw - 16px); margin: -5px -16px 0 }
+  svg { width: calc(100vw - 34px); height: calc(100% + 5px); margin: -5px 10px 0 0 }  /* The flying star stays on the screen. */
+  .links { margin-top: var(--gap); font-size: 19px }
+  .needs { margin-top: calc(.9 * var(--gap)) }
+  .get { padding-bottom: var(--gap) }
+}
+/* Where the picture is small, the cards are bigger. */
+@media (max-width: 600px), (max-width: 1040px) and (min-aspect-ratio: 1001/1000) {
   .left { transform: translate(-112px, -24px) rotate(-5deg) scale(.58) }
   .right { transform: translate(5px, -20px) rotate(5deg) scale(.58) }
   #claude text, #codex text { font-size: 24px }
-  .links { margin-top: 20px; font-size: 19px }
-  .needs { margin-top: 18px }
 }
 @media (max-width: 400px), (max-width: 600px) and (hover: none) and (pointer: coarse) {
   .github { padding: .9em }
