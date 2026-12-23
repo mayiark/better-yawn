@@ -55,6 +55,13 @@ import YawnCore
         off.settings.wakesFromPhone = false
         trouble.phoneTrouble = .network
         #expect(phone(taken) == not && phone(off) == not)
+        let awakeIsOff = fake()
+        awakeIsOff.settings.enabled = false
+        #expect(phone(awakeIsOff) == ["Your iPhone can wake your Mac"], "nothing before it says what “it” is")
+        awakeIsOff.phoneTrouble = .network
+        #expect(phone(awakeIsOff) == ["Your iPhone can’t wake your Mac right now"])
+        awakeIsOff.phoneIsTaken = true
+        #expect(phone(awakeIsOff) == ["Your iPhone can’t wake your Mac yet", "Set up your iPhone"])
         #expect(phone(trouble) == ["Your iPhone can’t wake it right now"], "setting it up again wouldn't help")
     }
 

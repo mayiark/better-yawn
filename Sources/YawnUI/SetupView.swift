@@ -287,15 +287,18 @@ struct SetupView: View {
         .padding(EdgeInsets(top: LastPage.top, leading: LastPage.left, bottom: 0, trailing: 0))
     }
 
+    /// “It” is the Mac in the line above, unless that line is about something else.
+    private var mac: String { flow.controller.settings.enabled ? "it" : "your Mac" }
+
     private func words(_ row: LastPage.Row) -> String {
         switch row {
         case .mac where !flow.controller.settings.enabled: "Staying awake while\nagents work is off"
         case .mac: "Your closed Mac stays awake while\n\(flow.connected.map(\.name).joined(separator: " or ")) is working"
         case .phone:
             switch flow.phone {
-            case .works: "Your iPhone can wake it"
-            case .later: "Your iPhone can’t wake it right now"
-            case .notYet, nil: "Your iPhone can’t wake it yet"
+            case .works: "Your iPhone can wake \(mac)"
+            case .later: "Your iPhone can’t wake \(mac) right now"
+            case .notYet, nil: "Your iPhone can’t wake \(mac) yet"
             }
         case .menuBar: "Yawn is in your menu bar"
         }
