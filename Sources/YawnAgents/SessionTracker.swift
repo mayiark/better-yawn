@@ -139,7 +139,7 @@ struct SessionTracker {
                     last = ended.at
                 }
             }
-            let patience = item.state.reviewed ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
+            let patience = item.state.reviewed || item.state.shortens ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
             // That one may have been closed, which doesn't make it the work of another.
             if running ?? 0 == 0, item.process.map({ item.last.awake < latest[$0.started] ?? 0 || quietTime($0.pid, busyAgent) > patience }) ?? true {
@@ -177,6 +177,8 @@ struct SessionTracker {
         var unsure: Set<String> = []
         /// Codex's reviewer got an answer, which may have been its last. If not, a command follows, or the next request.
         var reviewed = false
+        /// The user asked Claude to make the chat shorter. Nothing says when that fails or is stopped.
+        var shortens = false
         /// When each subagent that is still there started or last finished a step, and when the chat itself did.
         var steps: [String: TimeInterval] = [:]
 
@@ -216,6 +218,9 @@ struct SessionTracker {
                 if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
                 if e.by == nil, e.event == "PostToolBatch" { turnOver = false }     // it was sent back to work, see `reply`
                 answered(); now.steps[by] = e.awake
+            // `/compact` has no prompt, and SubagentStop says when it is done. In a turn, Claude does the same by itself and goes on.
+            case "PreCompact" where working != true:
+                set(true, e); turnOver = true; answered()
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
                 set(false, e); turnOver = true; now.reply = e.awake; answered(); isAnswering = false; ended = e.turn
                 if e.event == "Interrupt" || e.tasks == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
@@ -257,6 +262,7 @@ struct SessionTracker {
         }
         guard let working else { return nil }
         now.working = working; now.over = turnOver && !working
+        now.shortens = working && turnOver && last.event == "PreCompact"
         now.reviewed = last.event == "ReviewRequestDone" && !isAnswering && now.steps.keys.allSatisfy(\.isEmpty)
         return now
     }

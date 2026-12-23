@@ -128,6 +128,20 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(asleep(until: 1000, events).filter { $0 > 24 + Self.grace }.count == 338, "all the time")
     }
 
+    /// `/compact` after a rest, or right after a chat was opened again. No prompt comes, and nothing if it fails.
+    @Test(arguments: [true, false], [true, false]) mutating func staysAwakeForCompact(afterATurn: Bool, ends: Bool) {
+        let turn = [event("UserPromptSubmit", 0, .claude), event("Stop", 5, .claude, shells: 0, tasks: 0)]
+        let events = (afterATurn ? turn : []) + [event("PreCompact", 1000, .claude)] + (ends ? [event("SubagentStop", 1200, .claude, shells: 0, tasks: 0, by: "one")] : [])
+        let slept = asleep(until: 3000, events).filter { $0 > 1002 }
+        #expect(slept.first.map { abs($0 - (ends ? 1200 + Self.grace : 1600)) <= 6 } ?? false, "10 minutes if no end comes")
+    }
+
+    /// Claude does it by itself in a long turn, and then goes on.
+    @Test mutating func aTurnGoesOnAfterCompact() {
+        let events = [event("UserPromptSubmit", 0, .claude), event("PreCompact", 1000, .claude), event("SubagentStop", 1060, .claude, shells: 0, tasks: 0, by: "one")]
+        #expect(asleep(until: 3000, events).isEmpty)
+    }
+
     /// Yawn was opened again and doesn't know how long the agent has been idle. An agent that works shows it within minutes.
     @Test(arguments: AgentKind.allCases, ["UserPromptSubmit", "ToolRequest"]) mutating func openingYawnDoesNotReviveAnOldTurn(agent: AgentKind, last: String) {
         now = 4000

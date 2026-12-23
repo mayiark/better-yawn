@@ -60,7 +60,7 @@ private func minutesUntilOver(_ names: [String], silent: Set<AgentKind> = [.clau
 }
 
 private let always: Set = ["UserPromptSubmit", "Notification", "Stop", "SubagentStop", "SessionEnd"]
-private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentStart", "StopFailure", "Interrupt"])
+private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentStart", "StopFailure", "Interrupt", "PreCompact"])
 
 @Suite struct ClaudeVersionTests {
     @Test func comparesNumbers() {
@@ -121,8 +121,8 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentS
     @Test(arguments: [
         (AgentVersion(2, 1, 335), all),
         (AgentVersion(2, 1, 334), all.subtracting(["Interrupt"])),
-        (AgentVersion(2, 1, 101), always.union(["PermissionRequest", "SubagentStart", "StopFailure", "PostToolUse"])),
-        (AgentVersion(2, 1, 77), always.union(["PermissionRequest", "SubagentStart", "PostToolUse"])),
+        (AgentVersion(2, 1, 101), always.union(["PermissionRequest", "SubagentStart", "StopFailure", "PostToolUse", "PreCompact"])),
+        (AgentVersion(2, 1, 77), always.union(["PermissionRequest", "SubagentStart", "PostToolUse", "PreCompact"])),
         (nil, always.union(["PostToolUse"])),
     ] as [(AgentVersion?, Set<String>)]) func writesOnlyWhatClaudeCodeKnows(version: AgentVersion?, expected: Set<String>) throws {
         let place = Place(); defer { place.remove() }
