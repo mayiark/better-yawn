@@ -48,6 +48,7 @@ private actor Events {
 private final class Setup {
     let relay: LocalRelay, folder: URL, store = MemoryStore(), next = MemoryStore(), link: PhoneLink, events: Events
     let slept = OSAllocatedUnfairLock(initialState: 0.0), awake = OSAllocatedUnfairLock(initialState: 0.0)
+    let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
 
     init(secure: Bool = false, trusted: Bool = true) throws {
         relay = try LocalRelay()
@@ -58,7 +59,7 @@ private final class Setup {
         clock.asleep = { [slept] in slept.withLock { $0 } }
         clock.awake = { [awake, real = clock.awake] in awake.withLock { $0 } + real() }
         link = try PhoneLink(relay: secure ? relay.secure : relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: next,
-                             clock: clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.2)
+                             clock: clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.2, log: { [lines] line in lines.withLock { $0.append(line) } })
         events = Events(link.events())
     }
     deinit { try? FileManager.default.removeItem(at: folder) }
@@ -114,6 +115,25 @@ private final class Setup {
         #expect(await s.events.wakes == 3)
         let told = await s.events.all.filter { $0 != .connected(true) && $0 != .connected(false) }
         #expect(s.asked.withLock { $0 } == told)  // the very same events
+    }
+
+    /// tests/phone/why.mjs needs these lines. They stay readable in the Mac's log for days, so nothing private may be in them.
+    @Test func theLogSaysWhatHappenedAndNothingPrivate() async throws {
+        let s = try Setup()
+        try await s.connect()
+        var live = s.link.liveConnections().makeAsyncIterator()
+        let port = try #require(await live.next()??.mac.port), secrets = try s.secrets
+        _ = try await s.relay.send("wake", secrets)
+        func until(_ line: String) async throws { for _ in 0..<400 where s.lines.withLock({ $0.last }) != line { try await Task.sleep(for: .milliseconds(5)) } }
+        s.relay.push(#"{"t":"msg","type":"wake"}"#)
+        try await until("ignored something")
+        s.relay.cut()
+        try await s.events.connected(2)
+        await s.link.stop()
+        try await until("not connected: stopped")
+        let all = s.lines.withLock { $0 }
+        #expect(all.first == "connected: \(port)")
+        #expect(all.map { $0.replacing(/[0-9]+/, with: "N") } == ["connected: N", "press", "answered", "ignored something", "not connected: closed", "connected: N", "not connected: stopped"], "\(all)")
     }
 
     /// The connection dies with the answer in it, or before the app has answered. The relay asks again on the next one.

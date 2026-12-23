@@ -61,6 +61,7 @@ public final class PhoneLink: PhoneLinking {
     private let relay: URL, region: String?, folder: URL, history: URL
     /// `next` holds new secrets until the pairing file has them. See `current`.
     private let store: any SecretStore, next: any SecretStore, clock: Clock, anchors: [SecCertificate]?, readAgain: Double
+    private let log: @Sendable (String) -> Void
     private let state = OSAllocatedUnfairLock(initialState: State())
     /// Pairing, starting and stopping, one after the other.
     private let queue = DispatchQueue(label: "Yawn iPhone link", qos: .userInitiated)
@@ -78,12 +79,12 @@ public final class PhoneLink: PhoneLinking {
     }
 
     init(relay: URL, region: String? = nil, pairingFolder: URL, supportFolder: URL, store: any SecretStore, next: any SecretStore, clock: Clock = Clock(),
-         anchors: [SecCertificate]? = nil, readAgain: Double = 60) throws {
+         anchors: [SecCertificate]? = nil, readAgain: Double = 60, log: @escaping @Sendable (String) -> Void = macOSLog) throws {
         guard relay.scheme == "https" && relay.host() != nil || relay.scheme == "http" && relay.host() == "127.0.0.1" else {
             throw PhoneLinkError.badRelay
         }
         self.relay = relay; self.region = region; folder = pairingFolder
-        self.store = store; self.next = next; self.clock = clock; self.anchors = anchors; self.readAgain = readAgain
+        self.store = store; self.next = next; self.clock = clock; self.anchors = anchors; self.readAgain = readAgain; self.log = log
         history = supportFolder.appending(path: "messages.json")
     }
 
@@ -253,7 +254,7 @@ public final class PhoneLink: PhoneLinking {
             }
             let address = Connection.Address(url: relay, lane: Self.lane, region: region, pass: secrets.pass, anchors: anchors)
             let id = Box()
-            let connection = Connection(address, clock: clock) { [weak self] in self?.handle($0, from: id, key: secrets.key) ?? false }
+            let connection = Connection(address, clock: clock, log: log) { [weak self] in self?.handle($0, from: id, key: secrets.key) ?? false }
             id.connection = connection
             (state.connection, state.key) = (connection, secrets.key)
             connection.start()
@@ -280,22 +281,28 @@ public final class PhoneLink: PhoneLinking {
                 state.answered.removeAll { uptime - $0.at > Self.keepAnswers.seconds }
                 if let repeated = state.answered.first(where: { $0.message == message }) {
                     // After a reconnect the relay asks again, because the first answer may be lost. That is no new wake.
+                    log("the same press again")
                     if let text = repeated.answer { connection.send(text) }  // otherwise it is still being made
                     return false
                 }
-                guard let request = state.check?.accept(text, key: key, now: now) else { return false }
+                guard let request = state.check?.accept(text, key: key, now: now) else {
+                    log("ignored something")
+                    return false
+                }
+                log("press")
                 save(state.check)
                 guard let ask = state.answer else { return true }
                 // Told first, so the app can hold the Mac awake while the answer is made.
                 let wake = PhoneEvent.wake(Date(timeIntervalSince1970: now))
                 state.tell(wake)
                 state.answered = (state.answered + [Answered(message: message, at: uptime)]).suffix(Self.keepAnswers.count)
-                Task { [weak self] in
+                Task { [weak self, log] in
                     guard let text = answer(to: request.nonce, with: await ask(wake), key: key) else { return }
                     self?.state.withLock { state in
                         guard state.key == key else { return }      // there is a new one since
                         if let index = state.answered.firstIndex(where: { $0.message == message }) { state.answered[index].answer = text }
                         state.connection?.send(text)
+                        log("answered")
                     }
                 }
             }

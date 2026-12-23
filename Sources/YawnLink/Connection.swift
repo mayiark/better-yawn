@@ -1,6 +1,10 @@
 import Foundation
 import os
 
+/// What happened and when, to find out later why a press didn't work: tests/phone/why.mjs reads it. This is macOS's own
+/// log on this Mac, which macOS clears by itself. No address, key, message or answer ever goes in.
+public let macOSLog: @Sendable (String) -> Void = { [log = Logger(subsystem: "sh.starlit.yawn", category: "iphone")] in log.notice("\($0, privacy: .public)") }
+
 enum LinkFailure: Error, Equatable {
     case stopped, interrupted, timeout, noAddress, closed, refused, badData, untrusted, tls(OSStatus)
     /// Another connection with the same pairing took over.
@@ -44,6 +48,7 @@ final class Connection: @unchecked Sendable {
     private let address: Address
     private let clock: Clock
     private let resolver: Resolver
+    private let log: @Sendable (String) -> Void
     /// Returns whether a message was a genuine new one.
     private let onEvent: @Sendable (Event) -> Bool
 
@@ -56,8 +61,9 @@ final class Connection: @unchecked Sendable {
     /// When something useless arrived, in the last hour and on any connection.
     private var junk: [Double] = []
 
-    init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), onEvent: @escaping @Sendable (Event) -> Bool) {
-        self.address = address; self.clock = clock; self.resolver = resolver; self.onEvent = onEvent
+    init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), log: @escaping @Sendable (String) -> Void = macOSLog,
+         onEvent: @escaping @Sendable (Event) -> Bool) {
+        self.address = address; self.clock = clock; self.resolver = resolver; self.log = log; self.onEvent = onEvent
         lastAsleep = clock.asleep()
     }
 
@@ -91,6 +97,8 @@ final class Connection: @unchecked Sendable {
             do {
                 try connected { channel, fd, early in
                     let live = try LiveConnection(socket: fd)
+                    // macOS's Wi-Fi log names this port as what woke the Mac. An IPv6 connection isn't kept alive in sleep.
+                    log("connected: \(live.mac.address.contains(":") ? "IPv6" : "\(live.mac.port)")")
                     upSince = clock.uptime
                     shared.withLock { $0.outbox = [] }  // answers to messages from an older connection
                     _ = onEvent(.up(live))
@@ -107,16 +115,20 @@ final class Connection: @unchecked Sendable {
                         throw error
                     }
                 }
-            } catch LinkFailure.replaced {
-                // Otherwise another Mac or another copy of Yawn has the same pairing. The newest wins, so don't fight over it.
-                let mayBeOurs = clock.uptime - upSince < Self.settling && clock.uptime - lastReplaced > 2 * Self.restTime
-                rest = mayBeOurs ? nil : Self.restTime
-                lastReplaced = clock.uptime
-            } catch LinkFailure.noisy {
-                rest = Self.restTime
-            } catch LinkFailure.refused {
-                refused = true  // the server itself said no, so a new network is no reason to start hurrying again
-            } catch {}
+            } catch {
+                let failure = error as? LinkFailure
+                log("not connected: \(failure.map { "\($0)" } ?? "error")")
+                switch failure {
+                case .replaced:
+                    // Otherwise another Mac or another copy of Yawn has the same pairing. The newest wins, so don't fight over it.
+                    let mayBeOurs = clock.uptime - upSince < Self.settling && clock.uptime - lastReplaced > 2 * Self.restTime
+                    rest = mayBeOurs ? nil : Self.restTime
+                    lastReplaced = clock.uptime
+                case .noisy: rest = Self.restTime
+                case .refused: refused = true  // the server itself said no, so a new network is no reason to start hurrying again
+                default: break
+                }
+            }
             if let rest {
                 // Not cut short by a wake or a new network, unlike the wait below: two sleeping Macs would keep waking each
                 // other. Only `check` does that, since this Mac is about to sleep and must be reachable then.

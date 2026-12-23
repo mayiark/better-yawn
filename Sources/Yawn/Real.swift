@@ -21,7 +21,13 @@ extension Pieces {
         precondition(Launch.current == .real, "Only the real app may touch the Mac.")
         let helper = HelperSleepBlocker(), phone = phone()
         var reachable: Pieces.KeepReachable?
-        if let link = phone?.link { reachable = { await keepReachable(link.liveConnections().map(PhoneConnection.init), tell: $0) { try await helper.keep($0) } } }
+        if let link = phone?.link {
+            reachable = { tell in
+                await keepReachable(link.liveConnections().map(PhoneConnection.init), tell: tell) { connection in
+                    do { try await helper.keep(connection) } catch { macOSLog("helper: \(error)"); throw error }
+                }
+            }
+        }
         let hooks = HookInstaller(program: Bundle.main.bundleURL.appending(path: "Contents/MacOS/YawnHook"))
         return Pieces(
             agents: AgentMonitor(hooksWork: { hooks.status(of: $0) == .installed }),
