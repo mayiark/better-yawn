@@ -203,6 +203,21 @@ extension SessionTracker {
         #expect(look([event("Stop", 60)], nil, clock(slept: 3 * 3600))[0].since == now.addingTimeInterval(-60))
     }
 
+    /// Some networks take a request and never answer, and Codex waits for good. The sign in its window that it works keeps moving.
+    @Test(arguments: AgentKind.allCases) func aRequestThatNeverEndsStopsCountingAfterThreeHours(agent: AgentKind) {
+        let turn = [event("UserPromptSubmit", 0, agent)], hour = 3600.0
+        func state(after end: Double, _ commands: @escaping (Double) -> [AgentProcess.Command] = { _ in [] }) -> [AgentSession.State] {
+            var tracker = SessionTracker()
+            return tracker.watch(turn, for: end) { [process(agent, cpu: $0 * 0.016, commands: commands($0))] }.map(\.state)
+        }
+        #expect(state(after: 2.9 * hour) == [.working])
+        #expect(state(after: 3.1 * hour) == [])
+        // It thinks about the result of a build that took 4 hours.
+        let build = { (now: Double) in now > 10 && now < 4 * hour ? [command(started: start.awake + 10, cpu: now * 0.5)] : [] }
+        #expect(state(after: 4.5 * hour, build) == [.working])
+        #expect(state(after: 7.1 * hour, build) == [])
+    }
+
     @Test func oldEvents() {
         let old = [event("UserPromptSubmit", 3700)]
         var quiet = SessionTracker(), busy = SessionTracker()

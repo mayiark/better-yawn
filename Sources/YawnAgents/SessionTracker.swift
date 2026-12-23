@@ -155,6 +155,8 @@ struct SessionTracker {
                     last = ended.at
                 }
             }
+            // Some requests never end, and an agent that shows it is busy uses enough of a CPU to look like it for good.
+            if running ?? 0 == 0, session.state == .working, session.question == nil, min(silent, clock.age(of: last)) > 3 * 3600 { continue }
             let patience = item.state.reviewed || item.state.shortens ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
             // That one may have been closed, which doesn't make it the work of another.
