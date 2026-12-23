@@ -23,7 +23,7 @@ import YawnCrash
         watch()
     }
 
-    /// Returns the shell. It opens nothing if Yawn is still there, or there again.
+    /// Returns the shell. It opens nothing if Yawn is still there, or there again. Another user's Yawn doesn't count.
     @discardableResult func watch() -> Process? {
         let shell = Process(), pipe = Pipe(), end = pipe.fileHandleForWriting.fileDescriptor
         shell.executableURL = URL(filePath: "/bin/sh")
@@ -31,7 +31,7 @@ import YawnCrash
             read -r line || exit 0
             tries=0
             while kill -0 "$1"; do tries=$((tries + 1)); [ $tries -lt 150 ] || exit 0; sleep 0.2; done
-            ps -axo comm= | grep -qxF "$2" || exec "$3" -g "$0" --args "$4"
+            ps -xo comm= | grep -qxF "$2" || exec "$3" -g "$0" --args "$4"
             """, app.path, "\(getpid())", Bundle(url: app)?.executablePath ?? app.path, opener, Self.mark]
         shell.standardInput = pipe
         shell.standardOutput = FileHandle.nullDevice

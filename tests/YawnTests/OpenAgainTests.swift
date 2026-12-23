@@ -117,6 +117,12 @@ import Testing
         other.terminate()
     }
 
+    /// launchd stands in for the Yawn of another user who is logged in too: it runs from the same path, but not as this user.
+    @Test func anotherUsersYawnDoesNotCount() async throws {
+        await #expect(processExitsWith: .signal(SIGABRT)) { await Self.watch(URL(filePath: "/sbin/launchd")); abort() }
+        #expect(try await opened() == "-g /sbin/launchd --args --after-crash\n")
+    }
+
     @Test func aCrashSoonAfterACrashIsTheLast() async throws {
         await #expect(processExitsWith: .signal(SIGABRT)) {
             let folder = Self.inside
