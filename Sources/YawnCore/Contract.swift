@@ -209,6 +209,18 @@ public enum PhoneShortcut: Equatable, Sendable {
     case code
 }
 
+/// Why Yawn stays with the server it has.
+public enum ServerProblem: Error, Sendable {
+    case notAnAddress
+    /// Or something else does.
+    case noAnswer
+    case offline
+    /// Setup shows the iPhone page, which is about the server used now.
+    case setupIsOpen
+    /// macOS didn't let Yawn save it, or take the old keys away.
+    case notSaved
+}
+
 /// Why sleep is still off after the user turned it back on.
 public enum SleepTrouble: Sendable {
     /// It worked, but a moment later sleep was off again, and not because of Yawn.

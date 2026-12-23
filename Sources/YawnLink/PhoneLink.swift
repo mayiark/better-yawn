@@ -58,7 +58,13 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    private let relay: URL, region: String?, folder: URL, history: URL
+    /// Yawn's server. The user may have chosen another one.
+    let usual: URL
+    private let own: OSAllocatedUnfairLock<URL?>
+    /// Missing or empty for Yawn's.
+    private let ownFile: URL
+    private var relay: URL { ownServer ?? usual }
+    private let region: String?, folder: URL, history: URL
     /// `next` holds new secrets until the pairing file has them. See `current`.
     private let store: any SecretStore, next: any SecretStore, clock: Clock, anchors: [SecCertificate]?, readAgain: Double
     private let log: @Sendable (String) -> Void
@@ -83,7 +89,9 @@ public final class PhoneLink: PhoneLinking {
         guard relay.scheme == "https" && relay.host() != nil || relay.scheme == "http" && relay.host() == "127.0.0.1" else {
             throw PhoneLinkError.badRelay
         }
-        self.relay = relay; self.region = region; folder = pairingFolder
+        usual = relay; self.region = region; folder = pairingFolder
+        ownFile = supportFolder.appending(path: "server.txt")
+        own = .init(initialState: (try? String(contentsOf: ownFile, encoding: .utf8)).flatMap(Server.address))
         self.store = store; self.next = next; self.clock = clock; self.anchors = anchors; self.readAgain = readAgain; self.log = log
         history = supportFolder.appending(path: "messages.json")
     }
@@ -163,6 +171,29 @@ public final class PhoneLink: PhoneLinking {
             connect(for: secrets)
         }
         return hasFile
+    }
+
+    /// Nil while this Mac uses Yawn's server.
+    public var ownServer: URL? { own.withLock { $0 } }
+
+    /// Moves to another server, or with nil back to Yawn's. See `server(at:)`. Wake Mac has the old address inside, so the keys
+    /// go too, and the iPhone has to be set up again. If this fails, the server stays as it was.
+    public func use(_ server: URL?) async throws {
+        try await inOrder { [self] in
+            // On the disk before anything goes, but in place only after the keys are gone. Otherwise, if Yawn was stopped in
+            // between, it would wait at the new server for an iPhone that still asks the old one.
+            let new = ownFile.appendingPathExtension("new")
+            do {
+                try FileManager.default.createDirectory(at: ownFile.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try Data((server?.absoluteString ?? "").utf8).write(to: new)
+                try removePairing()
+                guard rename(new.path, ownFile.path) == 0 else { throw PhoneLinkError.cannotSave(errno) }
+            } catch {
+                try? FileManager.default.removeItem(at: new)
+                throw error
+            }
+            own.withLock { $0 = server }
+        }
     }
 
     /// Only used inside `inOrder`.
@@ -329,7 +360,7 @@ public final class PhoneLink: PhoneLinking {
     private func connect(failures: Int = 0) {
         let secrets: Secrets?, failed: Bool
         do { (secrets, failed) = (try current(), false) } catch { (secrets, failed) = (nil, true) }
-        let turn = state.withLock { state in
+        let relay = relay, turn = state.withLock { state in
             state.turn += 1
             return state.turn
         }
