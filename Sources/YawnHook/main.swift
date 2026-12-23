@@ -60,7 +60,7 @@ func findAgent() -> (pid: pid_t, started: Double)? {
         let length = Int(proc_pidpath(pid, &path, UInt32(path.count)))
         let file = String(decoding: path.prefix(max(0, length)), as: UTF8.self)
         // The same test as ProcessSnapshot.agent(at:).
-        if file.hasSuffix("/claude") || file.hasSuffix("/claude.exe") || file.hasSuffix("/codex") || file.contains("/claude/versions/") {
+        if ["/claude", "/claude.exe", "/.claude-wrapped", "/codex", "/.codex-wrapped"].contains(where: file.hasSuffix) || file.contains("/claude/versions/") {
             return (pid, Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
         }
         pid = pid_t(info.pbi_ppid)

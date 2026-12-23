@@ -169,6 +169,9 @@ extension SessionTracker {
         #expect(look([event("Stop", 5, shells: 1, tasks: 1)], [process(.claude, commands: [command()])])[0].runningCommands == 2)
         #expect(look([event("Stop", 5, shells: 1, tasks: 0)], [process(.claude)])[0].runningCommands == 0)                  // it has finished since
         #expect(look([event("Stop", 5, pid: nil, shells: 1, tasks: 1)])[0].runningCommands == 2)
+        // Nobody can tell what they do then, and it may be a server that was forgotten.
+        #expect(look([event("Stop", 2.9 * 3600, pid: nil, shells: 1)]).first?.runningCommands == 1)
+        #expect(look([event("Stop", 3.1 * 3600, pid: nil, shells: 1)]).isEmpty)
         let two = look([event("Stop", 50, .codex, session: "a"), event("Stop", 5, .codex, session: "b")], [process(.codex, commands: [command()])])
         #expect(two.map(\.runningCommands) == [0, 1])
     }
@@ -312,6 +315,8 @@ extension SessionTracker {
         #expect(ProcessSnapshot.agent(at: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex") == .codex)
         #expect(ProcessSnapshot.agent(at: "/x/codex-code-mode-host") == nil)
         #expect(ProcessSnapshot.agent(at: "/x/node_modules/@anthropic-ai/claude-code/bin/claude.exe") == .claude)
+        #expect(ProcessSnapshot.agent(at: "/nix/store/x-claude-code-2.1.340/bin/.claude-wrapped") == .claude)
+        #expect(ProcessSnapshot.agent(at: "/nix/store/x-codex-0.179.0/bin/.codex-wrapped") == .codex)
     }
 
     @Test func noticesOutput() throws {

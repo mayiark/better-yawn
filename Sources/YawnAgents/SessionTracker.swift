@@ -117,7 +117,8 @@ struct SessionTracker {
             if let shells = item.state.shells {     // Claude knows if a child isn't a command
                 // But not what comes later: another Stop hook, or `/goal`, can send it back to work without a new prompt.
                 let later = item.process?.commands.count { $0.started > item.state.reply ?? 0 } ?? 0
-                running = min(shells + later, running ?? shells)
+                // If its process is unknown, nothing shows whether they still do anything.
+                running = min(shells + later, running ?? (silent < 3 * 3600 ? shells : 0))
             }
             session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false

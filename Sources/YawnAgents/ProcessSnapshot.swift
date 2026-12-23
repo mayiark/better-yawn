@@ -55,9 +55,9 @@ enum ProcessSnapshot {
     /// YawnHook has the same test.
     static func agent(at path: String) -> AgentKind? {
         // The desktop app is "Claude", with a capital. The command line tool's file is named after its version.
-        // Installed with npm it is claude.exe, on a Mac too.
-        if path.hasSuffix("/claude") || path.hasSuffix("/claude.exe") || path.contains("/claude/versions/") { return .claude }
-        return path.hasSuffix("/codex") ? .codex : nil
+        // Installed with npm it is claude.exe, on a Mac too. Nix puts a script in the program's place and renames the program.
+        if ["/claude", "/claude.exe", "/.claude-wrapped"].contains(where: path.hasSuffix) || path.contains("/claude/versions/") { return .claude }
+        return ["/codex", "/.codex-wrapped"].contains(where: path.hasSuffix) ? .codex : nil
     }
 
     private static func path(of pid: pid_t) -> String {
