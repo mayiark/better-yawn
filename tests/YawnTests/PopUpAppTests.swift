@@ -214,6 +214,35 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     mac.end()
 }
 
+/// It may use another settings folder. "No longer" would be wrong, and trying again can't help.
+@MainActor @Test func anAgentThatNeverToldYawnAnythingIsSaidOnce() async {
+    let mac = Launches()
+    let first = await mac.popUp(within: 5) { app in
+        #expect(app.steps[.claude] == .done)
+        mac.parts.hooks = [.claude: .silent]
+        for _ in 0..<3000 where app.popUps?.popUp == nil { try? await Task.sleep(for: .milliseconds(2)) }
+        #expect(app.popUps?.popUp == .yawn(.setup) && app.steps[.claude] == .waiting, "while Yawn is open")
+        app.popUps?.close(unseen: true)
+    }
+    #expect(first == nil)
+    #expect(await mac.popUp(within: 300) { $0.popUps?.close() } == .yawn(.setup), "nobody saw the one before")
+    #expect(await mac.popUp(within: 300) == nil)
+    let again = await mac.popUp(within: 5) { app in
+        await app.run(.claude)
+        #expect(app.steps[.claude] == .done)
+        mac.parts.hooks = [.claude: .silent]
+        app.cameToFront()
+        for _ in 0..<1000 where app.steps[.claude] == .done { try? await Task.sleep(for: .milliseconds(2)) }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(app.popUps?.popUp == nil && app.steps[.claude] == .waiting, "not after every try")
+    }
+    #expect(again == nil)
+    #expect(await mac.popUp(within: 300) == nil)
+    mac.parts.hooks = [.claude: .outdated]
+    #expect(await mac.popUp(within: 300) == .yawn(.setup), "that is something else")
+    mac.end()
+}
+
 private struct Installed: HelperInstalling {
     var error: HelperError?
     func status() -> BlockerStatus { .ready }

@@ -32,6 +32,8 @@ public enum HookStatus: Equatable, Sendable {
     case agentMissing, notInstalled, outdated, installed
     /// Codex asks the user to review and trust new hooks once.
     case needsTrust
+    /// Everything is in place, but the agent works without ever telling Yawn.
+    case silent
 }
 
 /// Adds Yawn's hooks to an agent's settings without touching anything else in them.

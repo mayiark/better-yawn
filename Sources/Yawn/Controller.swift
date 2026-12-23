@@ -222,8 +222,13 @@ struct NoPhone: PhoneLinking {
     /// An agent that was uninstalled is `.notNeeded`.
     private func stoppedWorking(_ step: SetupStep, _ agent: AgentKind) -> Bool {
         steps[step] == .waiting && coordinator.stepsThatWorked.contains(step.rawValue)
-            && [.outdated, .needsTrust].contains(pieces.hooks.status(of: agent))
+            && ([.outdated, .needsTrust].contains(pieces.hooks.status(of: agent)) || isSilent(agent) && !coordinator.stepsThatWorked.contains(Self.silent(step)))
     }
+
+    private func isSilent(_ agent: AgentKind) -> Bool { pieces.hooks.status(of: agent) == .silent }
+
+    /// Saved like `told`, but for good: trying again looks as if it worked, until the agent works without a word once more.
+    private static func silent(_ step: SetupStep) -> String { "\(step.rawValue) is silent" }
 
     // MARK: - An agent's settings without Yawn
 
@@ -248,7 +253,7 @@ struct NoPhone: PhoneLinking {
             let now = Set(Self.agents.filter(isLost).map(\.0))
             let sure = now.intersection(before)
             before = now
-            if lost != sure {
+            if lost != sure || Self.agents.contains(where: { steps[$0] == .done && isSilent($1) }) {
                 lost = sure
                 await checkSteps()
                 updatePopUp()
@@ -259,13 +264,14 @@ struct NoPhone: PhoneLinking {
 
     /// "Finish setup" is about every loss. The other pop-up names the agents, and one lost since then still gets its own.
     private func wasSeen(_ need: YawnNeed) {
-        let told: Set<SetupStep> = switch need {
-        case .password: []
-        case .setup: lost
-        case .connection(let agents): lost.intersection(Self.agents.filter { agents.contains($0.1) }.map(\.0))
+        var told: Set<SetupStep> = [], silent: [SetupStep] = []
+        switch need {
+        case .password: break
+        case .setup: (told, silent) = (lost, Self.agents.filter { isSilent($1) }.map(\.0))
+        case .connection(let agents): told = lost.intersection(Self.agents.filter { agents.contains($0.1) }.map(\.0))
         }
-        guard !removed, !told.isEmpty else { return }
-        coordinator.stepsThatWorked.formUnion(told.map(Self.told))
+        guard !removed, !told.isEmpty || !silent.isEmpty else { return }
+        coordinator.stepsThatWorked.formUnion(told.map(Self.told) + silent.map(Self.silent))
         lost.subtract(told)
         updatePopUp()
     }
@@ -490,7 +496,7 @@ struct NoPhone: PhoneLinking {
     private func hookState(_ agent: AgentKind) -> StepState {
         switch pieces.hooks.status(of: agent) {
         case .installed: .done
-        case .notInstalled, .outdated, .needsTrust: pieces.installedAgents()[agent] == nil ? .notNeeded : .waiting
+        case .notInstalled, .outdated, .needsTrust, .silent: pieces.installedAgents()[agent] == nil ? .notNeeded : .waiting
         case .agentMissing: pieces.installedAgents()[agent] == nil || otherAgentIsUsed(than: agent) ? .notNeeded : .waiting
         }
     }
@@ -576,7 +582,7 @@ struct NoPhone: PhoneLinking {
             switch pieces.hooks.status(of: agent) {
             case .installed: return show(.done, for: step)
             case .needsTrust: show(.needsYou(approval), for: step)
-            case .agentMissing, .notInstalled, .outdated: throw SetupProblem.hookGone(agent)
+            case .agentMissing, .notInstalled, .outdated, .silent: throw SetupProblem.hookGone(agent)
             }
             try await pieces.clock.sleep(2)
         }
