@@ -5,16 +5,6 @@ import YawnCore
 
 // What Yawn says about its use, and when. The server is a pretend one on this Mac.
 
-/// An hour takes 40 milliseconds. It starts at noon in UTC, so there are twelve hours left of the first day.
-private struct FastClock: TimeKeeping {
-    private static let speed = 90_000.0
-    private let began = Date(), noon = Date(timeIntervalSince1970: 20_000 * 86_400 + 43_200)
-    var steady: Double { Date().timeIntervalSince(began) * Self.speed }
-    var now: Date { noon.addingTimeInterval(steady) }
-    var timeAsleep: Double { 0 }
-    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .seconds(seconds / Self.speed)) }
-}
-
 @MainActor private final class Around: AgentMonitoring, MacSensing {
     var working: [AgentSession] = [], mac = MacState()
     nonisolated func sessions() -> AsyncStream<[AgentSession]> { again { await self.working } }
@@ -52,7 +42,9 @@ private struct Login: LoginItem {
 }
 
 @MainActor private final class World {
-    let around = Around(), clock = FastClock()
+    let around = Around()
+    /// From noon in UTC, so there are twelve hours left of the first day.
+    let clock = PatientClock(step: 600, from: Date(timeIntervalSince1970: 20_000 * 86_400 + 43_200))
     let folder: URL
     /// When each message went out, in days since 1970.
     var sent: [Double] = []

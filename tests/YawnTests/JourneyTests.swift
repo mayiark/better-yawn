@@ -8,14 +8,6 @@ import YawnCore
 // What people do in an order nobody planned. The screens, the app and the agents' settings are the real ones, in a
 // temporary folder. The rest is pretended.
 
-/// A second takes two milliseconds.
-private struct FastClock: TimeKeeping {
-    var now: Date { Date() }
-    var steady: Double { ProcessInfo.processInfo.systemUptime * 500 }
-    var timeAsleep: Double { 0 }
-    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds * 2)) }
-}
-
 private struct Quiet: AgentMonitoring, MacSensing, Surroundings {
     func sessions() -> AsyncStream<[AgentSession]> { AsyncStream { $0.yield([]) } }
     func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
@@ -66,7 +58,7 @@ private final class Phone: PhonePairing, @unchecked Sendable {
 
 @MainActor private final class Mac {
     let top = FileManager.default.temporaryDirectory.appending(path: "yawn-journey-\(UUID())")
-    let login = Login(), helper = Helper(), hooks: HookInstaller
+    let login = Login(), helper = Helper(), hooks: HookInstaller, time = PatientClock(step: 5)
     var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?
     var settings: URL { top.appending(path: "claude/settings.json") }
     private(set) var app: Controller!
@@ -83,7 +75,7 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     func open() async {
         await app?.stop()
         app = Controller(Pieces(agents: Quiet(), hooks: hooks, installedAgents: { self.installed }, sensors: Quiet(), blocker: helper,
-                                phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: FastClock(), folder: top.appending(path: "Yawn"),
+                                phone: phone.map { ($0, URL(filePath: "/")) }, login: login, clock: time, folder: top.appending(path: "Yawn"),
                                 sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: Quiet()))
         app.popUps?.staysOpen(true)     // until the test closes it
         await app.start()
@@ -91,14 +83,9 @@ private final class Phone: PhonePairing, @unchecked Sendable {
 
     /// Whether Yawn says something about itself in this many seconds.
     func isTold(_ need: YawnNeed = .connection([.claude]), within seconds: Double = 200) async -> Bool {
-        for _ in 0..<Int(seconds) {
-            if let popUp = app.popUps?.popUp {
-                #expect(popUp == .yawn(need))
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        return false
+        guard await time.until(within: seconds, { app.popUps?.popUp != nil }) else { return false }
+        #expect(app.popUps?.popUp == .yawn(need))
+        return true
     }
 
     /// Connected to Claude Code, and opened again since.
@@ -281,7 +268,7 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         let mac = try await Mac.connected(), connected = try Data(contentsOf: mac.settings)
         try Data().write(to: mac.settings)
         await mac.open()
-        try await Task.sleep(for: .milliseconds(20))
+        await mac.time.pass(20)     // Yawn has looked once, and looks again after a minute
         #expect(mac.app.steps[.claude] == .waiting)
         try connected.write(to: mac.settings)
         #expect(!(await mac.isTold()))

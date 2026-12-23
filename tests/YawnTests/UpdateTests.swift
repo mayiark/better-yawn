@@ -5,20 +5,13 @@ import YawnCore
 
 // When a new version may go in. Nothing here touches the real Mac, the internet or Sparkle.
 
-/// A second takes a millisecond.
-private struct FastClock: TimeKeeping {
-    private static let began = Date()
-    var steady: Double { Date().timeIntervalSince(Self.began) * 1000 }
-    var now: Date { Self.began.addingTimeInterval(steady) }
-    var timeAsleep: Double { 0 }
-    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds)) }
-}
-
 private final class Updates: Updating {
+    let clock: PatientClock
+    init(_ clock: PatientClock) { self.clock = clock }
     var isOn = true, canInstall = true, forgotten = 0, starts = 0
     /// When each try to install came.
     var installs: [Date] = [], installed: () -> Void = {}
-    func start(ready: @escaping (@escaping () -> Void) -> Void) { starts += 1; ready { self.installs.append(FastClock().now); self.installed() } }
+    func start(ready: @escaping (@escaping () -> Void) -> Void) { starts += 1; ready { self.installs.append(self.clock.now); self.installed() } }
     func forget() { forgotten += 1 }
 }
 
@@ -76,7 +69,7 @@ private final class Hooks: HookInstalling, @unchecked Sendable {
 
 private struct Phone: PhonePairing {
     private let pipe = AsyncStream<PhoneEvent>.makeStream()
-    func press() { pipe.continuation.yield(.wake(FastClock().now)) }
+    func press(at now: Date) { pipe.continuation.yield(.wake(now)) }
     var isPaired: Bool { true }
     func pairIfNeeded(replacing: Bool, newKey: Bool) {}
     func makeKeys(new: Bool) -> Bool { false }
@@ -97,7 +90,8 @@ private final class Login: LoginItem {
 }
 
 @MainActor private final class World {
-    let around = Around(), helper = Helper(), hooks = Hooks(), phone = Phone(), updates = Updates(), clock = FastClock()
+    let around = Around(), helper = Helper(), hooks = Hooks(), phone = Phone(), updates: Updates, clock = PatientClock(step: 5, from: Date())
+    init() { updates = Updates(clock) }
     let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-update-test-\(UUID())")
     var inUse = false, quits = 0
     lazy var app = Controller(Pieces(
@@ -110,11 +104,8 @@ private final class Login: LoginItem {
                      question: asks ? AgentQuestion(session: "a", agent: .claude, asked: clock.steady) : nil)
     }
     /// Longer than the quiet moment an update waits for.
-    func staysAway() async -> Bool { try? await Task.sleep(for: .milliseconds(200)); return updates.installs.isEmpty }
-    func installs() async -> Bool {
-        for _ in 0..<2000 { if !updates.installs.isEmpty { return true }; try? await Task.sleep(for: .milliseconds(2)) }
-        return false
-    }
+    func staysAway() async -> Bool { await clock.pass(200); return updates.installs.isEmpty }
+    func installs() async -> Bool { await clock.until(within: 4000) { !updates.installs.isEmpty } }
     func end() async { await helper.answer(); await app.stop(); try? FileManager.default.removeItem(at: folder) }
 }
 
@@ -180,8 +171,8 @@ private final class Login: LoginItem {
         w.inUse = true      // until the press has arrived
         await w.app.start()
         let pressed = w.clock.now
-        w.phone.press()
-        for _ in 0..<1000 where w.app.status.decision != .hold(.phoneInUse) { try? await Task.sleep(for: .milliseconds(1)) }
+        w.phone.press(at: pressed)
+        _ = await w.clock.until(within: 200) { w.app.status.decision == .hold(.phoneInUse) }
         w.inUse = false
         #expect(await w.installs())
         #expect(w.updates.installs[0].timeIntervalSince(pressed) >= 340)
@@ -251,7 +242,7 @@ private final class Login: LoginItem {
     }
 
     @Test func onlyACopyInApplicationsUpdatesItself() {
-        let updates = Updates()
+        let updates = Updates(PatientClock(step: 1))
         #expect(Pieces.updates(at: "/Applications/Yawn.app") { updates } === updates)
         #expect(Pieces.updates(at: "/Users/me/Downloads/Yawn.app") { updates } == nil)
     }

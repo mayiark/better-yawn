@@ -112,16 +112,8 @@ private struct QuickClock: TimeKeeping {
     func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds >= 8 ? 50 : 10)) }
 }
 
-/// 500 times as fast as real time. Ten minutes take 1.2 seconds.
-private struct FastClock: TimeKeeping {
-    var now: Date { Date() }
-    var steady: Double { ProcessInfo.processInfo.systemUptime * 500 }
-    var timeAsleep: Double { 0 }
-    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds * 2)) }
-}
-
 @MainActor private final class Around {
-    let mac: PretendMac, senses: Senses, helper: PretendHelper, installer: Installer, folder: URL
+    let mac: PretendMac, senses: Senses, helper: PretendHelper, installer: Installer, folder: URL, time = PatientClock(step: 5)
     /// What macOS says instead, in the order it is asked. The last one stays.
     var says: [Bool?] = []
     let app: Controller
@@ -137,7 +129,7 @@ private struct FastClock: TimeKeeping {
         nonisolated(unsafe) weak var me: Around?
         app = Controller(Pieces(
             agents: senses, hooks: Hooks(), installedAgents: { [:] }, sensors: senses, blocker: RealBlocker(helper: real), phone: nil, login: Login(),
-            clock: popsUp ? FastClock() : QuickClock(), folder: folder,
+            clock: popsUp ? time : QuickClock(), folder: folder,
             sleepIsOff: { if let me, !me.says.isEmpty { me.says.count > 1 ? me.says.removeFirst() : me.says[0] } else { mac.disabled } },
             sleepIsOffForYawn: { mac.hasMarker() }, allowSleep: { try await real.allowSleep() },
             open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: popsUp ? senses : nil))
@@ -351,13 +343,13 @@ private struct FastClock: TimeKeeping {
     @Test(arguments: [true, false]) func aPopUpSaysItOnce(leavesIt: Bool) async {
         let around = Around(popsUp: true), app = around.app
         await around.start()
-        try? await Task.sleep(for: .milliseconds(600))
+        await around.time.pass(300)
         #expect(app.popUps?.popUp == nil, "five minutes aren't enough")
-        #expect(await around.until { app.popUps?.popUp == .yawn(.sleep) })
+        #expect(await around.time.until(within: 600) { app.popUps?.popUp == .yawn(.sleep) })
         app.popUps?.close()
         if !leavesIt { await app.turnSleepBackOn() }
         #expect(app.knowsSleepIsOff == leavesIt && around.mac.disabled == leavesIt)
-        for works in [true, false] { around.agent(works: works); try? await Task.sleep(for: .milliseconds(1000)) }
+        for works in [true, false] { around.agent(works: works); await around.time.pass(500) }
         #expect(app.popUps?.popUp == nil, "never again")
         await around.end()
     }
@@ -367,18 +359,18 @@ private struct FastClock: TimeKeeping {
         let around = Around(popsUp: true), app = around.app
         await around.start()
         switch why {
-        case 0: around.mac.disabled = false; try? await Task.sleep(for: .milliseconds(1800)); around.mac.disabled = true
+        case 0: around.mac.disabled = false; await around.time.pass(900); around.mac.disabled = true
         case 1: app.knowsSleepIsOff = true
         default: break
         }
         for _ in 0..<(why == 0 ? 11 : 18) {
             if why == 2 { around.agent(works: true) }       // the real watcher repeats itself too
-            try? await Task.sleep(for: .milliseconds(100))
+            await around.time.pass(50)
         }
         #expect(app.popUps?.popUp == nil)
         if why == 2 {
             around.agent(works: false)
-            #expect(await around.until { app.popUps?.popUp == .yawn(.sleep) }, "but afterwards")
+            #expect(await around.time.until(within: 1300) { app.popUps?.popUp == .yawn(.sleep) }, "but afterwards")
         }
         await around.end()
     }

@@ -9,14 +9,6 @@ import YawnCore
 
 private let terminal = HostApp(pid: 10, name: "Terminal", url: URL(fileURLWithPath: "/T.app"))
 
-/// A second takes ten milliseconds.
-private struct FastClock: TimeKeeping {
-    var now: Date { Date() }
-    var steady: Double { ProcessInfo.processInfo.systemUptime * 100 }
-    var timeAsleep: Double { 0 }
-    func sleep(_ seconds: Double) async throws { try await Task.sleep(for: .milliseconds(seconds * 10)) }
-}
-
 @MainActor private final class Mac: AgentMonitoring, MacSensing, Surroundings {
     let agents = AsyncStream<[AgentSession]>.makeStream()
     var opened: [HostApp] = []
@@ -55,43 +47,40 @@ private struct Login: LoginItem {
 }
 
 @MainActor @Test func anAgentThatAsksMakesYawnPopUp() async throws {
-    let mac = Mac(), clock = FastClock(), folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
+    let mac = Mac(), clock = PatientClock(step: 0.25), folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
     defer { try? FileManager.default.removeItem(at: folder) }
     let app = Controller(Pieces(agents: mac, hooks: Parts(), installedAgents: { [.claude: .app] }, sensors: mac, blocker: Parts(), phone: nil,
                                 login: Login(), clock: clock, folder: folder, sleepIsOff: { false }, open: { _ in },
                                 forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
     let popUps = try #require(app.popUps)
-    func until(_ done: () -> Bool) async -> Bool {
-        for _ in 0..<1000 { if done() { return true }; try? await Task.sleep(for: .milliseconds(2)) }
-        return false
-    }
+    /// Sooner than a pop-up goes away by itself.
+    func until(_ done: () -> Bool) async -> Bool { await clock.until(within: 5, done) }
     func send(asking: Bool) {
         let question = AgentQuestion(session: "a", agent: .claude, asked: clock.steady)
         mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .waitingForUser, since: Date(), question: asking ? question : nil)])
     }
     await app.start()
+    await clock.pass(5)     // what was asked before Yawn was opened is old news
     send(asking: true)
     #expect(await until { if case .agents = popUps.popUp { true } else { false } })
     popUps.open()
     #expect(mac.opened == [terminal] && popUps.popUp == nil)
-    try await Task.sleep(for: .milliseconds(50))
+    await clock.pass(5)
     send(asking: true)
     #expect(await until { popUps.popUp != nil })
     send(asking: false)
     #expect(await until { popUps.popUp == nil })
-    try await Task.sleep(for: .milliseconds(50))
+    await clock.pass(5)
     app.settings.enabled = false
     send(asking: true)
     #expect(await until { popUps.popUp != nil }, "it has its own switch")
     send(asking: false)
     #expect(await until { popUps.popUp == nil })
-    try await Task.sleep(for: .milliseconds(50))
+    await clock.pass(5)
     app.settings.popsUp = false
     send(asking: true)
-    // It would show after 10 ms and go away by itself after 90, so look all the time.
-    var shown = false
-    for _ in 0..<60 { shown = shown || popUps.popUp != nil; try await Task.sleep(for: .milliseconds(2)) }
-    #expect(!shown)
+    // It would show after a second and go away by itself after nine, so look all the time.
+    #expect(!(await clock.until(within: 12) { popUps.popUp != nil }))
     await app.stop()
 }
 
@@ -100,7 +89,7 @@ private struct Login: LoginItem {
 /// Yawn, opened again and again on the same Mac.
 @MainActor private final class Launches {
     var mac = Mac()
-    let parts = Parts(), clock = FastClock()
+    let parts = Parts(), clock = PatientClock(step: 0.5)
     let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
     var agents: [AgentKind: AgentForm] = [.claude: .app, .codex: .app]
     lazy var blocker: any RemovableBlocking = parts
@@ -111,8 +100,7 @@ private struct Login: LoginItem {
                                     phone: nil, login: Login(), clock: clock, folder: folder, sleepIsOff: { false },
                                     open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
         await app.start()
-        let end = clock.steady + seconds
-        while app.popUps?.popUp == nil, clock.steady < end { try? await Task.sleep(for: .milliseconds(2)) }
+        _ = await clock.until(within: seconds) { app.popUps?.popUp != nil }
         let found = app.popUps?.popUp
         await then(app)
         await app.stop()
@@ -129,7 +117,7 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     mac.parts.helper = silent
     let early = await mac.popUp(within: 15) { app in
         mac.parts.helper = .ready
-        for _ in 0..<1000 where app.steps[.keepAwake] != .done { try? await Task.sleep(for: .milliseconds(2)) }
+        _ = await mac.clock.until(within: 600) { app.steps[.keepAwake] == .done }
         #expect(app.steps[.keepAwake] == .done, "it recovered, and Yawn noticed")
     }
     #expect(early == nil)
@@ -143,7 +131,7 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     let late = await mac.popUp(within: 200) { app in
         app.popUps?.pointer(inside: true)       // so it can't go away by itself
         mac.parts.helper = .ready
-        for _ in 0..<1000 where app.popUps?.popUp != nil { try? await Task.sleep(for: .milliseconds(2)) }
+        _ = await mac.clock.until(within: 600) { app.popUps?.popUp == nil }
         #expect(app.popUps?.popUp == nil, "the helper is back")
     }
     #expect(late == .yawn(.password))
@@ -220,7 +208,7 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     let first = await mac.popUp(within: 5) { app in
         #expect(app.steps[.claude] == .done)
         mac.parts.hooks = [.claude: .silent]
-        for _ in 0..<3000 where app.popUps?.popUp == nil { try? await Task.sleep(for: .milliseconds(2)) }
+        _ = await mac.clock.until(within: 3000) { app.popUps?.popUp != nil }
         #expect(app.popUps?.popUp == .yawn(.setup) && app.steps[.claude] == .waiting, "while Yawn is open")
         app.popUps?.close(unseen: true)
     }
@@ -232,8 +220,8 @@ private let silent = BlockerStatus.unavailable("Not answering.")
         #expect(app.steps[.claude] == .done)
         mac.parts.hooks = [.claude: .silent]
         app.cameToFront()
-        for _ in 0..<1000 where app.steps[.claude] == .done { try? await Task.sleep(for: .milliseconds(2)) }
-        try? await Task.sleep(for: .milliseconds(200))
+        _ = await mac.clock.until(within: 600) { app.steps[.claude] != .done }
+        await mac.clock.pass(200)
         #expect(app.popUps?.popUp == nil && app.steps[.claude] == .waiting, "not after every try")
     }
     #expect(again == nil)
@@ -279,7 +267,7 @@ private actor OldHelper: HelperLinking {
     mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(error: error), link: old, keepLink: old))
     mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
     _ = await mac.popUp(within: 2) { app in
-        for _ in 0..<1000 where await !old.sent.contains(.hold) { try? await Task.sleep(for: .milliseconds(2)) }
+        _ = await mac.clock.until(within: 600) { await old.sent.contains(.hold) }
         for _ in 0..<2 {
             #expect(app.helperIsOutdated && app.steps[.keepAwake] != .done && app.status.decision == .hold(.agentsWorking))
             #expect(app.menuLook.face == .work && app.menuLook.words != .password)
@@ -293,7 +281,7 @@ private actor OldHelper: HelperLinking {
     mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
     let before = await old.sent.count
     _ = await mac.popUp(within: 2) { app in
-        for _ in 0..<1000 where await old.sent.dropFirst(before).last != .hold { try? await Task.sleep(for: .milliseconds(2)) }
+        _ = await mac.clock.until(within: 600) { await old.sent.dropFirst(before).last == .hold }
         #expect(app.helperIsOutdated)
         await app.run(.keepAwake)
         #expect(!app.helperIsOutdated && app.steps[.keepAwake] == .done)
