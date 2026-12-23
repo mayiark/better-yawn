@@ -125,4 +125,34 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         #expect(mac.login.state == .off)
         await mac.end()
     }
+
+    @Test(arguments: [AgentForm.app, .command]) func anAgentNobodyUsedYetIsLeftOut(form: AgentForm) async throws {
+        let mac = try Mac()
+        mac.installed[.codex] = form        // but ~/.codex isn't there
+        await mac.open()
+        let flow = mac.setUp()
+        #expect(await until { flow.page == .finish })
+        #expect(flow.connected == [.claude] && flow.agents == [.claude] && flow.problem == nil && !mac.app.needsSetup)
+        flow.close()
+        // Codex was used for the first time.
+        try FileManager.default.createDirectory(at: mac.top.appending(path: "codex"), withIntermediateDirectories: true)
+        mac.app.cameToFront()
+        #expect(await until { mac.app.steps[.codex] == .waiting && mac.app.needsSetup })
+        await mac.end()
+    }
+
+    @Test func ifNoAgentWasEverUsedSetupSaysSo() async throws {
+        let mac = try Mac()
+        mac.installed[.codex] = .app
+        try FileManager.default.removeItem(at: mac.settings.deletingLastPathComponent())
+        await mac.open()
+        let flow = mac.setUp()
+        #expect(await until { flow.problem?.contains("Open Claude Code once") == true })
+        try FileManager.default.createDirectory(at: mac.settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        flow.retry()
+        #expect(await until { flow.page == .finish })
+        #expect(flow.connected == [.claude] && !mac.app.needsSetup)
+        flow.close()
+        await mac.end()
+    }
 }

@@ -414,8 +414,16 @@ struct NoPhone: PhoneLinking {
     private func hookState(_ agent: AgentKind) -> StepState {
         switch pieces.hooks.status(of: agent) {
         case .installed: .done
-        case .agentMissing, .notInstalled, .outdated, .needsTrust: pieces.installedAgents()[agent] == nil ? .notNeeded : .waiting
+        case .notInstalled, .outdated, .needsTrust: pieces.installedAgents()[agent] == nil ? .notNeeded : .waiting
+        case .agentMissing: pieces.installedAgents()[agent] == nil || otherAgentIsUsed(than: agent) ? .notNeeded : .waiting
         }
+    }
+
+    /// Many people only chat in ChatGPT or Claude. The agent inside makes its folder when it's first used, and until then
+    /// there is nothing to set up. If no agent was ever used, setup has to say so.
+    private func otherAgentIsUsed(than agent: AgentKind) -> Bool {
+        let installed = pieces.installedAgents()
+        return AgentKind.allCases.contains { $0 != agent && installed[$0] != nil && pieces.hooks.status(of: $0) != .agentMissing }
     }
 
     /// What opening Yawn again shows. Without the password it can't do its job, so then it is setup.
