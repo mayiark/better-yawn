@@ -305,16 +305,10 @@ import YawnCore
         let moment = try #require(Shots.moments().first { $0.picture == picture })
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["en-US"]
-        // On the Neural Engine it sometimes never came back while other programs used that too.
-        for (stage, devices) in try request.supportedComputeStageDevices {
-            request.setComputeDevice(devices.first { if case .cpu = $0 { true } else { false } }, for: stage)
-        }
+        // The accurate way sometimes never came back while other programs used it too, and some virtual Macs don't have it.
+        request.recognitionLevel = .fast
         let image = CIImage(cgImage: try Shots.render(moment.view, .light)).transformed(by: .init(scaleX: 2, y: 2))
-        // Some virtual Macs, like GitHub's with macOS 27, only have the fast way.
-        do { try VNImageRequestHandler(ciImage: image).perform([request]) } catch {
-            request.recognitionLevel = .fast
-            try VNImageRequestHandler(ciImage: image).perform([request])
-        }
+        try VNImageRequestHandler(ciImage: image).perform([request])
         let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " | ")
         // Older versions of macOS read "Set up" as "Setup".
         for button in buttons { #expect(words.replacing(" ", with: "").contains(button.replacing(" ", with: "")), "\(words)") }
