@@ -506,7 +506,8 @@ extension SessionTracker {
         func add() { lock.withLock { value += 1 } }
     }
 
-    @Test func looksOnlyWhenSomethingHappens() async throws {
+    /// By itself it would look again after hours.
+    @Test(.timeLimit(.minutes(5))) func looksOnlyWhenSomethingHappens() async throws {
         let box = try Sandbox(); defer { box.remove() }
         try FileManager.default.removeItem(at: box.paths.events)
         func save(_ name: String) throws {
@@ -516,7 +517,7 @@ extension SessionTracker {
             try JSONEncoder().encode(e).write(to: box.paths.events.appending(path: "s_\(name).json"), options: .atomic)
         }
         let looks = Counter()
-        let monitor = AgentMonitor(paths: box.paths, pace: .init(working: 0.02), hooksWork: { _ in true }, processes: { looks.add(); return [] })
+        let monitor = AgentMonitor(paths: box.paths, pace: .init(working: 0.02, waiting: 9999, idle: 9999), hooksWork: { _ in true }, processes: { looks.add(); return [] })
         var updates: AsyncStream<[AgentSession]>.Iterator? = monitor.sessions().makeAsyncIterator()
         /// Half a second without a look. What just changed may cause a few more first, however long a slow Mac takes for them.
         func quiet() async throws -> Bool {
@@ -533,12 +534,10 @@ extension SessionTracker {
 
         // The folder appears, goes away and comes back, as when hooks are removed and installed again.
         for _ in 0..<2 {
-            let started = ContinuousClock.now
             try save("UserPromptSubmit")
             #expect(await updates?.next()?.map(\.state) == [.working])
             let before = looks.count                          // working, so it keeps an eye on it
-            while looks.count < before + 5, ContinuousClock.now - started < .seconds(10) { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(ContinuousClock.now - started < .seconds(10))   // the next look without an event would be a minute later
+            while looks.count < before + 5 { try await Task.sleep(for: .milliseconds(10)) }
             try save("Stop")
             #expect(await updates?.next()?.map(\.state) == [.waitingForUser])
             #expect(try await quiet())
@@ -975,10 +974,10 @@ extension SessionTracker {
 
     @Test func stopsACodexThatHangs() throws {
         let box = try Sandbox(); defer { box.remove() }
-        let codex = box.root.appending(path: "codex-hangs"), start = Date()
-        try script("#!/bin/sh\ntrap '' TERM\nwhile [ $SECONDS -lt 15 ]; do /bin/sleep 0.2; done\n", at: codex)
+        let codex = box.root.appending(path: "codex-hangs")
+        try script("#!/bin/sh\ntrap '' TERM\nwhile [ $SECONDS -lt 200 ]; do /bin/sleep 0.2; done\n", at: codex)
+        // Left alone it would end well, only much later.
         #expect(throws: HookError.codexTooOld) { try CodexPlugin.run(codex, [], home: box.paths.codex, patience: 0.5) }
-        #expect(Date().timeIntervalSince(start) < 10)
     }
 
     /// With the Codex on this Mac, in an empty folder of its own.

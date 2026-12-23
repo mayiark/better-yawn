@@ -279,8 +279,8 @@ private let own = "{\n  // kept\n}\n", mine = "{\n    \"model\": \"opus\",\n    
     }
 
     /// Everything as in the app: the first look connects the second one, whose first event is sent with the command from its own
-    /// settings, and the Mac has to stay awake.
-    @Test func workInTheSecondHoldsTheMac() async throws {
+    /// settings, and the Mac has to stay awake. The next look by itself would come after hours, so only the event can bring one.
+    @Test(.timeLimit(.minutes(5))) func workInTheSecondHoldsTheMac() async throws {
         let home = try Home(".claude", ".claude-work"); defer { home.remove() }
         let hook = Bundle(for: Marker.self).bundleURL.deletingLastPathComponent().appending(path: "YawnHook")
         try FileManager.default.removeItem(at: home.folder("YawnHook"))
@@ -288,16 +288,15 @@ private let own = "{\n  // kept\n}\n", mine = "{\n    \"model\": \"opus\",\n    
         try FileManager.default.removeItem(at: home.folder(".claude-work"))
         try home.installer.install(for: .claude)
         try home.make(".claude-work")
-        let began = ContinuousClock.now
-        var fired: ContinuousClock.Instant?
-        for await list in AgentMonitor(hooks: home.installer).sessions() {
-            if fired == nil {
+        var fired = false, noticed = false
+        for await list in AgentMonitor(hooks: home.installer, pace: .init(waiting: 9999, idle: 9999)).sessions() {
+            if !fired {
                 #expect(home.has(".claude-work"), "connected at the first look")
                 let json = try JSONSerialization.jsonObject(with: Data(contentsOf: home.file(".claude-work"))) as? [String: [String: [[String: Any]]]]
                 let handler = (json?["hooks"]?["UserPromptSubmit"]?.first?["hooks"] as? [[String: Any]])?.first
                 let shell = Process(), text = Pipe()
                 shell.executableURL = URL(filePath: "/bin/sh"); shell.arguments = ["-c", try #require(handler?["command"] as? String)]; shell.standardInput = text
-                fired = .now
+                fired = true
                 try home.make("Library/Application Support/Yawn/events")
                 try "\(Bundle.main.executablePath ?? "/bin/sh")".write(to: home.paths.app, atomically: true, encoding: .utf8)
                 try shell.run()
@@ -308,11 +307,11 @@ private let own = "{\n  // kept\n}\n", mine = "{\n    \"model\": \"opus\",\n    
                 let closed = MacState(lidClosedSince: Date(), lidIsOpen: false, onBattery: true, batteryPercent: 80)
                 #expect(one.state == .working)
                 #expect(decide(sessions: [one], phoneSeen: nil, mac: closed, settings: YawnSettings(), now: Date()) == .hold(.agentsWorking))
+                noticed = true
                 break
             }
-            if ContinuousClock.now - began > .seconds(20) { Issue.record("never noticed"); break }
         }
-        #expect(fired.map { ContinuousClock.now - $0 < .seconds(5) } == true)
+        #expect(noticed)
     }
     private final class Marker {}
 }

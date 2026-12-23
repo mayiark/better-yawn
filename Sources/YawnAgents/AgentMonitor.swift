@@ -36,8 +36,10 @@ public struct AgentMonitor: AgentMonitoring {
     /// Called at the first look, and then at most every 30 seconds.
     var connectNew: @Sendable () -> Void = {}
 
-    public init(hooks: HookInstaller) {
-        self.init(paths: hooks.paths, pace: Pace(), hooksWork: hooks.works, processes: ProcessSnapshot.now)
+    public init(hooks: HookInstaller) { self.init(hooks: hooks, pace: Pace()) }
+
+    init(hooks: HookInstaller, pace: Pace) {
+        self.init(paths: hooks.paths, pace: pace, hooksWork: hooks.works, processes: ProcessSnapshot.now)
         tellsInterrupts = hooks.tellsInterrupts
         installed = hooks.installed
         updated = hooks.updated

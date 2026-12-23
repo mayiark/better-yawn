@@ -169,9 +169,7 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
         #expect(await OwnShortcut.program("/bin/echo")(["hello"], 5) == Data("hello\n".utf8))
         #expect(await OwnShortcut.program("/usr/bin/false")([], 5) == nil)
         #expect(await OwnShortcut.program("/nothing/here")([], 5) == nil)
-        let start = ContinuousClock.now
-        #expect(await OwnShortcut.program("/bin/sleep")(["20"], 0.2) == nil)
-        #expect(.now - start < .seconds(10))
+        #expect(await OwnShortcut.program("/bin/sleep")(["200"], 0.2) == nil, "left alone it would end well, only much later")
     }
 
     // MARK: Its keys
