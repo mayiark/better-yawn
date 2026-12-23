@@ -1265,7 +1265,7 @@ extension SessionTracker {
     @Test func knowsWhenCodexWasUpdated() throws {
         let box = try Sandbox(); defer { box.remove() }
         #expect(finder(box).codexUpdated() == nil)
-        let app = box.root.appending(path: "ChatGPT.app"), program = app.appending(path: "Contents/Resources/codex")
+        let app = box.root.appending(path: "root/Applications/ChatGPT.app"), program = app.appending(path: "Contents/Resources/codex")
         let version = box.root.appending(path: "home/versions/1/codex"), link = box.root.appending(path: "home/.local/bin/codex"), long = Date(timeIntervalSince1970: 1000)
         for file in [program, version] {
             try add(file)
@@ -1309,8 +1309,8 @@ extension SessionTracker {
 
     @Test func appsAndBoth() throws {
         let box = try Sandbox(); defer { box.remove() }
-        let claude = box.root.appending(path: "Somewhere/Claude.app"), codex = box.root.appending(path: "ChatGPT.app")
-        let trashed = box.root.appending(path: ".Trash/Claude.app"), gone = box.root.appending(path: "Gone.app")
+        let claude = box.root.appending(path: "home/Applications/Claude.app"), codex = box.root.appending(path: "root/Applications/AI/ChatGPT.app")
+        let trashed = box.root.appending(path: "home/.Trash/Claude.app"), gone = box.root.appending(path: "root/Applications/Gone.app")
         for app in [claude, codex, trashed] { try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true) }
         func found(_ apps: [String: [URL]]) -> [InstalledAgent] { finder(box, apps: apps).installed() }
         #expect(found(["com.anthropic.claudefordesktop": [gone, trashed]]).isEmpty)
@@ -1323,6 +1323,26 @@ extension SessionTracker {
         let both = found(["com.openai.codex": [codex], "com.anthropic.claudefordesktop": [claude]])
         #expect(both.map(\.agent) == [.claude, .codex])
         #expect(both[1].command != nil && both[1].app == codex)
+    }
+
+    /// macOS notices apps in any folder, and their makers choose what they are called.
+    @Test(arguments: ["home/projects/something", "home/Downloads", "root/Volumes/Disk", "root/Applications Extra"])
+    func neverRunsCodexFromAnAppLyingAround(place: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        func codex(in place: String) throws -> URL {
+            let app = box.root.appending(path: "\(place)/ChatGPT"), program = app.appending(path: "Contents/Resources/codex")
+            try add(program)
+            try Data("#!/bin/sh\necho ran > \"${0%/*}/ran\"\necho codex-cli 0.200.0\n".utf8).write(to: program)
+            return app
+        }
+        let stray = try codex(in: place), apps = ["com.openai.codex": [stray]]
+        #expect(CodexPlugin.program(finder(box, apps: apps).installed().first).flatMap(CodexPlugin.version) == nil)
+        #expect(!FileManager.default.fileExists(atPath: stray.appending(path: "Contents/Resources/ran").path), "it was run")
+        #expect(finder(box, apps: apps).app(of: .codex) == nil && finder(box, apps: apps).codexUpdated() == nil)
+        // Also not if macOS names it before the real one.
+        let real = try codex(in: "root/Applications")
+        #expect(finder(box, apps: ["com.openai.codex": [stray, real]]).app(of: .codex) == real)
+        #expect(CodexPlugin.version(of: try #require(CodexPlugin.program(in: real))) == AgentVersion(0, 200, 0))
     }
 
     @Test func leftoversDoNotCount() throws {

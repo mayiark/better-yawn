@@ -62,7 +62,7 @@ public struct AgentFinder: Sendable {
         }
     }
 
-    /// The desktop app, wherever it is, unless it only lies in the Trash.
+    /// The desktop app, if it is in an Applications folder.
     public func app(of agent: AgentKind) -> URL? {
         Self.known[agent].flatMap { apps($0.bundleID).first(where: isUsable) }
     }
@@ -98,9 +98,10 @@ public struct AgentFinder: Sendable {
             && FileManager.default.isExecutableFile(atPath: file.path)
     }
 
-    /// macOS also remembers apps in the Trash and on installer disks.
+    /// macOS also knows apps in downloads, projects, the Trash and on installer disks. Any of them can call itself ChatGPT, and
+    /// Yawn runs the Codex inside without anybody opening it. So only an app that somebody has put in its place counts.
     private func isUsable(_ app: URL) -> Bool {
-        FileManager.default.fileExists(atPath: app.path) && !app.pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" }
-            && (try? app.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) != true
+        FileManager.default.fileExists(atPath: app.path)
+            && [root, home].contains { app.path.hasPrefix($0.appending(path: "Applications").path + "/") }
     }
 }
