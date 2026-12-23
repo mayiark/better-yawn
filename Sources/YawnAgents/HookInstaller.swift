@@ -79,7 +79,10 @@ public struct HookInstaller: HookInstalling {
     /// How many Codex asks the user to trust.
     public static let codexCount = codexEvents.count
 
-    let paths: AgentPaths
+    /// `claude` is the usual folder of Claude Code. See `others`.
+    private(set) var paths: AgentPaths
+    /// Only one at a time may change Claude Code's settings.
+    private let lock = NSRecursiveLock()
     private let program: URL
     private let codex: @Sendable ([String]) throws -> Void
     /// Lets a test save the file at the worst possible moment.
@@ -145,7 +148,20 @@ public struct HookInstaller: HookInstalling {
 
     private func date(of file: URL) -> Date? { try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date }
 
+    /// The usual folder decides, or the others if that one was never connected or is gone.
     private func settingsStatus(of agent: AgentKind) -> HookStatus {
+        let own = ownStatus(of: agent)
+        if agent == .codex || own == .installed || own != .agentMissing && exists(paths.record(agent)) { return own }
+        let all = others.map { $0.ownStatus(of: agent) }
+        return all.contains(.installed) ? .installed : own == .agentMissing ? all.first ?? own : own
+    }
+
+    /// Whether an agent's events can be relied on. If one Claude Code isn't connected, its process is watched instead.
+    func works(_ agent: AgentKind) -> Bool {
+        status(of: agent) == .installed || agent == .claude && heard(agent) != false && others.contains { $0.ownStatus(of: agent) == .installed }
+    }
+
+    private func ownStatus(of agent: AgentKind) -> HookStatus {
         guard exists(paths.folder(agent)) else { return .agentMissing }
         if agent == .codex {
             if !plugin.isInstalled || plugin.isTurnedOff { return .notInstalled }
@@ -162,8 +178,10 @@ public struct HookInstaller: HookInstalling {
 
     /// Whether an agent tells Yawn that the user stopped it. Claude Code before 2.1.335 doesn't.
     public func tellsInterrupts(_ agent: AgentKind) -> Bool {
-        guard agent == .claude, let text = try? read(agent) else { return true }
-        return ours(in: text, agent).contains { $0.entry.event == "Interrupt" }
+        guard agent == .claude else { return true }
+        return ([self] + others).compactMap { try? $0.read(agent) }.map { ours(in: $0, agent) }.allSatisfy { found in
+            found.isEmpty || found.contains { $0.entry.event == "Interrupt" }
+        }
     }
 
     private var programIsCurrent: Bool {
@@ -184,6 +202,14 @@ public struct HookInstaller: HookInstalling {
     }
 
     private func add(to agent: AgentKind) throws {
+        guard agent == .claude else { return try addHere(to: agent) }
+        try lock.withLock {
+            let connected = others.filter { (try? $0.addHere(to: agent)) != nil }
+            if exists(paths.claude) || connected.isEmpty { try addHere(to: agent) }
+        }
+    }
+
+    private func addHere(to agent: AgentKind) throws {
         guard exists(paths.folder(agent)) else { throw HookError.agentMissing(agent) }
         if agent == .codex {
             if plugin.isTurnedOff { throw HookError.hooksTurnedOff("config.toml") }
@@ -210,25 +236,35 @@ public struct HookInstaller: HookInstalling {
     /// needs different entries and the last ones are all still there. Entries the user removed are never put back.
     public func refresh() {
         if plugin.isInstalled { try? add(to: .codex) }
-        guard let text = try? read(.claude) else { return }
-        let found = ours(in: text, .claude).map(\.entry)
-        if found.isEmpty { return }
+        guard ([self] + others).contains(where: \.hasEntries) else { return }
         try? installProgram()
         followClaudeCode()
     }
 
     /// Call now and then: Claude Code may have been updated and know more, or an older one may have been added.
-    public func followClaudeCode() {
+    public func followClaudeCode() { lock.withLock { ([self] + others).forEach { $0.followHere() } } }
+
+    private func followHere() {
         guard let record = record(.claude), !same(record.entries, claudeEntries(claudeCode())),
               let text = try? read(.claude), same(ours(in: text, .claude).map(\.entry), record.entries) else { return }
-        try? add(to: .claude)
+        try? addHere(to: .claude)
     }
 
     public func uninstall(for agent: AgentKind) throws {
         try? FileManager.default.removeItem(at: paths.heard(agent))
-        guard exists(paths.folder(agent)) else { return }
         defer { if !isUsed { for file in [paths.hook, paths.app, paths.events] { try? FileManager.default.removeItem(at: file) } } }
-        if agent == .codex { return try plugin.uninstall() }
+        if agent == .codex { return exists(paths.codex) ? try plugin.uninstall() : () }
+        try lock.withLock {
+            // If one can't be changed, the others still can. Their records stay then, or `connectNew` would take them for new.
+            let all = [self] + setups.filter(\.isKnown) + others.filter(\.hasEntries)
+            for result in all.map({ one in Result { try one.removeHere() } }) { try result.get() }
+            for file in records { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    private func removeHere() throws {
+        let agent = AgentKind.claude
+        guard exists(paths.claude) else { return }
         let original = try read(agent)
         let text = removingOurs(from: original, agent)
         if text.bytes != original.bytes {
@@ -238,18 +274,66 @@ public struct HookInstaller: HookInstalling {
                 try FileManager.default.removeItem(at: file)
             } else { try save(text.data, to: file, replacing: original.data) }
         }
-        try? FileManager.default.removeItem(at: paths.record(agent))
     }
 
     private var isUsed: Bool {
-        plugin.isInstalled || (try? read(.claude)).map { !ours(in: $0, .claude).isEmpty } ?? exists(paths.settings(.claude))
+        plugin.isInstalled || hasEntries || exists(paths.settings(.claude)) && (try? read(.claude)) == nil || others.contains { $0.hasEntries || $0.isKnown }
     }
+
+    private var hasEntries: Bool { (try? read(.claude)).map { !ours(in: $0, .claude).isEmpty } ?? false }
 
     /// Written fresh rather than copied, so the download's quarantine mark doesn't come along.
     private func installProgram() throws {
         guard let data = try? Data(contentsOf: program) else { throw HookError.hookProgramMissing }
         if (try? Data(contentsOf: paths.hook)) == data { return }
         try write(data, to: paths.hook, mode: 0o755)
+    }
+
+    // MARK: More than one Claude Code
+
+    // Somebody with several accounts may have a folder with its own settings for each, such as `~/.claude-work`.
+    // What isn't private in here is about all of them.
+
+    /// The other folders that Yawn connects. Settings that are a link could lead anywhere. If it's to connected ones, their events come anyway.
+    private var others: [HookInstaller] { setups.filter { !isLink($0.paths.settings(.claude)) && ($0.isKnown || $0.isInUse) } }
+
+    /// What could be one, only by its name. Never looks anywhere else.
+    private var setups: [HookInstaller] {
+        guard let home = paths.home else { return [] }
+        let usual = paths.claude.resolvingSymlinksInPath().path
+        return names(in: home).filter { $0.hasPrefix(".claude") }.map { home.appending(path: $0) }.compactMap { folder in
+            if isLink(folder) || folder.resolvingSymlinksInPath().path == usual { return nil }
+            var one = self
+            one.paths.claude = folder
+            return one
+        }
+    }
+
+    /// Claude Code makes these at its first start.
+    private var isInUse: Bool {
+        exists(paths.claude.appending(path: ".claude.json")) && ["projects", "sessions"].contains { exists(paths.claude.appending(path: $0)) }
+    }
+
+    private var isKnown: Bool { exists(paths.record(.claude)) }
+
+    private var records: [URL] { names(in: paths.yawn).filter { $0.hasPrefix("hooks-claude") }.map { paths.yawn.appending(path: $0) } }
+
+    private func names(in folder: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+
+    /// Call now and then. If Claude Code is connected, new setups are connected too. Where the user took Yawn out, it stays
+    /// out, unless the folder was deleted since.
+    func connectNew() {
+        guard let home = paths.home else { return }
+        lock.withLock {
+            for file in records {
+                let name = file.deletingPathExtension().lastPathComponent.dropFirst("hooks-claude".count)
+                if !name.isEmpty, !exists(home.appending(path: String(name))) { try? FileManager.default.removeItem(at: file) }
+            }
+            // Settings from another Mac may already have Yawn's entries. That alone doesn't mean that anybody connected it here.
+            let all = [self] + others
+            guard all.contains(where: \.isKnown), [.installed, .outdated].contains(settingsStatus(of: .claude)) else { return }
+            for one in all where !one.isKnown { try? one.addHere(to: .claude) }
+        }
     }
 
     // MARK: Yawn's own entries

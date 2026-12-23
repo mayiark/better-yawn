@@ -33,14 +33,17 @@ public struct AgentMonitor: AgentMonitoring {
     var note: @Sendable (_ agent: AgentKind, _ heard: Bool, _ updated: Date?) -> Bool = { _, _, _ in false }
     /// Called once an hour, the first time after an hour.
     var hourly: @Sendable () -> Void = {}
+    /// Called at the first look, and then at most every 30 seconds.
+    var connectNew: @Sendable () -> Void = {}
 
     public init(hooks: HookInstaller) {
-        self.init(paths: hooks.paths, pace: Pace(), hooksWork: { hooks.status(of: $0) == .installed }, processes: ProcessSnapshot.now)
+        self.init(paths: hooks.paths, pace: Pace(), hooksWork: hooks.works, processes: ProcessSnapshot.now)
         tellsInterrupts = hooks.tellsInterrupts
         installed = hooks.installed
         updated = hooks.updated
         note = hooks.note
         hourly = hooks.followClaudeCode
+        connectNew = hooks.connectNew
     }
 
     init(paths: AgentPaths, pace: Pace, hooksWork: @escaping @Sendable (AgentKind) -> Bool, processes: @escaping @Sendable () -> [AgentProcess]) {
@@ -119,6 +122,7 @@ private final class Watch: @unchecked Sendable {
         let running = monitor.processes()
         let events = AgentEvent.readAndTidy(paths.events, clock, running)
         if clock.now.total - checkedUpdates > 30 {
+            monitor.connectNew()
             updated = Dictionary(uniqueKeysWithValues: AgentKind.allCases.compactMap { agent in monitor.updated(agent).map { (agent, $0) } })
             checkedUpdates = clock.now.total
         }

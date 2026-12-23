@@ -4,9 +4,11 @@ import YawnCore
 /// Every folder this module reads or writes. Tests point all three at a temporary folder.
 public struct AgentPaths: Sendable, Equatable {
     public var claude, codex, yawn: URL
+    /// Where Claude Code may have more folders like `claude`. Nil if only that one counts.
+    var home: URL?
 
-    public init(claude: URL, codex: URL, yawn: URL) {
-        self.claude = claude; self.codex = codex; self.yawn = yawn
+    public init(claude: URL, codex: URL, yawn: URL, home: URL? = nil) {
+        self.claude = claude; self.codex = codex; self.yawn = yawn; self.home = home
     }
 
     /// Follows the folders set in CLAUDE_CONFIG_DIR and CODEX_HOME. An app opened from Finder doesn't see variables
@@ -17,7 +19,7 @@ public struct AgentPaths: Sendable, Equatable {
             guard let custom = environment[variable], custom.hasPrefix("/") else { return home.appending(path: usual) }
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
-        return AgentPaths(claude: folder("CLAUDE_CONFIG_DIR", ".claude"), codex: folder("CODEX_HOME", ".codex"), yawn: usualYawn)
+        return AgentPaths(claude: folder("CLAUDE_CONFIG_DIR", ".claude"), codex: folder("CODEX_HOME", ".codex"), yawn: usualYawn, home: home)
     }
 
     /// Where YawnHook writes unless told otherwise.
@@ -29,7 +31,11 @@ public struct AgentPaths: Sendable, Equatable {
     /// Holds the path of Yawn's program. Once that is gone, YawnHook does nothing.
     var app: URL { yawn.appending(path: "app") }
     /// What Yawn added to an agent's settings. Holds only Yawn's own entries.
-    func record(_ agent: AgentKind) -> URL { yawn.appending(path: "hooks-\(agent.rawValue).json") }
+    /// One for `~/.claude-work` is called hooks-claude.claude-work.json.
+    func record(_ agent: AgentKind) -> URL {
+        let name = folder(agent).lastPathComponent, isAnother = agent == .claude && name.hasPrefix(".claude") && name != ".claude"
+        return yawn.appending(path: "hooks-\(agent.rawValue)\(isAnother ? name : "").json")
+    }
 
     /// Whether an agent's events arrive: "yes" once one did, "no" if it works without any.
     func heard(_ agent: AgentKind) -> URL { yawn.appending(path: "heard-\(agent.rawValue)") }
