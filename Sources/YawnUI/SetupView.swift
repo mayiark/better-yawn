@@ -269,7 +269,7 @@ struct SetupView: View {
             ForEach(Array(rows.enumerated()), id: \.element) { i, row in
                 HStack(spacing: 10) {
                     Lines(words(row), LastPage.text.size, 800, line: LastPage.text.line, width: 600)
-                    if row == .phone, flow.phone == .notYet {
+                    if row == .phone, flow.phone == .notYet || flow.phone == .unsure {
                         Button("Set up") { flow.setUpPhone() }.buttonStyle(QuietButton()).fixedSize()
                             .environment(\.textScale, min(textScale, 1.12))
                             .accessibilityLabel("Set up your iPhone")
@@ -297,6 +297,7 @@ struct SetupView: View {
         case .phone:
             switch flow.phone {
             case .works: "Your iPhone can wake \(mac)"
+            case .unsure: "Your iPhone might not wake \(mac)"
             case .later: "Your iPhone can’t wake \(mac) right now"
             case .notYet, nil: "Your iPhone can’t wake \(mac) yet"
             }

@@ -90,8 +90,9 @@ struct NoPhone: PhoneLinking {
     private(set) var phoneIsPaired = false
     /// Also before the first press.
     private var hasPhoneKeys = false
+    private var keyIsMissing = false
     private(set) var phoneIsTaken = false
-    var phoneTrouble: PhoneTrouble? { hasPhoneKeys && !phoneIsTaken && settings.wakesFromPhone ? lastingTrouble : nil }
+    var phoneTrouble: PhoneTrouble? { hasPhoneKeys && !phoneIsTaken && settings.wakesFromPhone ? lastingTrouble ?? (keyIsMissing ? .noKey : nil) : nil }
     private var lastingTrouble: PhoneTrouble?
     var status: YawnStatus { coordinator.status }
     var settings: YawnSettings {
@@ -331,7 +332,7 @@ struct NoPhone: PhoneLinking {
             if Task.isCancelled { return }      // the user is setting it up now
             phoneCheck = nil
             if phoneIsTaken, case .needsYou = steps[.phone] { return }      // the question about the other Mac is open
-            if owner != .unknown { phoneIsTaken = owner == .anotherMac }
+            if owner != .unknown { phoneIsTaken = owner == .anotherMac; keyIsMissing = owner == .missing }
         }
     }
 
@@ -664,6 +665,7 @@ struct NoPhone: PhoneLinking {
             if replacing || isFirst { coordinator.forgetPhone(); madePhoneKeys = !replacing }
             if phoneStepIsOpen { since = pieces.clock.now }
             phoneIsTaken = false
+            keyIsMissing = false
             readPairing()
             if !settings.wakesFromPhone { settings.wakesFromPhone = true }
         } catch is PhoneIsTaken {

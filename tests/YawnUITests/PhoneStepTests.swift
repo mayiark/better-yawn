@@ -36,7 +36,7 @@ import YawnCore
     }
 
     /// Yawn isn't connected itself, so the iPhone's Apple Account isn't to blame. Whatever only counts during sleep doesn't explain it.
-    @Test(arguments: [PhoneTrouble.noServer, .network, .helper, .macOS, nil]) func doesNotBlameTheIPhoneForYawnsConnection(trouble: PhoneTrouble?) async throws {
+    @Test(arguments: [PhoneTrouble.noServer, .network, .vpnOrCable, .helper, .macOS, .noKey, nil]) func doesNotBlameTheIPhoneForYawnsConnection(trouble: PhoneTrouble?) async throws {
         let (flow, fake) = try await start(quick), said = trouble == .noServer ? PhoneTrouble.noServer.text : PhoneWords.nothing
         fake.phoneTrouble = trouble
         var heard: [String] = []

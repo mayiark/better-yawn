@@ -189,19 +189,22 @@ public final class PhoneLink: PhoneLinking {
         return now.map { $0 == ours }
     }
 
-    /// Another Mac may have taken over the iPhone button since this one was paired. `unknown` if there is no telling: the file
-    /// is missing, damaged or not downloaded yet, or this Mac's own new secrets still wait for it. Changes nothing.
-    public func owner() async -> ButtonOwner { await owner(isLoaded: PairingFile.isLoaded) }
+    /// Another Mac may have taken over the iPhone button since this one was paired. `missing` also counts a damaged file.
+    /// `unknown` if it isn't downloaded yet, or this Mac's own new secrets still wait for it. Changes nothing.
+    public func owner() async -> ButtonOwner { await owner(presence: PairingFile.presence) }
 
-    func owner(isLoaded: @escaping @Sendable (URL) -> Bool) async -> ButtonOwner {
+    func owner(presence: @escaping @Sendable (URL) -> PairingFile.Presence) async -> ButtonOwner {
         (try? await inOrder { [self] in
             // Without secrets of its own, this Mac leaves iCloud Drive alone. See `unpair`.
             guard let ours = try store.load()?.key, try next.load() == nil else { return .unknown }
-            guard isLoaded(folder) else {
+            switch presence(folder) {
+            case .here: return try PairingFile.key(in: folder).map { $0 == ours ? .thisMac : .anotherMac } ?? .missing
+            case .missing: return .missing
+            case .notDownloaded:
                 try? FileManager.default.startDownloadingUbiquitousItem(at: folder.appending(path: PairingFile.name))   // for the next look
                 return .unknown
+            case .unknown: return .unknown
             }
-            return try PairingFile.key(in: folder).map { $0 == ours ? .thisMac : .anotherMac } ?? .unknown
         }) ?? .unknown
     }
 

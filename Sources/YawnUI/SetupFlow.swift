@@ -97,12 +97,17 @@ import YawnCore
     var isUpdate: Bool { looksAway || isDone(.keepAwake) ? wasUpdate : controller.oldHelperWorks }
 
     /// `later` means it is set up, but something is in the way that Yawn can't change and that may pass.
-    enum PhoneState { case works, later, notYet }
+    /// `unsure` means its key can't be found.
+    enum PhoneState { case works, later, unsure, notYet }
     /// Nil if this Yawn has no iPhone step.
     var phone: PhoneState? {
         if controller.steps[.phone] == .notNeeded { return nil }
         guard isDone(.phone), !controller.phoneIsTaken, controller.settings.wakesFromPhone else { return .notYet }
-        return controller.phoneTrouble == nil ? .works : .later
+        return switch controller.phoneTrouble {
+        case nil: .works
+        case .noKey: .unsure
+        case .noServer, .network, .vpnOrCable, .helper, .macOS: .later
+        }
     }
 
     /// The pages with a progress star.

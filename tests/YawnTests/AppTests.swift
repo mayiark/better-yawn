@@ -768,6 +768,34 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// The other Mac removed Yawn again, or iCloud Drive is off here.
+    @Test func saysWhenTheKeyIsGone() async {
+        let (w, phone) = await withPhone()
+        phone.owns = .anotherMac
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneIsTaken })
+        phone.owns = .missing
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneTrouble == .noKey })
+        #expect(!w.app.phoneIsTaken && w.app.phoneIsPaired)
+        phone.owns = .unknown
+        w.app.cameToFront()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(w.app.phoneTrouble == .noKey)
+        phone.owns = .thisMac
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneTrouble == nil })
+        phone.owns = .missing
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneTrouble == .noKey })
+        w.app.setUpPhoneAgain(newKey: false)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) })
+        #expect(w.app.phoneTrouble == nil, "the file was just written")
+        run.cancel(); await run.value
+        await w.end()
+    }
+
     /// macOS would ask them about iCloud Drive.
     @Test func neverLooksForSomeoneWithoutAnIPhone() async {
         let w = World(), phone = Phone()

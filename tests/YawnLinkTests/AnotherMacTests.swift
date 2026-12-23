@@ -42,29 +42,48 @@ private final class MemoryStore: SecretStore {
         defer { cleanUp() }
         try await mac(folder, MemoryStore(), MemoryStore()).pair()
         let looks = OSAllocatedUnfairLock(initialState: 0)
-        #expect(await link.owner { _ in looks.withLock { $0 += 1 }; return true } == .unknown)
+        #expect(await link.owner { _ in looks.withLock { $0 += 1 }; return .here } == .unknown)
         #expect(looks.withLock { $0 } == 0)
     }
 
-    enum Unknown: CaseIterable { case noFile, noFolder, damaged, half, notAllowed, notDownloaded, ownNewKeyWaits }
+    enum Change: CaseIterable { case noFile, noFolder, damaged, half, notAllowed, folderNotAllowed, notDownloaded, ownNewKeyWaits }
 
-    @Test(arguments: Unknown.allCases) func saysNothingItDoesNotKnow(_ unknown: Unknown) async throws {
+    @Test(arguments: Change.allCases) func saysNothingItDoesNotKnow(_ change: Change) async throws {
         defer { cleanUp() }
+        let files = FileManager.default
         try await link.pair()
         try await mac(folder, MemoryStore(), MemoryStore()).pair(takingOver: true)
-        var isLoaded: @Sendable (URL) -> Bool = PairingFile.isLoaded
-        #expect(await link.owner(isLoaded: isLoaded) == .anotherMac)
-        switch unknown {
-        case .noFile: try FileManager.default.removeItem(at: file)
-        case .noFolder: try FileManager.default.removeItem(at: folder)
+        var presence: @Sendable (URL) -> PairingFile.Presence = PairingFile.presence
+        #expect(await link.owner(presence: presence) == .anotherMac)
+        switch change {
+        case .noFile: try files.removeItem(at: file)
+        case .noFolder: try files.removeItem(at: folder)
         case .damaged: try Data("{}".utf8).write(to: file)
         case .half: try Data(contentsOf: file).dropLast(20).write(to: file)
-        case .notAllowed: try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
-        case .notDownloaded: isLoaded = { _ in false }
+        case .notAllowed: try files.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        case .folderNotAllowed: try files.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        case .notDownloaded: presence = { _ in .notDownloaded }
         case .ownNewKeyWaits: next.save(try .random())
         }
-        #expect(await link.owner(isLoaded: isLoaded) == .unknown)
+        let now = await link.owner(presence: presence)
+        if change == .folderNotAllowed { try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        switch change {
+        case .noFile, .noFolder, .damaged, .half: #expect(now == .missing)
+        case .notAllowed, .folderNotAllowed, .notDownloaded, .ownNewKeyWaits: #expect(now == .unknown)
+        }
         #expect(link.isPaired)
+    }
+
+    /// The other Mac took over and then removed Yawn.
+    @Test func theOtherMacRemovedYawn() async throws {
+        defer { cleanUp() }
+        let other = try mac(folder, MemoryStore(), MemoryStore())
+        try await link.pair()
+        try await other.pair(takingOver: true)
+        try await other.unpair()
+        #expect(await link.owner() == .missing)
+        try await link.pair()       // needs nobody's leave
+        #expect(await link.owner() == .thisMac)
     }
 }
 

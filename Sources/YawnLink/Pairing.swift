@@ -28,11 +28,13 @@ struct PairingFile: Codable, Equatable {
         } catch CocoaError.fileReadNoSuchFile { return nil } catch CocoaError.fileReadNoPermission { throw PhoneLinkError.folderNotAllowed }
     }
 
-    /// Whether there is a file whose contents are on this Mac. iCloud Drive may only know its name so far, and reading it
-    /// would wait for the download.
-    static func isLoaded(in folder: URL) -> Bool {
+    enum Presence { case here, missing, notDownloaded, unknown }
+
+    /// iCloud Drive may only know the file's name so far, and reading it would wait for the download.
+    static func presence(in folder: URL) -> Presence {
         var info = stat()
-        return stat(folder.appending(path: name).path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) == 0
+        guard stat(folder.appending(path: name).path, &info) == 0 else { return errno == ENOENT ? .missing : .unknown }
+        return info.st_flags & UInt32(SF_DATALESS) == 0 ? .here : .notDownloaded
     }
 
     func write(to folder: URL) throws {

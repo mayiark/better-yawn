@@ -43,6 +43,7 @@ extension PhoneTrouble {
         case .vpnOrCable: "Your iPhone can’t wake your Mac over a VPN or network cable. Connect your Mac to Wi-Fi without a VPN. Your iPhone can be anywhere."
         case .helper: "Your iPhone can’t wake this Mac, because Yawn’s helper isn’t running. Click “Set up again”."
         case .macOS: "Your iPhone can’t wake this Mac now, because macOS doesn’t keep Yawn’s connection during sleep."
+        case .noKey: "Your iPhone might not wake this Mac, because Yawn can’t find its key in iCloud Drive. Click “Set up again”."
         }
     }
 }

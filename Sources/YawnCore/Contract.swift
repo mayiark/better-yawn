@@ -189,7 +189,13 @@ public enum Removal: Equatable, Sendable {
 }
 
 /// Which Mac the iPhone button wakes, as far as this one can see.
-public enum ButtonOwner: Sendable { case thisMac, anotherMac, unknown }
+public enum ButtonOwner: Sendable {
+    case thisMac, anotherMac
+    /// There is no key where the iPhone looks for it: another Mac had the button and removed Yawn, or iCloud Drive is off
+    /// here. Only in the second case the iPhone may still find its key.
+    case missing
+    case unknown
+}
 
 /// Why the iPhone couldn't wake this Mac if it slept now.
 public enum PhoneTrouble: Sendable {
@@ -202,6 +208,8 @@ public enum PhoneTrouble: Sendable {
     case helper
     /// macOS doesn't keep the connection.
     case macOS
+    /// The iPhone's key isn't in iCloud Drive, as far as this Mac can see. The iPhone may still have it.
+    case noKey
 }
 
 /// What the screens may ask the app to do. The app and the previews each provide one.
