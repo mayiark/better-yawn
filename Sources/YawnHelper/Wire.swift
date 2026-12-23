@@ -1,5 +1,5 @@
-// Everything the app can say to the root helper: one number, and with the last one also the two ends of a connection,
-// again as plain numbers. Yawn's helper answers with true or false and its version.
+// Everything the app can say to the root helper: one number, and with `keepConnection` also the two ends of a
+// connection, again as plain numbers. Yawn's helper answers with true or false and its version.
 // YawnPower uses this same file through a symbolic link, so both sides always agree.
 
 enum HelperWire {
@@ -31,6 +31,11 @@ enum HelperOp: UInt64, Sendable {
     /// Keep this one connection of the asking Yawn alive while the Mac sleeps, in place of the one before. Without a
     /// connection it only lets go. A helper before version 3 hangs up on this, so it must not share a hold's connection.
     case keepConnection = 3
+    // 4 is for waking the Mac at a set time.
+    /// Turn off whatever keeps normal sleep off, whoever turned it off. Only after the user asked for exactly that. A Mac that
+    /// is held awake now sleeps normally again once that ends. A helper before version 5 hangs up on this, so it must not
+    /// share a hold's connection.
+    case allowSleep = 5
 }
 
 /// An IPv4 connection from this Mac. The far port is always 443, so it is never sent.

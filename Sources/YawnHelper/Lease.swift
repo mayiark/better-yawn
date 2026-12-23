@@ -35,7 +35,7 @@ enum SafetyLimit {
 /// Decides when normal sleep is off. One connection at a time holds the lease, and it runs out by itself unless Yawn
 /// renews it. There is no longest time, because an agent may work for days. Yawn has to notice when nothing works any more.
 /// The setting lives in macOS and outlives this process, so the marker says whether a crash left Yawn's block on.
-/// A block that another app set first is never cleared.
+/// A block that another app set first is never cleared, unless the user asks for that.
 ///
 /// Turning normal sleep back on doesn't make a closed Mac sleep. When Yawn releases, Yawn decides. When a hold ends
 /// without Yawn, this puts a closed Mac to sleep itself, after giving Yawn time to come back.
@@ -119,6 +119,18 @@ final class Lease<Holder: Equatable> {
     func dropAll() -> Bool {
         forget()
         return restoreIfUnused()
+    }
+
+    /// The user wants normal sleep back, whoever turned it off. True if it is back, or comes back when the hold ends.
+    func allowSleep() -> Bool {
+        if end == nil, !isOurs { return power.isSleepDisabled() == false || power.setSleepDisabled(false) }
+        if end != nil, !isOurs, power.isSleepDisabled() != false {
+            // Somebody's agent works behind another app's block. From now on the block counts as Yawn's own, so the end of the
+            // hold clears it, also after a crash.
+            guard power.setMarker(true) else { return false }
+            isOurs = true
+        }
+        return end != nil || restoreIfUnused()
     }
 
     /// Refuses if the lid was just opened, because Yawn may not have heard of that yet.

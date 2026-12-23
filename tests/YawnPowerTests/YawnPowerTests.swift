@@ -226,6 +226,118 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(lease.release(2) && !mac.disabled)
     }
 
+    // MARK: The user wants sleep back
+
+    @Test func theUserCanEndAnotherAppsBlock() {
+        mac.disabled = true
+        let lease = mac.lease(Int.self)
+        lease.recover()
+        #expect(lease.allowSleep() && !mac.disabled && !mac.marker && !lease.needsTicks)
+        #expect(lease.allowSleep() && mac.changes == 1, "a second click has nothing to do")
+        #expect(mac.sleeps.isEmpty)
+        // Another app does it again, and then only another click helps.
+        mac.disabled = true
+        lease.tick()
+        #expect(mac.disabled && lease.release(1) && mac.disabled)
+        #expect(lease.allowSleep() && !mac.disabled)
+    }
+
+    /// Yawn never turned anything off itself here, because the other app's block did the job.
+    @Test func workGoesOnAndSleepComesBackAfterIt() {
+        mac.disabled = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1) && !mac.marker)
+        #expect(lease.allowSleep() && lease.allowSleep())
+        #expect(mac.disabled && mac.marker && mac.changes == 0)
+        for _ in 0..<5 { mac.time += 8; lease.tick(); #expect(lease.hold(1) && mac.disabled) }
+        #expect(lease.release(1) && !mac.disabled && !mac.marker && mac.changes == 1)
+    }
+
+    /// Yawn's own block, with the other app's setting under it or not.
+    @Test func aHoldOfYawnsOwnIsLeftAlone() {
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1) && lease.allowSleep() && mac.disabled && mac.changes == 1)
+        #expect(lease.release(1) && !mac.disabled)
+    }
+
+    /// One user's agent works, and another one asks. Also just after the first one's Yawn is gone.
+    @Test(arguments: [true, false]) func anotherUsersWorkGoesOnToo(isGone: Bool) {
+        mac.disabled = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        if isGone { lease.lost(1) }
+        #expect(lease.allowSleep() && mac.disabled)
+        #expect(lease.release(2) || isGone)         // the asking Yawn's usual look at the helper
+        #expect(lease.hold(1) && mac.disabled)
+        mac.time += 16
+        lease.tick()
+        #expect(!mac.disabled && !mac.marker)
+    }
+
+    /// The other app may end its block first. Then the next renewal makes one of Yawn's own.
+    @Test func theOtherAppMayEndItMeanwhile() {
+        mac.disabled = true
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1))
+        mac.disabled = false
+        #expect(lease.allowSleep() && !mac.marker && mac.changes == 0)
+        #expect(lease.hold(1) && mac.disabled && mac.marker)
+        #expect(lease.release(1) && !mac.disabled)
+    }
+
+    @Test func aCrashDoesNotForgetWhatTheUserWants() {
+        mac.disabled = true
+        let crashed = mac.lease(Int.self)
+        #expect(crashed.hold(1) && crashed.allowSleep())
+        let next = mac.lease(Int.self)
+        next.recover()
+        #expect(!mac.disabled && !mac.marker)
+    }
+
+    @Test func saysIfSleepDoesNotComeBack() {
+        mac.disabled = true
+        let lease = mac.lease(Int.self)
+        mac.broken = true
+        #expect(!lease.allowSleep() && mac.disabled && !lease.needsTicks, "it isn't Yawn's, so it isn't tried again and again")
+        mac.broken = false
+        #expect(lease.hold(1))
+        mac.markerFails = true
+        #expect(!lease.allowSleep() && mac.disabled)
+        #expect(lease.release(1) && mac.disabled, "without the note nothing was promised")
+        // A block of Yawn's own that couldn't be cleared.
+        mac.disabled = false; mac.markerFails = false
+        #expect(lease.hold(1))
+        mac.broken = true
+        #expect(!lease.release(1) && !lease.allowSleep() && lease.needsTicks)
+        mac.broken = false
+        #expect(lease.allowSleep() && !mac.disabled && !mac.marker)
+    }
+
+    /// Whatever comes in whatever order: asking for sleep never turns it off, and never ends work.
+    @Test func askingForSleepNeverTurnsItOffAndNeverEndsWork() {
+        for number in 0..<4096 {
+            let mac = FakeMac(), lease = mac.lease(Int.self)
+            var left = number, holding = false
+            mac.disabled = number % 2 == 0
+            for _ in 0..<6 {
+                switch left % 4 {
+                case 0: holding = lease.hold(1)
+                case 1: _ = lease.release(1); holding = false
+                case 2: mac.disabled = true          // another app
+                default:
+                    let before = mac.disabled
+                    #expect(lease.allowSleep())
+                    #expect(before || !mac.disabled)
+                    #expect(mac.disabled == (holding && before))
+                }
+                left /= 4
+                lease.tick()
+            }
+            _ = lease.release(1)
+            #expect(lease.allowSleep() && !mac.disabled && !mac.marker && mac.sleeps.isEmpty)
+        }
+    }
+
     /// Runs the clock in real steps and returns how long until the Mac was put to sleep.
     private func secondsUntilSleep(_ lease: Lease<Int>, upTo limit: Double = 60) -> Double? {
         let start = mac.time
@@ -742,6 +854,44 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         withExtendedLifetime(server) {}
     }
 
+    // MARK: The user wants sleep back
+
+    @Test func theUserOnScreenGetsSleepBack() async throws {
+        mac.disabled = true
+        let (server, link) = start()
+        try await link.send(.allowSleep)
+        try await link.send(.allowSleep)
+        #expect(!mac.disabled && mac.changes == 1 && mac.sleeps.isEmpty)
+        withExtendedLifetime(server) {}
+    }
+
+    /// Two Yawns, or one with two connections. The work goes on, and its end brings sleep back.
+    @Test func askingForSleepEndsNobodysWork() async throws {
+        mac.disabled = true
+        let (server, endpoint) = startServer()
+        let working = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        var asking: XPCHelperLink? = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        try await working.send(.hold)
+        try await asking?.send(.allowSleep)
+        asking = nil
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(mac.disabled && mac.changes == 0)
+        try await working.send(.hold)
+        try await working.send(.release)
+        #expect(!mac.disabled && !mac.marker)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test(arguments: [nil, getuid() + 1]) func nobodyElseGetsSleepBack(onScreen: uid_t?) async {
+        mac.disabled = true
+        let (server, link) = start(user: onScreen)
+        await #expect(throws: HelperError.notOnScreen) { try await link.send(.allowSleep) }
+        let (strict, stranger) = start(requirement: "cdhash H\"0000000000000000000000000000000000000000\"")
+        await #expect(throws: HelperError.noAnswer) { try await stranger.send(.allowSleep) }
+        #expect(mac.disabled && mac.changes == 0)
+        withExtendedLifetime((server, strict)) {}
+    }
+
     /// An older or newer Yawn may say something this helper doesn't know. That ends the hold, like any lost connection.
     @Test func anUnknownNumberEndsTheHold() async throws {
         let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
@@ -1164,6 +1314,29 @@ private extension HelperSleepBlocker {
 
 @Suite struct BlockerTests {
     private let link = FakeLink()
+
+    /// An older helper hangs up on this too. One that was replaced hangs up once.
+    @Test func askingForSleepNeverUsesTheHoldsOwn() async throws {
+        let allow = FakeLink(), keep = FakeLink(), installer = FakeInstaller(.ready)
+        let blocker = HelperSleepBlocker(installer: installer, link: link, keepLink: keep, allowLink: allow)
+        try await blocker.setBlocked(true)
+        try await blocker.allowSleep()
+        #expect(await allow.sent == [.allowSleep])
+        await allow.set(error: .noAnswer)
+        await #expect(throws: HelperError.noAnswer) { try await blocker.allowSleep() }
+        #expect(await allow.sent.count == 3)
+        for error in [HelperError.refused, .notOnScreen] {
+            await allow.set(error: error)
+            await #expect(throws: error) { try await blocker.allowSleep() }
+        }
+        #expect(await blocker.status() == .ready)
+        try await blocker.setBlocked(true)
+        #expect(await link.sent == [.hold, .hold])
+        #expect(await keep.sent.isEmpty)
+        installer.current = .notInstalled
+        await #expect(throws: HelperError.noAnswer) { try await blocker.allowSleep() }
+        #expect(await allow.sent.count == 5)
+    }
 
     /// An older helper hangs up on the new request. That must not end a hold.
     @Test func keepingAConnectionNeverUsesTheHoldsOwn() async throws {

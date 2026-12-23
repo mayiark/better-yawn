@@ -102,6 +102,7 @@ final class HelperServer: @unchecked Sendable {
             case .release: answer(lease.release(holder), true)
             case .hold: answer(mayAsk && lease.hold(holder), mayAsk)
             case .sleepNow: answer(mayAsk && lease.sleepNow(holder), mayAsk)
+            case .allowSleep: answer(mayAsk && lease.allowSleep(), mayAsk)
             // Letting go is always fine.
             case .keepConnection where mayAsk || connection == nil:
                 keeper.keep(connection, for: holder, process: xpc_connection_get_pid(peer)) { answer($0, true) }

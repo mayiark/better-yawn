@@ -347,5 +347,5 @@ private final class FakeRunner: AdminRunning, @unchecked Sendable {
         where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") { hash.update(data: Data(line.utf8)) }
     }
     let now = hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
-    #expect(HelperWire.version == 4 && now == "caa45c0dbc9b6200", "The helper changed. After a release, raise HelperWire.version. Then update this line.")
+    #expect(HelperWire.version == 4 && now == "5bb614409be9e088", "The helper changed. After a release, raise HelperWire.version. Then update this line.")
 }

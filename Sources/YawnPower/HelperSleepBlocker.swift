@@ -29,6 +29,8 @@ public actor HelperSleepBlocker: SleepBlocking {
     private let link: any HelperLinking
     /// Its own connection to the helper, so nothing that goes wrong with this can end a hold.
     private let keepLink: any HelperLinking
+    /// Another one, for the same reason.
+    private let allowLink: any HelperLinking
     static let holdTries = 3
 
     private var wantsHold = false
@@ -38,13 +40,14 @@ public actor HelperSleepBlocker: SleepBlocking {
 
     public init() {
         self.init(installer: AdminInstaller(), link: XPCHelperLink(service: HelperWire.installedLabel),
-                  keepLink: XPCHelperLink(service: HelperWire.installedLabel))
+                  keepLink: XPCHelperLink(service: HelperWire.installedLabel), allowLink: XPCHelperLink(service: HelperWire.installedLabel))
     }
 
-    init(installer: any HelperInstalling, link: any HelperLinking, keepLink: any HelperLinking) {
+    init(installer: any HelperInstalling, link: any HelperLinking, keepLink: any HelperLinking, allowLink: (any HelperLinking)? = nil) {
         self.installer = installer
         self.link = link
         self.keepLink = keepLink
+        self.allowLink = allowLink ?? keepLink
     }
 
     /// Only if there is something to remove.
@@ -127,6 +130,14 @@ public actor HelperSleepBlocker: SleepBlocking {
     /// iPhone may not wake this Mac, and nothing else.
     public func keep(_ connection: KeptConnection?) async throws {
         if isInstalled { try await keepLink.send(.keepConnection, connection?.ends) } else if connection != nil { throw HelperError.noAnswer }
+    }
+
+    /// Turns normal sleep back on, whoever turned it off. Only for a user who asked for that. While somebody's agent works, the
+    /// Mac stays awake until that ends.
+    public func allowSleep() async throws {
+        guard isInstalled else { throw HelperError.noAnswer }
+        // The helper may have been replaced since the last time, which only shows when it is asked. Asking twice does no harm.
+        do { try await allowLink.send(.allowSleep) } catch HelperError.noAnswer { try await allowLink.send(.allowSleep) }
     }
 
     /// For removing Yawn. Releases first, and throws if Yawn's block might still be on or anything is left behind.
