@@ -231,6 +231,8 @@ struct NoPhone: PhoneLinking {
     }
 
     func start() async {
+        // First, so that a new version can still come if a mistake in this one stops what follows.
+        if !accountCannotUpdate { pieces.updates?.start { [weak self] in self?.update($0) } }
         // Codex may take a while, and holding the Mac awake shouldn't wait for it.
         refreshing = Task {
             await Task.detached { [hooks = pieces.hooks] in hooks.refresh() }.value
@@ -250,7 +252,6 @@ struct NoPhone: PhoneLinking {
         reachable = pieces.keepPhoneReachable.map { keep in Task { await keep { await self.phoneHas($0) } } }
         sharing = pieces.shareModel.map { share in Task { await shareDaily(share) } }
         await coordinator.start()
-        if !accountCannotUpdate { pieces.updates?.start { [weak self] in self?.update($0) } }
     }
 
     private func updatePopUp() {

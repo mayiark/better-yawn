@@ -15,10 +15,10 @@ private struct FastClock: TimeKeeping {
 }
 
 private final class Updates: Updating {
-    var isOn = true, canInstall = true, forgotten = 0
+    var isOn = true, canInstall = true, forgotten = 0, starts = 0
     /// When each try to install came.
     var installs: [Date] = [], installed: () -> Void = {}
-    func start(ready: @escaping (@escaping () -> Void) -> Void) { ready { self.installs.append(FastClock().now); self.installed() } }
+    func start(ready: @escaping (@escaping () -> Void) -> Void) { starts += 1; ready { self.installs.append(FastClock().now); self.installed() } }
     func forget() { forgotten += 1 }
 }
 
@@ -37,10 +37,14 @@ private final class Updates: Updating {
 }
 
 private actor Helper: RemovableBlocking {
-    var now = BlockerStatus.ready
+    var now = BlockerStatus.ready, hangs = false
     private var asking: CheckedContinuation<Void, Never>?
-    func status() -> BlockerStatus { now }
+    func status() async -> BlockerStatus {
+        while hangs { try? await Task.sleep(for: .milliseconds(5)) }
+        return now
+    }
     func set(_ status: BlockerStatus) { now = status }
+    func hang(_ now: Bool) { hangs = now }
     /// Both wait like the password window does.
     func prepare() async { await withCheckedContinuation { asking = $0 }; now = .ready }
     func uninstall() async { await withCheckedContinuation { asking = $0 }; now = .notInstalled }
@@ -250,6 +254,21 @@ private final class Login: LoginItem {
         let updates = Updates()
         #expect(Pieces.updates(at: "/Applications/Yawn.app") { updates } === updates)
         #expect(Pieces.updates(at: "/Users/me/Downloads/Yawn.app") { updates } == nil)
+    }
+
+    /// A mistake in one version must not keep the next one away, which may be the one that mends it.
+    @Test func aStepThatNeverEndsDoesNotKeepNewVersionsAway() async {
+        let w = World()
+        await w.helper.hang(true)
+        let start = Task { await w.app.start() }
+        for _ in 0..<500 where w.updates.starts == 0 { try? await Task.sleep(for: .milliseconds(2)) }
+        #expect(w.updates.starts == 1, "it is looked for and downloaded, and goes in when Yawn quits")
+        #expect(await w.staysAway(), "but not while Yawn is still starting")
+        await w.helper.hang(false)
+        await start.value
+        #expect(await w.installs())
+        #expect(w.updates.starts == 1)
+        await w.end()
     }
 
     @Test func openWindowsCountAsInUse() {
