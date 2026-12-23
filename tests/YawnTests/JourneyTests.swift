@@ -89,7 +89,10 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     /// Whether Yawn says something about itself in this many seconds.
     func isTold(within seconds: Double = 200) async -> Bool {
         for _ in 0..<Int(seconds) {
-            if app.popUps?.popUp == .yawn(.setup) { return true }
+            if let popUp = app.popUps?.popUp {
+                #expect(popUp == .yawn(.connection([.claude])))
+                return true
+            }
             try? await Task.sleep(for: .milliseconds(2))
         }
         return false
@@ -105,8 +108,9 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         return mac
     }
 
-    func setUp() -> SetupFlow {
-        let flow = SetupFlow(controller: app, pace: .init(lookAway: .zero, look: .zero, done: .milliseconds(20), search: .milliseconds(10), listen: .seconds(5)))
+    func setUp(only: [AgentKind]? = nil) -> SetupFlow {
+        let pace = SetupFlow.Pace(lookAway: .zero, look: .zero, done: .milliseconds(20), search: .milliseconds(10), listen: .seconds(5))
+        let flow = SetupFlow(controller: app, pace: pace, only: only)
         flow.start()
         return flow
     }
@@ -201,6 +205,14 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         #expect(await mac.isTold(within: 2000), "while Yawn is open")
         await mac.open()
         #expect(await mac.isTold(), "nobody closed it, so nobody may have seen it")
+        for _ in 0..<2 {
+            mac.app.popUps?.putOff()
+            #expect(mac.app.popUps?.popUp == nil)
+            #expect(await mac.isTold(), "something was in the way")
+        }
+        mac.app.popUps?.putOff()
+        await mac.open()
+        #expect(await mac.isTold(), "nobody saw it")
         mac.app.popUps?.close()
         #expect(!(await mac.isTold(within: 800)))
         let left = try? Data(contentsOf: mac.settings)
@@ -217,6 +229,17 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         try lose()
         await mac.open()
         #expect(await mac.isTold())
+        // The button opens setup, and that connects it.
+        var flow: SetupFlow?
+        mac.app.popUps?.showSetup = { flow = mac.setUp(only: $0) }
+        mac.app.popUps?.open()
+        if how == .madeAnew || how == .olderCopy {
+            #expect(await until { flow?.page == .finish } && mac.app.steps[.claude] == .done)
+        } else {
+            #expect(await until { flow?.problem != nil })
+            #expect((try? Data(contentsOf: mac.settings)) == left, "Yawn says what is in the way and leaves it alone")
+        }
+        flow?.close()
         await mac.end()
     }
 

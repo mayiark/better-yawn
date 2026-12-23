@@ -109,7 +109,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             if !MoveToApplications.isNeeded(bundlePath: Bundle.main.bundlePath) { Task { await OpenAgain().start() } }
         }
         started = true
-        controller.popUps?.showSetup = { [controller] in YawnWindows.showSetup(controller) }
+        controller.popUps?.showSetup = { [controller] in YawnWindows.showSetup(controller, only: $0) }
         YawnMenu.start(controller, controller.popUps)
         await controller.start()
         if case .lastPage = Launch.current {

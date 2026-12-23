@@ -27,7 +27,11 @@ public struct HostApp: Equatable, Sendable {
 }
 
 /// What Yawn itself may need after it once worked.
-public enum YawnNeed: Equatable, Sendable { case password, setup }
+public enum YawnNeed: Equatable, Sendable {
+    case password, setup
+    /// Yawn's entries are gone from the settings of these agents.
+    case connection([AgentKind])
+}
 
 public enum PopUp: Equatable, Sendable {
     /// Everyone who is waiting. The button opens the first, and stays on it when others join.
@@ -65,6 +69,8 @@ public struct PopUpRules: Sendable {
         case staysOpen(Bool)
         /// The person closed it, or pressed the button about Yawn itself.
         case closed
+        /// There was no room for the one about Yawn itself, so nobody saw it. It comes back later.
+        case putOff
         /// The person pressed the button for this app. Whoever waits in another one stays on screen.
         case opened(HostApp)
         case timePassed
@@ -129,6 +135,10 @@ public struct PopUpRules: Sendable {
         case .opened(let app):
             for question in questions where apps[question.session]?.pid == app.pid { markHandled(question) }
             notBefore = max(notBefore, now + Self.settles)
+        case .putOff:
+            guard showingNeed else { break }
+            showingNeed = false
+            needNotBefore = now + Self.pauseBeforeNeed
         case .timePassed: break
         }
         if wasAway, !isAway { notBefore = now + Self.pauseAfterReturn }

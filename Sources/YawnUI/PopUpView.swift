@@ -37,6 +37,12 @@ import YawnCore
                           .init(title: "Open \(asker.app?.name ?? "")") { open(asker) }
                       }, width: isMixed ? 416 : 318)
         }
+
+        /// It worked before, so "fully set up" would sound as if the user had forgotten something.
+        init(lost agents: [AgentKind], connect: @escaping () -> Void) {
+            self.init(text: "Yawn is no longer connected to \(agents.map(\.name).joined(separator: " and "))",
+                      buttons: [.init(title: "Connect again", press: connect)], width: agents == [.codex] ? 318 : 416)
+        }
     }
 
     enum Content: Equatable { case ask(Ask), menu(MenuCard), shut, hello }

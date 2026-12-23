@@ -57,6 +57,23 @@ import YawnCore
         #expect(!later.begun)
     }
 
+    /// "Connect again" names its agents. Another one may have been removed on purpose.
+    @Test func connectingOneAgainLeavesTheOtherAlone() async throws {
+        let fake = fake(done: [.keepAwake, .phone])
+        let flow = SetupFlow(controller: fake, pace: quick, only: [.claude])
+        flow.start()
+        #expect(flow.page == .agents && flow.agents == [.claude])
+        try await wait("finishes") { flow.page == .finish }
+        #expect(fake.ran == [.claude] && flow.connected == [.claude])
+        flow.close()
+        // The last page still names every agent Yawn hears from.
+        let both = SetupFlow(controller: self.fake(done: [.keepAwake, .phone, .codex]), pace: quick, only: [.claude])
+        both.start()
+        try await wait("finishes") { both.page == .finish }
+        #expect(both.connected == [.claude, .codex])
+        both.close()
+    }
+
     @Test func cancellingGoesOnAndTheEndOffersItAgain() async throws {
         let fake = fake()
         fake.results[.keepAwake] = [.needsYou("Later."), .needsYou("Later."), .failed("No."), .done]

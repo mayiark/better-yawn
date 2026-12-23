@@ -282,19 +282,28 @@ private extension NSScreen {
         withObservationTracking { _ = keeper?.popUp } onChange: { [weak self] in
             Task { @MainActor in self?.followPopUp() }
         }
-        guard !isAsking else { return }
+        if isAsking {
+            if case .yawn = keeper?.popUp { keeper?.putOff() }      // macOS's window may stay open for long
+            return
+        }
         guard let popUp = keeper?.popUp else {
             if case .ask = stage.content { stage.hide() }
             return
         }
-        guard stage.isMenu else { return show(.ask(ask(popUp))) }
+        guard stage.isMenu else {
+            if !show(.ask(ask(popUp))) { keeper?.putOff() }
+            return
+        }
         // The open menu usually says the same already. If not, the pop-up may still come after it.
         if case .agents = popUp, let status = controller?.status, stage.card?.words.title != status.waiting { return }
-        keeper?.close()
+        // The menu doesn't name the agent, and this is said only once.
+        if case .yawn(.connection) = popUp { keeper?.putOff() } else { keeper?.close(unseen: true) }
     }
 
     private func ask(_ popUp: PopUp) -> PopUpStage.Ask {
         switch popUp {
+        case .yawn(.connection(let agents)):
+            return .init(lost: agents) { [weak self] in self?.keeper?.open() }
         case .agents(let askers):
             return .init(askers) { [weak self] in self?.keeper?.open($0) }
         case .yawn(.password):
@@ -344,10 +353,12 @@ private extension NSScreen {
         }
     }
 
-    private func show(_ content: PopUpStage.Content) {
-        guard putUp() else { return }
+    /// False if there is no screen.
+    @discardableResult private func show(_ content: PopUpStage.Content) -> Bool {
+        guard putUp() else { return false }
         stage.show(content)
         if case .ask(let ask) = content { say(ask.text) }
+        return true
     }
 
     // MARK: Putting it up

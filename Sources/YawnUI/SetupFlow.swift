@@ -39,6 +39,8 @@ import YawnCore
     /// Yawn asks first. While it makes the key, the question stays.
     enum NewKey { case none, asking, wanted, made }
     private(set) var newKey = NewKey.none
+    /// The agents this is about. Another one may be left out on purpose.
+    private let wanted: [SetupStep]
     var asksAboutNewKey: Bool { (newKey == .asking || newKey == .wanted) && !movesOn }
     /// Closes the window. Only for `isPhoneAgain`, which has no last page.
     @ObservationIgnored var end: () -> Void = {}
@@ -63,7 +65,8 @@ import YawnCore
     /// `controller` waits for a new press, although the iPhone step was done before.
     @ObservationIgnored private var phoneIsOpen = false
 
-    init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome, phoneAgain: Bool = false) {
+    init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome, phoneAgain: Bool = false, only: [AgentKind]? = nil) {
+        wanted = [.claude, .codex].filter { only?.contains($0.agent) ?? true }
         isPhoneAgain = phoneAgain
         mayMakeNewKey = phoneAgain && controller.phoneIsPaired
         self.controller = controller
@@ -80,11 +83,11 @@ import YawnCore
     func isDone(_ step: SetupStep) -> Bool { controller.steps[step] == .done }
 
     /// The agents on this Mac.
-    var agents: [SetupStep] { [.claude, .codex].filter { controller.steps[$0] != .notNeeded } }
+    var agents: [SetupStep] { wanted.filter { controller.steps[$0] != .notNeeded } }
     var agentsAreDone: Bool { !agents.isEmpty && agents.allSatisfy(isDone) }
 
     /// The agents Yawn hears from. One that still has to approve Yawn isn't among them.
-    var connected: [AgentKind] { agents.filter(isDone).map(\.agent) }
+    var connected: [AgentKind] { [.claude, .codex].filter(isDone).map(\.agent) }
 
     /// What the last page says. While Yawn looks away for the password, the old words stay.
     enum Ending { case notAllowed, notConnected, ready }
@@ -323,9 +326,9 @@ import YawnCore
 
     /// Setup continues by itself once an agent is installed.
     private func search() {
-        work.append(Task { [weak self, pace, controller] in
+        work.append(Task { [weak self, pace, controller, wanted] in
             while !Task.isCancelled, self?.agents.isEmpty == true {
-                for step in [SetupStep.claude, .codex] where self?.agents.isEmpty == true { await controller.run(step) }
+                for step in wanted where self?.agents.isEmpty == true { await controller.run(step) }
                 try? await Task.sleep(for: pace.search)
             }
             if !Task.isCancelled { self?.run() }

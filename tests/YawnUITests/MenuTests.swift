@@ -292,6 +292,19 @@ import YawnCore
     static let long = PopUpStage.Ask(text: "Claude Code and Codex are waiting for your answer",
                                      buttons: [.init(title: "Open Visual Studio Code") {}, .init(title: "Open Android Studio") {}], width: 416)
 
+    static let lost = [[AgentKind.claude], [.codex], [.claude, .codex]].map { PopUpStage.Ask(lost: $0) {} }
+
+    @Test func aLostConnectionNamesTheAgent() {
+        #expect(Self.lost.map(\.text) == [
+            "Yawn is no longer connected to Claude Code", "Yawn is no longer connected to Codex",
+            "Yawn is no longer connected to Claude Code and Codex",
+        ])
+        var pressed = 0
+        let ask = PopUpStage.Ask(lost: [.codex]) { pressed += 1 }
+        ask.buttons.first?.press()
+        #expect(ask.buttons.map(\.title) == ["Connect again"] && pressed == 1)
+    }
+
     static func run(_ stage: PopUpStage, _ seconds: Double, mouse: CGPoint? = nil) {
         for _ in 0..<Int((seconds * 120).rounded()) { stage.tick(1 / 120, mouse: mouse) }
     }
@@ -417,7 +430,8 @@ import YawnCore
             try rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "popup \(name).png"))
         }
         let password = PopUpStage.Ask(text: Account.popUp(isAdmin: false), buttons: [.init(title: "Enter password") {}], width: 424)
-        for (name, ask, mouse) in [("one", Self.claude, nil), ("no admin", password, nil), ("two", Self.both, nil), ("long names", Self.long, nil), ("pointer", Self.claude, CGPoint(x: 400, y: 50))] {
+        for (name, ask, mouse) in [("one", Self.claude, nil), ("no admin", password, nil), ("two", Self.both, nil), ("long names", Self.long, nil), ("pointer", Self.claude, CGPoint(x: 400, y: 50)),
+                                  ("lost Claude Code", Self.lost[0], nil), ("lost Codex", Self.lost[1], nil), ("lost both", Self.lost[2], nil)] {
             let stage = PopUpStage()
             stage.show(.ask(ask))
             Self.run(stage, 3, mouse: mouse)

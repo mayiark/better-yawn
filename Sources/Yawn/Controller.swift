@@ -184,7 +184,7 @@ struct NoPhone: PhoneLinking {
             updatePopUp()
         }
         watching = Task { await watchAgents() }
-        popUps?.needWasSeen = { [weak self] in if $0 == .setup { self?.lossWasTold() } }
+        popUps?.needWasSeen = { [weak self] in self?.wasSeen($0) }
         readLoginItem()
         await checkSteps()
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
@@ -213,16 +213,21 @@ struct NoPhone: PhoneLinking {
     /// Only what worked before. Steps the user skipped are their choice.
     private var need: YawnNeed? {
         if helperIsLost, steps[.keepAwake] == .waiting { return .password }
-        return refreshed && (stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex)) ? .setup : nil
+        guard refreshed else { return nil }
+        if stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex) { return .setup }
+        let gone = Self.agents.filter { steps[$0] == .waiting && lost.contains($0) && isLost($0, $1) }.map(\.1)
+        return gone.isEmpty ? nil : .connection(gone)
     }
 
     /// An agent that was uninstalled is `.notNeeded`.
     private func stoppedWorking(_ step: SetupStep, _ agent: AgentKind) -> Bool {
         steps[step] == .waiting && coordinator.stepsThatWorked.contains(step.rawValue)
-            && ([.outdated, .needsTrust].contains(pieces.hooks.status(of: agent)) || lost.contains(step) && isLost(step, agent))
+            && [.outdated, .needsTrust].contains(pieces.hooks.status(of: agent))
     }
 
     // MARK: - An agent's settings without Yawn
+
+    private static let agents = [(SetupStep.claude, AgentKind.claude), (.codex, .codex)]
 
     /// Saved with the steps that worked, for an agent whose loss the user has heard of. It goes once that agent is connected again.
     private static func told(_ step: SetupStep) -> String { "\(step.rawValue) is gone" }
@@ -240,7 +245,7 @@ struct NoPhone: PhoneLinking {
         await refreshing?.value
         var before: Set<SetupStep> = []
         while !Task.isCancelled {
-            let now = Set([(SetupStep.claude, AgentKind.claude), (.codex, .codex)].filter(isLost).map(\.0))
+            let now = Set(Self.agents.filter(isLost).map(\.0))
             let sure = now.intersection(before)
             before = now
             if lost != sure {
@@ -252,10 +257,16 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    private func lossWasTold() {
-        guard !removed, !lost.isEmpty else { return }
-        coordinator.stepsThatWorked.formUnion(lost.map(Self.told))
-        lost = []
+    /// "Finish setup" is about every loss. The other pop-up names the agents, and one lost since then still gets its own.
+    private func wasSeen(_ need: YawnNeed) {
+        let told: Set<SetupStep> = switch need {
+        case .password: []
+        case .setup: lost
+        case .connection(let agents): lost.intersection(Self.agents.filter { agents.contains($0.1) }.map(\.0))
+        }
+        guard !removed, !told.isEmpty else { return }
+        coordinator.stepsThatWorked.formUnion(told.map(Self.told))
+        lost.subtract(told)
         updatePopUp()
     }
 

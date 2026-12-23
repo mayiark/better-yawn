@@ -41,7 +41,7 @@ private final class Parts: RemovableBlocking, HookInstalling, @unchecked Sendabl
     func uninstall() async throws {}
     var asksBeforeUninstall: Bool { false }
     func status(of agent: AgentKind) -> HookStatus { hooks[agent] ?? .installed }
-    func install(for agent: AgentKind) throws {}
+    func install(for agent: AgentKind) throws { hooks[agent] = .installed }
     func uninstall(for agent: AgentKind) throws {}
     nonisolated(unsafe) var slow: DispatchSemaphore?
     func refresh() { slow?.wait() }
@@ -174,6 +174,43 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     mac.parts.slow = nil
     mac.agents[.codex] = nil
     #expect(await mac.popUp(within: 20) == nil, "Codex was uninstalled")
+    mac.end()
+}
+
+@MainActor @Test func aLostConnectionNamesTheAgents() async {
+    let mac = Launches(), close = { (app: Controller) in _ = app.popUps?.close() }
+    #expect(await mac.popUp(within: 5) == nil)
+    mac.parts.hooks = [.claude: .notInstalled, .codex: .notInstalled]
+    #expect(await mac.popUp(within: 300, then: close) == .yawn(.connection([.claude, .codex])))
+    #expect(await mac.popUp(within: 300) == nil, "once")
+    mac.parts.hooks = [:]
+    #expect(await mac.popUp(within: 5) == nil)
+    mac.parts.hooks = [.codex: .notInstalled]
+    #expect(await mac.popUp(within: 300, then: close) == .yawn(.connection([.codex])))
+    mac.parts.hooks[.claude] = .notInstalled
+    #expect(await mac.popUp(within: 300, then: close) == .yawn(.connection([.claude])), "Codex was already told")
+    #expect(await mac.popUp(within: 300) == nil)
+    // One is lost and the other only has to approve Yawn: "Finish setup" covers both.
+    mac.parts.hooks = [:]
+    #expect(await mac.popUp(within: 5) == nil)
+    mac.parts.hooks = [.claude: .notInstalled, .codex: .needsTrust]
+    #expect(await mac.popUp(within: 300) == .yawn(.setup))
+    mac.end()
+}
+
+/// Someone removed Codex on purpose. Later Claude Code is lost too.
+@MainActor @Test func connectAgainIsOnlyAboutTheAgentsItNames() async {
+    let mac = Launches()
+    #expect(await mac.popUp(within: 5) == nil)
+    mac.parts.hooks = [.codex: .notInstalled]
+    _ = await mac.popUp(within: 300) { $0.popUps?.close() }
+    mac.parts.hooks[.claude] = .notInstalled
+    var asked: [[AgentKind]?] = []
+    let press = { (app: Controller) in app.popUps?.showSetup = { asked.append($0) }; app.popUps?.open() }
+    #expect(await mac.popUp(within: 300, then: press) == .yawn(.connection([.claude])))
+    mac.parts.hooks = [.codex: .needsTrust]
+    #expect(await mac.popUp(within: 300, then: press) == .yawn(.setup))
+    #expect(asked == [[.claude], nil])
     mac.end()
 }
 

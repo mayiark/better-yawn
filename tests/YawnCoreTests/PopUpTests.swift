@@ -16,6 +16,7 @@ private extension PopUp {
             return "\(names.first ?? "An agent") needs \(askers.count > 1 ? "\(askers.count) answers" : "an answer")"
         case .yawn(.password): return "Yawn needs your password again"
         case .yawn(.setup): return "Yawn isn't fully set up"
+        case .yawn(.connection(let agents)): return "Yawn lost \(agents.map(\.name).joined(separator: " and "))"
         }
     }
 
@@ -25,6 +26,7 @@ private extension PopUp {
         case .agents(let askers): askers.first?.app.map { "Open \($0.name)" }
         case .yawn(.password): "Continue"
         case .yawn(.setup): "Finish Setup"
+        case .yawn(.connection): "Connect Again"
         }
     }
 }
@@ -241,6 +243,21 @@ private struct Desk {
     desk.tell(.need(nil)); #expect(desk.title == nil)
 }
 
+/// The menu or macOS's password window was in the way.
+@Test func whatNobodySawComesBack() {
+    var desk = Desk()
+    desk.tell(.need(.connection([.claude])))
+    for _ in 0..<3 {
+        #expect(desk.title == "Yawn lost Claude Code")
+        desk.tell(.putOff); #expect(desk.title == nil && !desk.rules.needIsHandled)
+        desk.wait(20); #expect(desk.title == nil)
+        desk.wait(11)
+    }
+    desk.wait(60); #expect(desk.title == nil && desk.rules.needIsHandled, "it was there for its full time")
+    desk.ask("a"); desk.wait(1.1)
+    desk.tell(.putOff); #expect(desk.title == "Claude Code needs an answer", "only for Yawn's own")
+}
+
 @Test func yawnIsQuietWhileItsOwnWindowIsInFront() {
     var desk = Desk()
     desk.tell(.front(yawn)); desk.tell(.need(.password)); desk.tell(.front(50)); desk.wait(60)
@@ -360,7 +377,7 @@ private final class NapClock: TimeKeeping, @unchecked Sendable {
 @MainActor @Test func theButtonOpensTheRightThing() async {
     let room = await Room()
     var setups = 0
-    room.keeper.showSetup = { setups += 1 }
+    room.keeper.showSetup = { _ in setups += 1 }
     room.ask("a"); await room.wait(1.5); room.keeper.open()
     #expect(room.mac.opened == [terminal] && room.keeper.popUp == nil)
     room.need = .password; room.update(); await room.wait(31)

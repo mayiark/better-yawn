@@ -46,15 +46,16 @@ public struct YawnKeys: Scene {
     private static var setup: HostWindow?
     private static var settings: HostWindow?
 
-    public static func showSetup(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false) }
+    /// `only` leaves the other agents as they are.
+    public static func showSetup(_ controller: any YawnControlling, only: [AgentKind]? = nil) { showSetup(controller, phoneAgain: false, only: only) }
 
     /// For the pretend version. Everybody else gets there through setup.
     public static func showLastPage(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false, lastPage: true) }
 
     /// `phoneAgain` opens only the iPhone's page. One setup window is enough, so the one that is already open stays.
-    static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool, lastPage: Bool = false) {
+    static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool, lastPage: Bool = false, only: [AgentKind]? = nil) {
         if setup == nil {
-            let flow = SetupFlow(controller: controller, phoneAgain: phoneAgain)
+            let flow = SetupFlow(controller: controller, phoneAgain: phoneAgain, only: only)
             // Coming back to finish: the welcome was already read.
             if lastPage { flow.start(at: .finish) } else if phoneAgain || controller.steps.values.contains(.done) { flow.start() }
             let window = HostWindow(title: "Set up Yawn") { close in

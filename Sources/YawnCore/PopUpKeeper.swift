@@ -16,8 +16,8 @@ public protocol Surroundings: Sendable {
 /// Runs `PopUpRules` with the real time, and does what the button says. A screen shows `popUp` and calls the rest.
 @MainActor @Observable public final class PopUpKeeper {
     public private(set) var popUp: PopUp?
-    /// Opens Yawn's setup, for when Yawn itself needs something.
-    @ObservationIgnored public var showSetup: () -> Void = {}
+    /// Opens Yawn's setup, for when Yawn itself needs something. If the pop-up named agents, only for those.
+    @ObservationIgnored public var showSetup: ([AgentKind]?) -> Void = { _ in }
     /// The pop-up about Yawn itself was on screen for its full time, or the person closed it or pressed its button.
     @ObservationIgnored public var needWasSeen: (YawnNeed) -> Void = { _ in }
 
@@ -29,6 +29,7 @@ public protocol Surroundings: Sendable {
     @ObservationIgnored private var listeners: [Task<Void, Never>] = []
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var stopped = false
+    @ObservationIgnored private var isUnseen = false
 
     public init(mac: any Surroundings, clock: any TimeKeeping = SystemClock(), yawn: pid_t = getpid()) {
         self.mac = mac; self.clock = clock
@@ -65,7 +66,15 @@ public protocol Surroundings: Sendable {
     /// Whether it waits until it is closed or answered.
     public func staysOpen(_ stays: Bool) { tell(.staysOpen(stays)) }
 
-    public func close() { tell(.closed) }
+    /// Say if nobody saw the pop-up, because something else already told them about it.
+    public func close(unseen: Bool = false) {
+        isUnseen = unseen
+        tell(.closed)
+        isUnseen = false
+    }
+
+    /// If the one about Yawn itself can't be on screen now.
+    public func putOff() { tell(.putOff) }
 
     /// The button. With one button for each agent, say whose it is. Otherwise it opens the first one's app.
     public func open(_ asker: PopUp.Asker? = nil) {
@@ -74,9 +83,9 @@ public protocol Surroundings: Sendable {
             guard let app = (asker ?? askers.first)?.app else { return close() }
             tell(.opened(app))
             mac.open(app)
-        case .yawn:
+        case .yawn(let need):
             close()
-            showSetup()
+            if case .connection(let agents) = need { showSetup(agents) } else { showSetup(nil) }
         case nil: break
         }
     }
@@ -88,7 +97,7 @@ public protocol Surroundings: Sendable {
         if popUp != rules.popUp { popUp = rules.popUp }
         timer?.cancel()
         // Last, because the answer may be more news.
-        defer { if case .yawn(let need) = before, popUp != before, rules.needIsHandled { needWasSeen(need) } }
+        defer { if case .yawn(let need) = before, popUp != before, rules.needIsHandled, !isUnseen { needWasSeen(need) } }
         guard let next = rules.nextCheck else { return }
         // If the Mac sleeps meanwhile this ends too early, and then simply waits again.
         timer = Task { [weak self, clock, wait = max(0.05, next - clock.awake)] in
