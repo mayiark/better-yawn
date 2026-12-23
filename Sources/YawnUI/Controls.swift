@@ -153,7 +153,7 @@ struct LineField: View {
     @State private var isReady = false
 
     var body: some View {
-        TextField(label, text: $text, prompt: Text(prompt).foregroundStyle(.black.opacity(0.4)))
+        TextField(label, text: $text, prompt: Text(prompt).foregroundStyle(.black.opacity(0.6)))
             .textFieldStyle(.plain)
             .labelsHidden()
             .font(.fat(13 * u, 600))
