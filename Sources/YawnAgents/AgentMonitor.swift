@@ -21,11 +21,14 @@ public struct AgentMonitor: AgentMonitoring {
     fileprivate let processes: @Sendable () -> [AgentProcess]
     /// Whether an agent's hooks can be relied on. If not, its processes are watched instead.
     fileprivate let hooksWork: @Sendable (AgentKind) -> Bool
+    /// Whether an agent tells when the user stops it. If not, a turn that is quiet for long counts as over.
+    var tellsInterrupts: @Sendable (AgentKind) -> Bool = { _ in true }
     /// Called once an hour, the first time after an hour.
     var hourly: @Sendable () -> Void = {}
 
     public init(hooks: HookInstaller) {
         self.init(paths: hooks.paths, pace: Pace(), hooksWork: { hooks.status(of: $0) == .installed }, processes: ProcessSnapshot.now)
+        tellsInterrupts = hooks.tellsInterrupts
         hourly = hooks.followClaudeCode
     }
 
@@ -92,6 +95,7 @@ private final class Watch: @unchecked Sendable {
         // An event from an agent whose hooks didn't work may mean that they do now.
         if clock.now.total - checkedHooks > 30 || (changed && hooked.count < AgentKind.allCases.count) {
             hooked = Set(AgentKind.allCases.filter(monitor.hooksWork)); checkedHooks = clock.now.total
+            tracker.silentAboutInterrupts = Set(AgentKind.allCases.filter { !monitor.tellsInterrupts($0) })
         }
         changed = false
         // Processes first: an agent seen without its newest event would look like one without hooks.

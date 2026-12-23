@@ -9,6 +9,8 @@ struct SessionTracker {
     var busyServer = 0.1
     /// Below this, a command isn't doing anything at all.
     var busyCommand = 0.001
+    /// Agents that don't tell when the user stops them in the middle of a turn.
+    var silentAboutInterrupts: Set<AgentKind> = []
 
     /// How hard a process works, averaged over about a minute, and since when it has been above or below a limit.
     private struct Load { var cpu, at: TimeInterval; var average = 0.0; var above, below: TimeInterval? }
@@ -113,12 +115,13 @@ struct SessionTracker {
                     last = ended.at
                 }
             }
+            let patience = item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
-            if running ?? 0 == 0, item.process.map({ newest[$0.pid] != session.id || quietTime($0.pid, busyAgent) > 3600 }) ?? true {
+            if running ?? 0 == 0, item.process.map({ newest[$0.pid] != session.id || quietTime($0.pid, busyAgent) > patience }) ?? true {
                 // A question stays, or its answer would be noticed late and the closed Mac might be asleep by then. A day is enough, and only while its agent runs.
                 if min(silent, clock.age(of: last)) > (session.question == nil || item.process == nil ? 2 : 24) * 3600 { continue }
                 // No event ever came to say the turn ended: Claude has none for some cases, and hooks can fail.
-                if silent > 3600 {
+                if silent > patience {
                     session.runningCommands = 0
                     if session.state == .working { session.state = .waitingForUser; session.since = clock.date(of: last) }
                 }
@@ -245,6 +248,9 @@ struct SessionTracker {
         ended[session] = (clock.now, asked, ended[session].map { $0.after == asked ? $0.times + 1 : 1 } ?? 1)
     }
 
+    /// How long an unfinished turn in which nothing happens still counts. A request to the model can take 10 minutes to answer.
+    private func patience(_ agent: AgentKind) -> TimeInterval { silentAboutInterrupts.contains(agent) ? 900 : 3600 }
+
     /// For how long a process has stayed below a limit.
     private func quietTime(_ pid: pid_t, _ share: Double) -> TimeInterval {
         loads[Limit(pid: pid, share: share)]?.below.map { now - $0 } ?? 0
@@ -253,13 +259,14 @@ struct SessionTracker {
     private mutating func measure(_ processes: [AgentProcess], _ clock: Clock) {
         now = clock.now.awake
         let commands = processes.flatMap(\.commands)
-        let all = processes.map { ($0.pid, $0.cpu, busyAgent) } + commands.flatMap { [($0.pid, $0.cpu, busyServer), ($0.pid, $0.cpu, busyCommand)] }
+        // An agent seen for the first time may have been idle for hours before Yawn was opened. It gets 5 minutes to
+        // show that it works, or each start of Yawn would give an old turn another hour.
+        let all = processes.map { ($0.pid, $0.cpu, busyAgent, now - patience($0.agent) + 300) }
+            + commands.flatMap { [($0.pid, $0.cpu, busyServer, now), ($0.pid, $0.cpu, busyCommand, now)] }
         var next: [Limit: Load] = [:]
-        for (pid, cpu, share) in all {
+        for (pid, cpu, share, quietSince) in all {
             let limit = Limit(pid: pid, share: share)
-            // An agent seen for the first time may have been idle for hours before Yawn was opened. It gets 5 minutes to
-            // show that it works, or each start of Yawn would give an old turn another hour.
-            var load = loads[limit] ?? Load(cpu: cpu, at: now, below: share == busyAgent ? now - 3300 : now)
+            var load = loads[limit] ?? Load(cpu: cpu, at: now, below: quietSince)
             let passed = now - load.at
             if passed > 0 {
                 let keep = exp(-passed / 60)

@@ -42,6 +42,23 @@ private struct Place {
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
+/// Minutes after the last event until the turn counts as over, looking every 10 s for 90 minutes. Nil if it never does.
+private func minutesUntilOver(_ names: [String], silent: Set<AgentKind> = [.claude], cpu: (Double) -> Double = { _ in 0 },
+                              commands: [AgentProcess.Command] = [], from: Int = 0) -> Int? {
+    var tracker = SessionTracker()
+    tracker.silentAboutInterrupts = silent
+    let events = names.enumerated().map { i, name in
+        AgentEvent(agent: .claude, session: "s", event: name, time: 1_000_000 + Double(i), total: 7000 + Double(i), awake: 5000 + Double(i), boot: "b", pid: 7, started: 1)
+    }
+    for t in stride(from: from * 60, through: 5400, by: 10) {
+        let time = Double(t + names.count), clock = Clock(now: Moment(time: 1_000_000 + time, total: 7000 + time, awake: 5000 + time), boot: "b")
+        let list = tracker.sessions(events: events, processes: [AgentProcess(agent: .claude, pid: 7, started: 1, cpu: cpu(time), commands: commands)],
+                                    hooked: [.claude], clock: clock)
+        if list.first?.state != .working { return t / 60 }
+    }
+    return nil
+}
+
 private let always: Set = ["UserPromptSubmit", "Notification", "Stop", "SubagentStop", "SessionEnd"]
 private let all = always.union(["PostToolBatch", "PermissionRequest", "StopFailure", "Interrupt"])
 
@@ -148,6 +165,30 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "StopFailu
         for _ in 0..<500 where !place.events.contains("Interrupt") { _ = await updates.next() }
         #expect(place.events == all)
         #expect(atFirst.withLock { $0 }?.contains("Interrupt") == false, "not at once: the app already does that when it starts")
+    }
+
+    /// Without `Interrupt` nothing says that the user pressed Esc. The Mac shouldn't stay awake for an hour then.
+    @Test func aTurnThatWasStoppedDoesNotHoldForLong() {
+        #expect(minutesUntilOver(["UserPromptSubmit"]) == 15)
+        #expect(minutesUntilOver(["UserPromptSubmit", "PostToolBatch"]) == 15)
+        #expect(minutesUntilOver(["UserPromptSubmit", "IdleReminder"]) == 0, "Claude Code says that it waits")
+        #expect(minutesUntilOver(["UserPromptSubmit"], silent: []) == 60, "as before with a newer Claude Code")
+        #expect(minutesUntilOver(["UserPromptSubmit"], from: 40) == 45, "Yawn was opened later, and 5 minutes show enough")
+    }
+
+    @Test func workIsNotTakenForStopped() {
+        #expect(minutesUntilOver(["UserPromptSubmit"], cpu: { $0 * 0.0025 }) == nil, "an answer streams in")
+        #expect(minutesUntilOver(["UserPromptSubmit"], cpu: { max(0, $0 - 600) * 0.0025 }) == nil, "the model took 10 minutes to begin")
+        #expect(minutesUntilOver(["UserPromptSubmit"], commands: [.init(pid: 9, started: 5002, cpu: 0, listens: false)]) == nil, "a command runs")
+        #expect(minutesUntilOver(["UserPromptSubmit", "ToolRequest"]) == 60, "an MCP tool may run")
+    }
+
+    @Test(arguments: [AgentVersion(2, 1, 334), AgentVersion(2, 1, 335)]) func knowsWhetherItHearsOfInterrupts(version: AgentVersion) throws {
+        let place = Place(); defer { place.remove() }
+        let hooks = try place.installer(version)
+        try hooks.install(for: .claude)
+        #expect(hooks.tellsInterrupts(.claude) == (version == AgentVersion(2, 1, 335)))
+        #expect(hooks.tellsInterrupts(.codex))
     }
 
     @Test func nothingIsAddedToSettingsWithoutYawn() throws {

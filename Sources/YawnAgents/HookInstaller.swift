@@ -102,6 +102,12 @@ public struct HookInstaller: HookInstalling {
         return fits && programIsCurrent ? .installed : .outdated
     }
 
+    /// Whether an agent tells Yawn that the user stopped it. Claude Code before 2.1.335 doesn't.
+    public func tellsInterrupts(_ agent: AgentKind) -> Bool {
+        guard agent == .claude, let text = try? read(agent) else { return true }
+        return ours(in: text, agent).contains { $0.entry.event == "Interrupt" }
+    }
+
     private var programIsCurrent: Bool {
         let wanted = try? Data(contentsOf: program), copy = try? Data(contentsOf: paths.hook)
         return copy != nil && (wanted == nil || copy == wanted)
