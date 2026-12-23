@@ -769,6 +769,42 @@ extension SessionTracker {
         try CodexPlugin.run(codex, [], home: box.paths.codex, folders: folders)
     }
 
+    @Test func readsTheVersionOfCodex() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        for (name, text, version) in [("a", "echo codex-cli 0.163.0", AgentVersion(0, 163, 0)), ("b", "echo codex-cli 0.164.0-alpha.2", AgentVersion(0, 164, 0)),
+                                      ("c", "echo hello", nil), ("d", ":", nil), ("e", "echo 0.170.0; exit 1", nil)] {
+            let codex = box.root.appending(path: name)
+            try script("#!/bin/sh\n[ \"$1\" = --version ] && \(text)\n", at: codex)
+            #expect(CodexPlugin.version(of: codex) == version, "\(text)")
+        }
+    }
+
+    @Test(.enabled(if: realCodex != nil)) func readsTheVersionOfTheRealCodex() {
+        #expect(CodexPlugin.version(of: Self.realCodex!) != nil)
+    }
+
+    /// It would never list two of the hooks, so "Trust all" would never be enough.
+    @Test func anOlderCodexIsToBeUpdatedFirst() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        var installer = box.installer
+        installer.codexVersion = { AgentVersion(0, 163, 0) }
+        #expect(throws: HookError.codexTooOld) { try installer.install(for: .codex) }
+        #expect(installer.status(of: .codex) == .notInstalled)
+        #expect(!FileManager.default.fileExists(atPath: box.config.path))
+        // One that already has the plugin, from a Yawn that didn't look.
+        try box.installer.install(for: .codex)
+        let before = try String(contentsOf: box.config, encoding: .utf8)
+        #expect(throws: HookError.codexTooOld) { try installer.install(for: .codex) }
+        #expect(try String(contentsOf: box.config, encoding: .utf8) == before)
+        installer.codexVersion = { AgentVersion(0, 164, 0) }
+        try installer.install(for: .codex)
+        #expect(installer.status(of: .codex) == .needsTrust)
+        try box.approve()
+        installer.codexVersion = { Issue.record("Codex needn't run for this"); return nil }
+        installer.refresh()
+        #expect(installer.status(of: .codex) == .installed)
+    }
+
     @Test func stopsACodexThatHangs() throws {
         let box = try Sandbox(); defer { box.remove() }
         let codex = box.root.appending(path: "codex-hangs"), start = Date()

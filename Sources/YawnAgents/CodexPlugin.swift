@@ -11,11 +11,15 @@ struct CodexPlugin: Sendable {
     struct Hook: Sendable { var event: String, matcher: String?, command: String, timeout: Int }
 
     private static let id = "yawn@yawn", version = "1.0.0"
+    /// The first with PreModelRequest and PostModelRequest. An older one skips them without a word and never lists them for
+    /// approval. Without them Yawn wouldn't notice that Codex goes on after an answer, and the Mac might sleep.
+    static let oldest = AgentVersion(0, 164, 0)
 
     let paths: AgentPaths
     let hooks: [Hook]
     /// Runs Codex's program with these arguments.
     let codex: @Sendable ([String]) throws -> Void
+    let codexVersion: @Sendable () -> AgentVersion?
     let save: @Sendable (_ new: Data, _ file: URL, _ old: Data) throws -> Void
 
     private var source: URL { paths.yawn.appending(path: "codex-plugin") }
@@ -170,6 +174,8 @@ struct CodexPlugin: Sendable {
     // MARK: Install and uninstall
 
     func install() throws {
+        if isInstalled, isCurrent, isTrusted { return }
+        if let version = codexVersion(), version < Self.oldest { throw HookError.codexTooOld }
         if isInstalled, isCurrent { return }
         let files = FileManager.default
         if files.fileExists(atPath: config.path), !files.isWritableFile(atPath: config.path) { throw HookError.readOnly(config.lastPathComponent) }
@@ -215,15 +221,27 @@ struct CodexPlugin: Sendable {
         return inside.first { FileManager.default.isExecutableFile(atPath: $0.path) } ?? agent?.command
     }
 
+    /// It prints "codex-cli 0.179.0". Runs in an empty folder, because Codex may leave files in its own even for this.
+    static func version(of program: URL) -> AgentVersion? {
+        let output = Pipe(), home = FileManager.default.temporaryDirectory.appending(path: "yawn-codex-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: home) }
+        guard (try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)) != nil,
+              (try? run(program, ["--version"], home: home, patience: 5, output: output)) != nil else { return nil }
+        try? output.fileHandleForWriting.close()
+        return String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).split(whereSeparator: \.isWhitespace)
+            .lazy.compactMap { AgentVersion($0) }.first
+    }
+
     /// `folders` is where to look for the node that a Codex from npm needs.
-    static func run(_ program: URL, _ arguments: [String], home: URL, folders: [URL] = AgentFinder().folders(), patience: TimeInterval = 20) throws {
+    static func run(_ program: URL, _ arguments: [String], home: URL, folders: [URL] = AgentFinder().folders(), patience: TimeInterval = 20,
+                    output: Pipe? = nil) throws {
         let process = Process()
         process.executableURL = program
         process.arguments = arguments
         let path = ([program.deletingLastPathComponent()] + folders).map(\.path).joined(separator: ":") + ":/usr/bin:/bin"
         process.environment = ProcessInfo.processInfo.environment.merging(["CODEX_HOME": home.path, "PATH": path]) { $1 }
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
+        process.standardOutput = output ?? FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
         for (wait, signal) in [(patience, SIGTERM), (patience + 2, SIGKILL)] {

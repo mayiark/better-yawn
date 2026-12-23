@@ -38,7 +38,7 @@ public struct HookInstaller: HookInstalling {
     /// The turn starts, carries on, waits, stops, fails, is interrupted, or the session ends.
     /// Codex runs no Stop hook when a request to the model fails, hence its two model request hooks,
     /// and no PermissionRequest hook when it asks the user a question, hence PreToolUse for that one tool.
-    /// Codex skips the ones it doesn't know.
+    /// Codex skips the ones it doesn't know. All of these are there since `CodexPlugin.oldest`.
     private static let codexEvents: [(event: String, matcher: String?)] = [
         ("UserPromptSubmit", nil), ("PreModelRequest", nil), ("PostModelRequest", nil), ("PermissionRequest", nil),
         ("PreToolUse", "^request_user_input$"), ("Stop", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil),
@@ -66,13 +66,17 @@ public struct HookInstaller: HookInstalling {
     var beforeSaving: @Sendable () -> Void = {}
     /// Which Claude Code must understand what Yawn writes. Nil if unknown.
     var claudeCode: @Sendable () -> AgentVersion? = { AgentFinder().oldestClaudeCode() }
+    /// The Codex that adds the plugin. Nil if unknown.
+    var codexVersion: @Sendable () -> AgentVersion? = { nil }
 
     /// `program` is the YawnHook inside the app.
     public init(paths: AgentPaths = .standard(), program: URL) {
+        let find = { @Sendable in CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) }
         self.init(paths: paths, program: program) { arguments in
-            guard let codex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) else { throw HookError.agentMissing(.codex) }
+            guard let codex = find() else { throw HookError.agentMissing(.codex) }
             try CodexPlugin.run(codex, arguments, home: paths.codex)
         }
+        codexVersion = { find().flatMap(CodexPlugin.version) }
     }
 
     init(paths: AgentPaths, program: URL, codex: @escaping @Sendable ([String]) throws -> Void) {
@@ -82,7 +86,7 @@ public struct HookInstaller: HookInstalling {
     /// Codex gets a plugin. The rest of this file is about Claude Code's settings.
     private var plugin: CodexPlugin {
         CodexPlugin(paths: paths, hooks: codexEntries.map { .init(event: $0.event, matcher: $0.matcher, command: $0.command, timeout: $0.timeout) },
-                    codex: codex, save: { try save($0, to: $1, replacing: $2) })
+                    codex: codex, codexVersion: codexVersion, save: { try save($0, to: $1, replacing: $2) })
     }
 
     // MARK: Status
