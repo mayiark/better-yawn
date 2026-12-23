@@ -327,7 +327,7 @@ import YawnCore
         var pressed: [String] = []
         let ask = PopUpStage.Ask { pressed.append("on") } leaveIt: { pressed.append("leave") }
         ask.buttons.forEach { $0.press() }
-        #expect(ask.text == "Sleep is turned off on this Mac, so it stays awake." && ask.buttons.map(\.title) == ["Turn sleep back on", "Leave it"])
+        #expect(ask.text == "Sleep is turned off on this Mac, so it stays awake" && ask.buttons.map(\.title) == ["Turn sleep back on", "Leave it"])
         #expect(pressed == ["on", "leave"])
     }
 

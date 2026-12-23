@@ -35,7 +35,7 @@ import YawnCore
                       // In the order the words name them.
                       buttons: AgentKind.allCases.flatMap { agent in shown.filter { $0.agent == agent } }.map { asker in
                           .init(title: "Open \(asker.app?.name ?? "")") { open(asker) }
-                      }, width: isMixed ? 416 : 318)
+                      }, width: isMixed ? 416 : agents.first == .claude ? 330 : 318)      // the longer name would touch the pillow
         }
 
         /// It worked before, so "fully set up" would sound as if the user had forgotten something.
