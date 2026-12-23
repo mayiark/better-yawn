@@ -22,6 +22,12 @@ The server, the counter and the website also need Cloudflare's own test program,
     node --test counter/test/counter.test.mjs
     node --test website/test/website.test.mjs
 
+If you change something in `scripts/`:
+
+    scripts/make-release.sh --test && scripts/test-check-app.sh .build/package/Yawn.app
+    scripts/test-sign-update.sh
+    scripts/test-install.sh
+
 GitHub runs all of these on pull requests, except the tests that need Codex.
 
 ## Folders
@@ -31,7 +37,7 @@ GitHub runs all of these on pull requests, except the tests that need Codex.
 - `Sources/YawnAgents`: whether Claude Code or Codex is working. `Sources/YawnHook`: the small command they run to tell Yawn.
 - `Sources/YawnPower`: keeps the Mac awake or lets it sleep. `Sources/YawnHelper`: the part of it that runs as root.
 - `Sources/YawnMac`: lid, battery and heat.
-- `Sources/YawnCrash`: opens Yawn again after a crash.
+- `Sources/YawnCrash`: notices a crash, so that Yawn can be opened again.
 - `Sources/YawnLink`: the connection to the server. `relay/`: the server. [docs/relay-protocol.md](docs/relay-protocol.md) says how they talk.
 - `counter/`: a second server, which counts how many Macs use Yawn.
 - `iphone/`: the iPhone shortcut. `website/`: the website. `design/`: the logo and pictures for installing. `scripts/`: packing, installing and releasing.
