@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { brotliDecompressSync } from "node:zlib";
 
 const site = fileURLToPath(new URL("..", import.meta.url));
 const wrangler = path.join(site, "../relay/node_modules/.bin/wrangler");
@@ -34,7 +35,7 @@ after(async () => {
 });
 
 test("the page and a plain 404, both with the security headers", async () => {
-  for (const [at, status] of [["/", 200], ["/nope", 404], ["/_headers", 404], ["/install", 200]]) {
+  for (const [at, status] of [["/", 200], ["/nope", 404], ["/_headers", 404], ["/install", 200], ["/round.woff2", 200], ["/OFL.txt", 200]]) {
     const r = await fetch(url + at);
     assert.equal(r.status, status, at);
     const policy = r.headers.get("content-security-policy");
@@ -44,6 +45,20 @@ test("the page and a plain 404, both with the security headers", async () => {
     assert.match(r.headers.get("cache-control"), /^public, max-age=0, must-revalidate, no-transform$/);
     assert.equal(r.headers.get("set-cookie"), null);
   }
+});
+test("the font has every letter the page shows in it", async () => {
+  const html = await (await fetch(url + "/")).text();
+  const font = await fetch(url + "/round.woff2");
+  assert.equal(font.headers.get("content-type"), "font/woff2");
+  assert.match(font.headers.get("content-security-policy"), /; font-src 'self';/);
+  const has = lettersIn(Buffer.from(await font.arrayBuffer()));
+  const shown = html.replace(/^[^]*<body>/, "").replace(/<(script|code)\b[^]*?<\/\1>/g, "").replace(/<[^>]*>/g, "").replaceAll("&nbsp;", "\u00a0");
+  const later = [...html.matchAll(/textContent = "(.*?)"/g)].map((found) => found[1]).join("");
+  assert.match(shown, /Vibe code/);
+  assert.match(later, /Copied/);
+  assert.doesNotMatch(shown, /&\w+;/);                   // another one like &nbsp; would have to be read here too
+  const missing = [...new Set(shown + later)].filter((letter) => letter !== "\n" && !has.has(letter));
+  assert.deepEqual(missing, [], "add these to website/make-font.sh and run it");
 });
 test("the install line gets the whole script, with and without -L", () => {
   for (const flags of ["-fsSL", "-fsS"]) {
@@ -88,3 +103,29 @@ cp "${lab}/$from" "$2" 2>/dev/null || exit 22
   assert.equal(check(path.join(lab, "release")).status, 0);
   assert.equal(check(path.join(lab, "website")).status, 1);
 });
+
+// The letters in a .woff2 file: its list of tables, then the table "cmap" in the unpacked rest.
+function lettersIn(file) {
+  let at = 48, start = 0, cmap;
+  const number = () => { let n = 0, byte; do { byte = file[at++]; n = n * 128 + (byte & 127); } while (byte & 128); return n; };
+  for (let left = file.readUInt16BE(12); left; left--) {
+    const flags = file[at++], name = flags & 63, version = flags >> 6;
+    if (name === 63) at += 4;
+    let size = number();
+    if (name === 10 || name === 11 ? version === 0 : version !== 0) size = number();  // glyf and loca are the other way round
+    if (name === 0) cmap = start;
+    start += size;
+  }
+  const table = brotliDecompressSync(file.subarray(at, at + file.readUInt32BE(20))).subarray(cmap);
+  const letters = new Set();
+  for (let i = 0; i < table.readUInt16BE(2); i++) {
+    const part = table.subarray(table.readUInt32BE(8 + 8 * i));
+    if (part.readUInt16BE(0) !== 4) continue;            // the kind for letters up to U+FFFF
+    const parts = part.readUInt16BE(6) / 2;
+    for (let p = 0; p < parts; p++) {
+      const end = part.readUInt16BE(14 + 2 * p), first = part.readUInt16BE(16 + 2 * parts + 2 * p);
+      for (let code = first; code <= end && code < 0xffff; code++) letters.add(String.fromCharCode(code));
+    }
+  }
+  return letters;
+}
