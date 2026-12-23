@@ -9,7 +9,7 @@ public enum PhoneEvent: Equatable, Sendable {
     case connected(Bool)
 }
 
-/// What the Mac tells the iPhone. Nothing else ever leaves the Mac.
+/// All that the Mac ever tells the iPhone.
 public struct PhoneReply: Codable, Equatable, Sendable {
     public var awake = true
     public var battery: Int
