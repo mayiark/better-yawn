@@ -75,6 +75,7 @@ The relay never sends anything unprompted, because any packet can wake the Mac. 
 
 The Mac ignores a message unless the type is allowed, the proof matches, `ts` is within 60 s and the nonce is new.
 After a wake its clock may be briefly wrong, so it judges `ts` against `forwarded` as well as its own clock and accepts if either is within 60 s.
+Right after pairing, or if it lost what it had saved, the Mac has no newest `ts` to compare with yet, so only its own clock counts. If that is more than a minute fast then, it ignores every press until its clock is right.
 `forwarded` comes from the relay and could be a lie, so the Mac also keeps the newest `ts` it has accepted. It refuses any message 60 s or more older than that, and any nonce it has already seen within that minute. Both must survive a restart of the app. The relay may send the same message twice, so a repeat is normal: for a minute the Mac gives an exact repeat the same answer again, without counting it as another wake. After that it ignores it. One limit remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
 The Mac may send at most 20 messages a minute; the relay closes a connection that sends more (code 4008). An error page that isn't JSON must be treated as "try again later", waiting longer each time.
 
