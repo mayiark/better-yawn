@@ -10,6 +10,7 @@ struct SetupView: View {
 
     static let size = CGSize(width: 760, height: 500)
     static let column = 318.0
+    static let sharing = "Yawn shares your MacBook model and the Yawn version once a day. You can turn this off in Settings."
     static let approve = "Approve Yawn in Codex so it can tell when Codex is working."
 
     @Environment(\.accessibilityReduceMotion) private var still
@@ -96,7 +97,12 @@ struct SetupView: View {
             title("Vibe code anywhere, anytime", 50, line: 49, tracking: -1)
             text("Yawn keeps your Mac awake with the lid closed while Claude Code or Codex is working.")
             buttons {
-                main("Set up Yawn") { flow.start() }.onHover { peek = $0 }
+                main("Set up Yawn") { flow.begin() }.onHover { peek = $0 }
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if flow.controller.sharesModel != nil {
+                Lines(Self.sharing, 13, 600, line: 17, width: 290).fixedSize().offset(y: 92).modifier(Arriving(3))
             }
         }
     }

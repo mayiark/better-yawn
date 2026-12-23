@@ -4,6 +4,7 @@ import YawnCore
 struct SettingsView: View {
     let controller: any YawnControlling
 
+    static let sharing = "Once a day, Yawn sends your MacBook model and the Yawn version, so we know how many people use it."
     /// The helper stops at 10% whatever the charger does.
     static let limits = "The battery limit counts when unplugged. At 10%, your Mac may sleep even on the charger."
 
@@ -99,6 +100,10 @@ struct SettingsView: View {
                 switched("Update Yawn automatically", Binding { updates } set: { controller.updatesItself = $0 })
             } else if controller.accountCannotUpdate {
                 Lines("Yawn can’t update itself from this account.", 13, 600, line: 17, width: column)
+            }
+            if let shares = controller.sharesModel {
+                switched("Share my MacBook model", Binding { shares } set: { controller.sharesModel = $0 })
+                Lines(Self.sharing, 13, 600, line: 17, width: column).padding(.top, 1)
             }
             Group {
                 heading("Let it sleep anyway when", 22).padding(EdgeInsets(top: 15, leading: 0, bottom: 2, trailing: 0))

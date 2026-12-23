@@ -10,6 +10,7 @@ extension Pieces {
             agents: story, hooks: DemoHooks(), installedAgents: { [.claude: .app, .codex: .app] }, sensors: story, blocker: DemoBlocker(story: story),
             phone: (DemoPhone(), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
             login: DemoLoginItem(), updates: DemoUpdates(),
+            shareModel: { print("Demo: would send the Mac's model\($0 ? ", for the first time" : "")"); return true },
             folder: FileManager.default.temporaryDirectory.appending(path: "yawn-demo-\(UUID().uuidString)"),
             sleepIsOff: { false },
             open: { print("Demo: would open \($0)") },

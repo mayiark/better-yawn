@@ -32,6 +32,15 @@ import YawnCore
         #expect(try Shots.render(SettingsView(controller: fake), .light).height > without, "says why instead")
     }
 
+    @Test func theTelemetrySwitchIsHiddenIfNothingIsEverSent() throws {
+        let fake = FakeController()
+        #expect(!Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.sharing })
+        for state in [true, false] {
+            fake.sharesModel = state
+            #expect(Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.sharing })
+        }
+    }
+
     @Test func aSmallScreenScrollsInsteadOfCuttingOff() throws {
         let view = SettingsView(controller: FakeController(), tallest: 500).environment(\.textScale, 1.3)
         #expect(NSHostingView(rootView: view).fittingSize.height == 500)

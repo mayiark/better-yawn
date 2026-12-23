@@ -38,6 +38,23 @@ import YawnCore
         #expect(fake.finished)
     }
 
+    /// Nothing may be sent before someone read that and pressed the button.
+    @Test func theFirstScreenSaysWhatIsSent() throws {
+        let fake = fake(), flow = SetupFlow(controller: fake, pace: quick)
+        func says() -> Bool { Accessible.elements(SetupView(flow: flow, settled: true) {}).contains { $0.label == SetupView.sharing } }
+        #expect(!says(), "nothing is ever sent")
+        fake.sharesModel = true
+        #expect(says())
+        #expect(!fake.begun)
+        flow.begin()
+        #expect(fake.begun && flow.page == .password)
+        #expect(!says())
+        // Coming back later skips the first screen.
+        let later = self.fake(), again = SetupFlow(controller: later, pace: quick)
+        again.start()
+        #expect(!later.begun)
+    }
+
     @Test func cancellingGoesOnAndTheEndOffersItAgain() async throws {
         let fake = fake()
         fake.results[.keepAwake] = [.needsYou("Later."), .needsYou("Later."), .failed("No."), .done]

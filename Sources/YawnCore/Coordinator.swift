@@ -46,6 +46,21 @@ public struct SystemClock: TimeKeeping {
         set { saved.loginItemWasSet = newValue }
     }
 
+    /// Whether the user pressed the button on setup's first screen while that said what Yawn sends. Nothing is sent before.
+    public var setupWasBegun: Bool {
+        get { saved.setupWasBegun }
+        set { saved.setupWasBegun = newValue }
+    }
+
+    /// The day this Mac's model was last sent, counted from 1970 in UTC. Only nil if it surely never was.
+    public var lastShared: Int? {
+        get { saved.lastShared }
+        set { saved.lastShared = newValue }
+    }
+
+    /// Whether the last change reached the disk.
+    public var isSaved: Bool { problems[.saving] == nil }
+
     /// Whether the user reached the end of setup, perhaps after skipping steps.
     public var setupWasFinished: Bool {
         get { saved.setupWasFinished }
@@ -150,7 +165,9 @@ public struct SystemClock: TimeKeeping {
                 clock: any TimeKeeping = SystemClock(), file: URL = Coordinator.defaultFile) {
         self.agents = agents; self.phone = phone; self.sensors = sensors; self.blocker = blocker
         self.clock = clock; self.file = file
-        var saved = (try? Data(contentsOf: file)).map(Saved.init) ?? Saved()
+        // A file that is there but can't be read counts as damaged.
+        let data = try? Data(contentsOf: file)
+        var saved = data == nil && !FileManager.default.fileExists(atPath: file.path) ? Saved() : Saved(data ?? Data())
         // The Mac slept or restarted while Yawn wasn't there. Why it slept the time before is old news.
         if abs(clock.timeAsleep - saved.asleep) > 1 { saved.lastSleep = nil }
         self.saved = saved
@@ -554,8 +571,11 @@ public struct SystemClock: TimeKeeping {
         /// When the iPhone was last used.
         var pressed: Date?
         var loginItemWasSet = false
+        var setupWasBegun = false
         var setupWasFinished = false
+        var lastShared: Int?
         var stepsThatWorked: Set<String> = []
+        private static let unknownDay = 0
 
         init() {}
 
@@ -566,6 +586,8 @@ public struct SystemClock: TimeKeeping {
             asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
+            setupWasBegun = (try? saved.decode(Bool.self, forKey: .setupWasBegun)) ?? false
+            if saved.contains(.lastShared) { lastShared = (try? saved.decode(Int.self, forKey: .lastShared)) ?? Self.unknownDay }
             setupWasFinished = (try? saved.decode(Bool.self, forKey: .setupWasFinished)) ?? false
             stepsThatWorked = (try? saved.decode(Set<String>.self, forKey: .stepsThatWorked)) ?? []
             loginItemWasSet = (try? saved.decode(Bool.self, forKey: .loginItemWasSet)) ?? false
@@ -583,6 +605,8 @@ public struct SystemClock: TimeKeeping {
             let found = Data("{\(whole.values.joined(separator: ","))}".utf8)
             if let saved = try? JSONDecoder().decode(Saved.self, from: found) { self = saved }
             if let found = try? JSONDecoder().decode(YawnSettings.self, from: found) { settings = found }
+            if whole["sharesModel"] == nil { settings.sharesModel = false }     // it may have been off
+            if lastShared == nil { lastShared = Self.unknownDay }               // or this Mac might count as new again
         }
     }
 

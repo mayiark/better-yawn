@@ -106,6 +106,12 @@ import YawnCore
 
     // MARK: - What the buttons do
 
+    /// The button on the first screen.
+    func begin() {
+        controller.beginSetup()
+        start()
+    }
+
     func start() {
         closed = false
         if isPhoneAgain { watch(); return go(to: isDone(.keepAwake) ? .phone : .password) }

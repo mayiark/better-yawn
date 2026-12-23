@@ -103,6 +103,8 @@ public struct YawnSettings: Codable, Equatable, Sendable {
     public var popsUp = true
     /// Whether the iPhone may wake this Mac. Off means there is no connection at all.
     public var wakesFromPhone = true
+    /// Whether Yawn sends this Mac's model and its own version once a day. See Telemetry.swift.
+    public var sharesModel = true
     public init() {}
 }
 
@@ -119,6 +121,7 @@ extension YawnSettings {
         if saved.contains(.enabled) { enabled = (try? saved.decode(Bool.self, forKey: .enabled)) ?? false }
         // Never connect to a server against someone's wish.
         if saved.contains(.wakesFromPhone) { wakesFromPhone = (try? saved.decode(Bool.self, forKey: .wakesFromPhone)) ?? false }
+        if saved.contains(.sharesModel) { sharesModel = (try? saved.decode(Bool.self, forKey: .sharesModel)) ?? false }
         popsUp = (try? saved.decode(Bool.self, forKey: .popsUp)) ?? true
         batteryFloor = read(.batteryFloor, 1...100, or: batteryFloor)
         heatLimit = read(.heatLimit, .warm ... .critical, or: heatLimit)
@@ -202,6 +205,8 @@ public enum PhoneTrouble: Sendable {
     var updatesItself: Bool? { get set }
     /// Yawn would install new versions of itself, but this account may not change the app.
     var accountCannotUpdate: Bool { get }
+    /// Whether Yawn sends this Mac's model once a day. Nil if this copy never does.
+    var sharesModel: Bool? { get set }
     var steps: [SetupStep: StepState] { get }
     /// The link behind the iPhone QR code, once there is one.
     var phoneLink: URL? { get }
@@ -219,6 +224,8 @@ public enum PhoneTrouble: Sendable {
     func setUpPhoneAgain(newKey: Bool)
     /// For after `setUpPhoneAgain`, when the step is no longer shown.
     func closePhoneStep()
+    /// The user pressed "Set up Yawn" on the first screen, which says what Yawn sends.
+    func beginSetup()
     func run(_ step: SetupStep) async
     /// The user reached the end of setup, perhaps after skipping steps.
     func finishSetup()

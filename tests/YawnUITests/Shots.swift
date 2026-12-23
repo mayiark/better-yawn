@@ -12,7 +12,7 @@ import YawnCore
     struct Moment { var picture: String, view: AnyView }
 
     static func setup(_ page: SetupFlow.Page, _ steps: [SetupStep: StepState] = [:], looksAway: Bool = false, movesOn: Bool = false,
-                      taken: Bool = false, inTerminal: Bool = false, isAdmin: Bool = true, scale: Double = 1) -> AnyView {
+                      taken: Bool = false, inTerminal: Bool = false, isAdmin: Bool = true, shares: Bool? = nil, scale: Double = 1) -> AnyView {
         let order: [SetupFlow.Page] = [.password, .agents, .phone]
         var all: [SetupStep: StepState] = [:]
         let before = Set(order.prefix { $0 != page })
@@ -23,6 +23,7 @@ import YawnCore
         let fake = FakeController(steps: all.merging(steps) { $1 }, phoneLink: FakeController.link)
         fake.phoneIsTaken = taken
         fake.codexIsInTerminal = inTerminal
+        fake.sharesModel = shares
         let flow = SetupFlow(controller: fake, page: page)
         flow.isAdmin = isAdmin
         flow.showForPicture(looksAway: looksAway, movesOn: movesOn, stars: movesOn ? before.union([page]) : before)
@@ -35,6 +36,7 @@ import YawnCore
         let everything: [SetupStep: StepState] = [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done]
         return [
             Moment(picture: "welcome", view: setup(.welcome, scale: scale)),
+            Moment(picture: "welcomeshares", view: setup(.welcome, shares: true, scale: scale)),
             Moment(picture: "password", view: setup(.password, scale: scale)),
             Moment(picture: "typing", view: setup(.password, looksAway: true, scale: scale)),
             Moment(picture: "allowed", view: setup(.password, [.keepAwake: .done], movesOn: true, scale: scale)),
@@ -75,6 +77,15 @@ import YawnCore
         return AnyView(SettingsView(controller: fake))
     }
 
+    /// Every row there can be.
+    static var settingsWithAll: AnyView {
+        let fake = FakeController(steps: [.phone: .done])
+        fake.phoneIsPaired = true
+        fake.updatesItself = true
+        fake.sharesModel = true
+        return AnyView(SettingsView(controller: fake))
+    }
+
     static func leaving(_ removal: Removal) -> AnyView {
         let fake = FakeController()
         fake.removal = removal
@@ -98,6 +109,7 @@ import YawnCore
             Shot(name: "Settings", view: AnyView(SettingsView(controller: FakeController()))),
             Shot(name: "Settings: iPhone", view: settingsWithPhone),
             Shot(name: "Settings: iPhone trouble", view: settingsWithTrouble),
+            Shot(name: "Settings: everything", view: settingsWithAll),
             Shot(name: "Settings: removing", view: AnyView(SettingsView(controller: FakeController(), asking: true))),
             Shot(name: "Settings: something left", view: leaving(.left(["Delete the Wake Mac shortcut on your iPhone."]))),
         ]
@@ -137,6 +149,7 @@ import YawnCore
         }
         try write(render(SettingsView(controller: FakeController()).environment(\.textScale, 1.3), .light), "Settings-large", to: folder)
         try write(render(settingsWithPhone.environment(\.textScale, 1.3), .light), "Settings iPhone-large", to: folder)
+        try write(render(settingsWithAll.environment(\.textScale, 1.3), .light), "Settings everything-large", to: folder)
         for moment in moments(scale: 1.3) { try write(render(moment.view, .light), moment.picture + "-large", to: folder) }
     }
 }

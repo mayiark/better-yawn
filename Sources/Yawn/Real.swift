@@ -10,6 +10,8 @@ enum Config {
     /// Both are needed before "Wake from iPhone" can be offered. Until then its setup step doesn't show.
     static let relay: URL? = nil
     static let shortcut: URL? = nil
+    /// Counts how many Macs use Yawn, see counter/. Without it nothing is sent, and nothing on the screens mentions it.
+    static let counter: URL? = nil
 }
 
 enum SavedFiles {
@@ -40,6 +42,7 @@ extension Pieces {
             phone: phone.map { ($0.link, $0.shortcut) },
             login: RealLoginItem(),
             updates: updates(at: Bundle.main.bundlePath, realUpdates),
+            shareModel: UsageSender(to: Config.counter, version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?.send,
             isInUse: { HelperSleepBlocker.isAskingForPassword || isInUse(keyWindow: NSApp.keyWindow, windows: NSApp.windows) },
             folder: SavedFiles.folder,
             sleepIsOff: { MacSensor.sleepIsOff() },

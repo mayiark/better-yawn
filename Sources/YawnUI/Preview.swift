@@ -9,6 +9,7 @@ import YawnCore
     var opensAtLogin = true
     var updatesItself: Bool?
     var accountCannotUpdate = false
+    var sharesModel: Bool?
     var steps: [SetupStep: StepState]
     var phoneLink: URL?
     var phoneIsPaired = false
@@ -20,6 +21,7 @@ import YawnCore
     var delay = Duration.seconds(1)
     private(set) var ran: [SetupStep] = []
     private(set) var helped: [SetupStep] = []
+    private(set) var begun = false
     private(set) var finished = false
 
     static let link = URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!
@@ -46,6 +48,7 @@ import YawnCore
     var removingNeedsPassword = true
     func remove() async { removal = .left(["Delete the Wake Mac shortcut on your iPhone."]) }
     func finishRemoving() {}
+    func beginSetup() { begun = true }
     func finishSetup() { finished = true }
     func replaceOtherMac() { phoneIsTaken = false }
     private(set) var newKeys: [Bool] = []

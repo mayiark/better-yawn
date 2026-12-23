@@ -1092,8 +1092,17 @@ private struct FakeSensors: MacSensing {
         let w = await World(file: file)
         var expected = YawnSettings()
         expected.enabled = false; expected.batteryFloor = 35
-        #expect(YawnSettings().popsUp && YawnSettings().wakesFromPhone, "on unless turned off")
+        expected.sharesModel = text.hasSuffix("}")      // off if it may have been turned off
+        #expect(YawnSettings().popsUp && YawnSettings().wakesFromPhone && YawnSettings().sharesModel, "on unless turned off")
         #expect(w.yawn.settings == expected)
+    }
+
+    /// Never sends anything against someone's wish.
+    @Test func aBrokenSwitchCountsAsOff() throws {
+        for value in ["null", "1", #""on""#] {
+            let settings = try JSONDecoder().decode(YawnSettings.self, from: Data(#"{"sharesModel":\#(value),"wakesFromPhone":\#(value)}"#.utf8))
+            #expect(!settings.sharesModel && !settings.wakesFromPhone)
+        }
     }
 
     @Test(arguments: [true, false]) func aSleepWithoutYawnMakesTheReasonOldNews(restarts: Bool) async {
