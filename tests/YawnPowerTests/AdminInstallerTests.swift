@@ -243,27 +243,43 @@ import Testing
         #expect(calls.last == "bootstrap")                  // the helper is back and keeps trying
     }
 
+    // The next two run in processes of their own, because AppleScript can stop the main thread's run loop later. That would
+    // end all tests in the middle, and it would look as if they had passed. 7 is only reached at the end.
+
     /// The same AppleScript the password window uses, minus the words that show the window.
-    @MainActor @Test func appleScriptCarriesTheScriptUnchanged() throws {
-        defer { clean() }
-        try PasswordWindow.execute(PasswordWindow.source(try #require(script.install(hash: hash)), explaining: nil))
-        #expect(files.areIntact())
-        #expect(throws: HelperError.unsafeFolder) { try PasswordWindow.execute(PasswordWindow.source("exit 10", explaining: nil)) }
+    @Test func appleScriptCarriesTheScriptUnchanged() async {
+        clean()
+        await #expect(processExitsWith: .exitCode(7)) {
+            try await MainActor.run {
+                let one = try AdminScriptTests()
+                defer { one.clean() }
+                try PasswordWindow.execute(PasswordWindow.source(try #require(one.script.install(hash: one.hash)), explaining: nil))
+                #expect(one.files.areIntact())
+                #expect(throws: HelperError.unsafeFolder) { try PasswordWindow.execute(PasswordWindow.source("exit 10", explaining: nil)) }
+            }
+            exit(7)
+        }
     }
 
     /// The shell AppleScript starts would run these as commands before reading a word of the script.
-    @MainActor @Test func theShellNeverSeesTheAppsEnvironment() throws {
-        defer { clean() }
-        let trap = top + "/trap", seen = top + "/seen"
-        let bad = ["SHELLOPTS": "xtrace", "PS4": "$(/usr/bin/touch '\(trap)')", "BASH_ENV": trap, "ENV": trap, "IFS": "/",
-                   "BASH_FUNC_true%%": "() { /usr/bin/touch '\(trap)'; }", "DYLD_YAWN_TEST": "x"]
-        for (name, value) in bad { setenv(name, value, 1) }
-        defer { for name in bad.keys { unsetenv(name) } }
-        try PasswordWindow.execute(PasswordWindow.source("true; /usr/bin/env > '\(seen)'", explaining: nil))
-        #expect(!isPresent(trap))
-        let names = try String(contentsOfFile: seen, encoding: .utf8).split(separator: "\n").map { $0.prefix { $0 != "=" } }
-        #expect(Set(names).isSubset(of: ["PWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"]))
-        #expect(getenv("PS4") != nil)                       // the app gets its own back
+    @Test func theShellNeverSeesTheAppsEnvironment() async {
+        clean()
+        await #expect(processExitsWith: .exitCode(7)) {
+            try await MainActor.run {
+                let one = try AdminScriptTests()
+                defer { one.clean() }
+                let trap = one.top + "/trap", seen = one.top + "/seen"
+                let bad = ["SHELLOPTS": "xtrace", "PS4": "$(/usr/bin/touch '\(trap)')", "BASH_ENV": trap, "ENV": trap, "IFS": "/",
+                           "BASH_FUNC_true%%": "() { /usr/bin/touch '\(trap)'; }", "DYLD_YAWN_TEST": "x"]
+                for (name, value) in bad { setenv(name, value, 1) }
+                try PasswordWindow.execute(PasswordWindow.source("true; /usr/bin/env > '\(seen)'", explaining: nil))
+                #expect(!isPresent(trap))
+                let names = try String(contentsOfFile: seen, encoding: .utf8).split(separator: "\n").map { $0.prefix { $0 != "=" } }
+                #expect(Set(names).isSubset(of: ["PWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"]))
+                #expect(getenv("PS4") != nil)                       // the app gets its own back
+            }
+            exit(7)
+        }
     }
 
     @Test func wrongPasswordsMeanNotNow() {
