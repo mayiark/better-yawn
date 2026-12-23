@@ -83,10 +83,19 @@ final class LocalRelay: @unchecked Sendable {
         const flooding = tls.createServer(identity, (client) => { client.on("error", () => {}); client.write(Buffer.alloc(100_000_000)); });
         flooding.on("tlsClientError", () => {});
         secure.on("tlsClientError", () => {});
-        const listen = (server) => new Promise((done) => server.listen(0, "127.0.0.1", () => done(server.address().port)));
-        plain.once("listening", () => plain6.listen(plain.address().port, "::1"));
-        const ready6 = new Promise((done) => plain6.once("listening", done));
-        console.log(await listen(plain) + " " + await listen(secure) + " " + await listen(flooding) + (await ready6, ""));
+        const listen = (server, port = 0, address = "127.0.0.1") => new Promise((done, failed) => {
+          server.once("error", failed).listen(port, address, () => { server.off("error", failed); done(server.address().port); });
+        });
+        // Both have the same port. Something else may already use the one that macOS found for IPv4, then it takes another.
+        let port = 0;
+        while (!port) {
+          const found = await listen(plain);
+          try { port = await listen(plain6, found, "::1"); } catch (error) {
+            if (error.code !== "EADDRINUSE") throw error;
+            await new Promise((done) => plain.close(done));
+          }
+        }
+        console.log(port + " " + await listen(secure) + " " + await listen(flooding));
         const lines = readline.createInterface({ input: process.stdin });
         const run = (line) => {
           if (line === "freeze") for (const p of pairs) { p.frozen = true; p.client.unpipe(); p.client.resume(); }
