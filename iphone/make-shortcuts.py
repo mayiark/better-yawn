@@ -3,20 +3,34 @@
 
     python3 make-shortcuts.py            writes unsigned files to build/
     python3 make-shortcuts.py --sign     also signs them, which a phone needs before it can add them
+    python3 make-shortcuts.py --template FILE
 
     Wake Mac             the button. On iOS 27 it also runs by itself when Claude or ChatGPT is opened
     Yawn Phone Check     tests the steps on a real iPhone, without a server or a Mac
 
-No address or key is built in: they are read from yawn-pairing.json when the shortcut runs.
+No address or key is built into those two: they are read from yawn-pairing.json when the shortcut runs.
+
+The template is a Wake Mac that has them inside, but with other words in their place. It comes with the app.
+Sources/YawnLink/OwnShortcut.swift puts the real ones in, and macOS signs the result on the user's own Mac.
 """
 import plistlib
 import subprocess
 import sys
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 SLOT = "\ufffc"  # stands for a variable inside a text
+
+# What the app replaces. A text with variables counts where they are, so whatever stands before one, the key and the pass,
+# must be as long as the real thing. The others may have any length.
+PLACES = {"url": "https://yawn-server.invalid", "key": "yawn-key-".ljust(64, "x"), "pass": "yawn-pass-".ljust(64, "x"),
+          "until": ["yawn-time-1", "yawn-time-2"]}
+
+# After the first press, Wake Mac opens its own page, where the switch for the automation is. If that turns out not to work
+# on iPhones, turn this off and `iPhoneOpensThePage` in Sources/YawnUI/SetupFlow.swift too.
+OPENS_ITS_PAGE = True
 
 # --- What the phone says. One place, so the words are easy to change. ---
 
@@ -26,6 +40,7 @@ BAD_CLOCK = "This iPhone's clock is wrong. Turn on Set Automatically in Settings
 NO_SERVER = "Yawn's server isn't answering right now. Try again in a minute."
 BAD_REPLY = ("An answer came back, but it may not be from your Mac, so it was ignored. Your Mac may still be asleep. "
              "Try again in a minute.")
+ON_A_MAC = "Open the Shortcuts app on your iPhone and tap Wake Mac there."
 TOO_MANY = "Too many tries in a short time. Wait a minute, then try again. After very many tries it can take up to an hour."
 
 ERRORS = {
@@ -254,37 +269,60 @@ def show_status(s, body):
           WFAlertActionMessage=text("Battery ", battery, "%", charging, ". ", named("Rest")))
 
 
-def wake_mac(name):
-    """Whatever can wait comes after the request, because every step before it keeps the Mac asleep a little longer."""
+def wake_mac(name, inside=None):
+    """Whatever can wait comes after the request, because every step before it keeps the Mac asleep a little longer.
+    `inside` holds url, key and pass. With them nothing is read from iCloud Drive. Its `until` holds the first 7 digits of
+    the times, so 1000 s each, at which this Wake Mac still counts as new."""
     s = Shortcut(name)
-    s.note("Press it to wake your Mac. If its automation is on, opening Claude or ChatGPT wakes your Mac too.\n\n"
-           "It reads yawn-pairing.json, which Yawn on your Mac saved in the Shortcuts folder in iCloud Drive.\n\n"
+    s.note("Press it to wake your Mac. If its automation is on, opening Claude or ChatGPT wakes your Mac too.\n\n" +
+           ("The key to your Mac is in here, so don't share this shortcut.\n\n" if inside else
+            "It reads yawn-pairing.json, which Yawn on your Mac saved in the Shortcuts folder in iCloud Drive.\n\n") +
            "On iOS 26 and older you can make the automation yourself: have it run Wake Mac with any text as input, "
            "and it stays quiet.")
-    pairing = pairing_file(s)
-    with s.when(pairing, "has value") as has_file:
-        url, key, relay_pass, region, lane = (s.lookup(k, pairing, k) for k in ("url", "key", "pass", "region", "lane"))
-        good = s.match("Good pairing", s.write("All of it", url, "\n", key, "\n", relay_pass, "\n", region, "\n", lane),
-                       r"^https://[A-Za-z0-9.:-]+\n[0-9a-f]{64}\n[0-9a-f]{64}\n(%s)?\n[a-z0-9-]{1,32}$" % "|".join(REGIONS))
-        with s.when(good, "has value") as is_good:
-            read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
-            with s.when(named("Time"), "has value") as has_time:
-                send_wake(s, url, key, relay_pass, region, lane)
-                has_time.otherwise()
-                s.set_text("Problem", BAD_CLOCK)
-            is_good.otherwise()
-            s.set_text("Problem", NOT_PAIRED)
-        has_file.otherwise()
-        s.set_text("Problem", NOT_PAIRED)
-
     # Both are empty when someone presses the button. Asking for the app itself then stops the shortcut with an error,
     # because no app was opened. Inside a text it's just empty.
+    started = s.write("Started by", "Started by:", OPENED_APP, SHORTCUT_INPUT)
+    on_a_mac = lambda: s.match("On a Mac", s.make("Model", "getdevicedetails", WFDeviceDetail="Device Model"), "Mac")
+    if inside:
+        read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
+        new = s.match("Still new", named("Time"), "^(%s)" % "|".join(inside["until"]))
+    with s.when(started, "is not", "Started by:") as automatic:
+        # Opening Claude on a Mac starts the automation there too, and must not look like the iPhone.
+        with s.when(on_a_mac(), "has value"):
+            s.add("exit")
+        if inside:
+            automatic.otherwise()
+            # Setup waits for the first press from the iPhone, but was just in Shortcuts on the Mac.
+            with s.when(new, "has value"):
+                with s.when(on_a_mac(), "has value"):
+                    s.add("alert", WFAlertActionTitle=name, WFAlertActionMessage=ON_A_MAC, WFAlertActionCancelButtonShown=False)
+                    s.add("exit")
+
+    if inside:
+        send_if_timed(s, inside["url"], inside["key"], inside["pass"], "", "main")
+    else:
+        pairing = pairing_file(s)
+        with s.when(pairing, "has value") as has_file:
+            url, key, relay_pass, region, lane = (s.lookup(k, pairing, k) for k in ("url", "key", "pass", "region", "lane"))
+            good = s.match("Good pairing", s.write("All of it", url, "\n", key, "\n", relay_pass, "\n", region, "\n", lane),
+                           r"^https://[A-Za-z0-9.:-]+\n[0-9a-f]{64}\n[0-9a-f]{64}\n(%s)?\n[a-z0-9-]{1,32}$" % "|".join(REGIONS))
+            with s.when(good, "has value") as is_good:
+                read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
+                send_if_timed(s, url, key, relay_pass, region, lane)
+                is_good.otherwise()
+                s.set_text("Problem", NOT_PAIRED)
+            has_file.otherwise()
+            s.set_text("Problem", NOT_PAIRED)
+
     s.set_text("Quiet", "no")
-    with s.when(s.write("Started by", "Started by:", OPENED_APP, SHORTCUT_INPUT), "is not", "Started by:"):
+    with s.when(started, "is not", "Started by:"):
         s.set_text("Quiet", "yes")
     with s.when(named("Problem"), "is", "none") as worked:
         with s.when(named("Quiet"), "is", "no"):
             show_status(s, named("Reply body"))
+            if inside and OPENS_ITS_PAGE:
+                with s.when(new, "has value"):
+                    s.add("openurl", WFInput=alone(s.make("Page", "url", WFURLActionURL="shortcuts://open-shortcut?name=" + quote(name))))
         worked.otherwise()
         with s.when(named("Quiet"), "is", "no") as pressed:
             s.add("alert", WFAlertActionTitle="Couldn't wake your Mac", WFAlertActionMessage=text(named("Problem")),
@@ -295,6 +333,13 @@ def wake_mac(name):
                 s.add("notification", WFNotificationActionTitle="Couldn't wake your Mac", WFNotificationActionSound=False,
                       WFNotificationActionBody=text(named("Problem")))
     return s.workflow(opens=APPS)
+
+
+def send_if_timed(s, *address):
+    with s.when(named("Time"), "has value") as has_time:
+        send_wake(s, *address)
+        has_time.otherwise()
+        s.set_text("Problem", BAD_CLOCK)
 
 
 def send_wake(s, url, key, relay_pass, region, lane):
@@ -354,7 +399,15 @@ SHORTCUTS = {
 }
 
 
+def template():
+    """As XML, so the app only has to replace text."""
+    return plistlib.dumps(wake_mac("Wake Mac", PLACES), fmt=plistlib.FMT_XML)
+
+
 def main():
+    if sys.argv[1:2] == ["--template"]:
+        Path(sys.argv[2]).write_bytes(template())
+        return
     (HERE / "build").mkdir(exist_ok=True)
     for name, make in SHORTCUTS.items():
         unsigned = HERE / "build" / f"{name}.unsigned.shortcut"

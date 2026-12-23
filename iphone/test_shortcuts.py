@@ -52,11 +52,12 @@ NO_VALUE = "Please choose a value for each parameter in this action"
 
 
 class Phone:
-    def __init__(self, workflow, server=None, pairing=PAIRING, digits="0123456789", given=None, opened=None):
+    def __init__(self, workflow, server=None, pairing=PAIRING, digits="0123456789", given=None, opened=None, device="iPhone"):
         self.actions = workflow["WFWorkflowActions"]
         self.server, self.pairing, self.digits, self.given, self.opened = server, pairing, digits, given, opened
         self.made, self.vars, self.shown, self.sent, self.steps = {}, {}, [], [], 0
         self.random = random.Random(1)
+        self.device, self.asked_device, self.pages = device, 0, []
 
     def as_text(self, value):
         if value is None:
@@ -182,6 +183,14 @@ class Phone:
     def do_showresult(self, p): self.shown.append(("result", p["Text"]))
     def do_notification(self, p): self.shown.append(("note", self.as_text(p["WFNotificationActionTitle"]), p["WFNotificationActionBody"]))
 
+    def do_url(self, p): return p["WFURLActionURL"]
+    def do_openurl(self, p): self.pages.append((p["WFInput"], len(self.shown)))
+
+    def do_getdevicedetails(self, p):
+        assert p["WFDeviceDetail"] == "Device Model"
+        self.asked_device += 1
+        return self.device
+
     def do_hash(self, p):
         assert p["WFHashType"] == "SHA256"
         return sha(p["WFInput"])
@@ -217,11 +226,11 @@ class Phone:
 class Relay:
     """Follows docs/relay-protocol.md, with a Mac behind it."""
 
-    def __init__(self, body=AWAKE, error=None, page=None, change=lambda reply: reply):
-        self.body, self.error, self.page, self.change = body, error, page, change
+    def __init__(self, body=AWAKE, error=None, page=None, change=lambda reply: reply, region="(weur)?"):
+        self.body, self.error, self.page, self.change, self.region = body, error, page, change, region
 
     def __call__(self, p):
-        assert re.fullmatch(r"https://relay\.example/send\?region=weur", p["WFURL"])
+        assert re.fullmatch(r"https://relay\.example/send\?region=" + self.region, p["WFURL"])
         assert p["WFHTTPMethod"] == "POST" and p["WFHTTPBodyType"] == "JSON"
         assert p["WFHTTPHeaders"] == {"Authorization": "Bearer " + R}
         m = p["WFJSONValues"]
@@ -241,9 +250,16 @@ def press(server=None, name="Wake Mac", **phone):
     return Phone(make.SHORTCUTS[name](name), server or Relay(), **phone).run()
 
 
+def own(pairing=PAIRING, made=int(NOW.timestamp())):
+    """The Wake Mac that Yawn makes, with everything inside."""
+    return make.wake_mac("Wake Mac", {**{k: pairing[k] for k in ("url", "key", "pass")}, "until": [str(made // 1000 + i) for i in (0, 1)]})
+
+
 class WakeTests(unittest.TestCase):
+    press = staticmethod(press)
+
     def test_success_shows_one_short_status(self):
-        self.assertEqual(press().shown, [("alert", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
+        self.assertEqual(self.press().shown, [("alert", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
 
     def test_every_status(self):
         for agents, words in [([], "No agents are working."), (["claude"], "Claude Code is working."), (["codex"], "Codex is working.")]:
@@ -251,39 +267,39 @@ class WakeTests(unittest.TestCase):
                 body = {"awake": True, "battery": 7, "charging": False, "agents": agents}
                 if reason:
                     body["lastSleep"] = reason
-                (_, title, shown), = press(Relay(body)).shown
+                (_, title, shown), = self.press(Relay(body)).shown
                 self.assertEqual(title, "Your Mac is awake")
                 self.assertEqual(shown, f"Battery 7%. {words}{make.STATUS.get(f'slept={reason}', '')}")
 
     def test_an_unknown_reason_is_not_shown(self):
-        self.assertEqual(press(Relay({**AWAKE, "lastSleep": "somethingNew"})).shown,
+        self.assertEqual(self.press(Relay({**AWAKE, "lastSleep": "somethingNew"})).shown,
                          [("alert", "Your Mac is awake", "Battery 82%, plugged in. Claude Code and Codex are working.")])
 
     def test_not_staying_awake_says_what_to_do(self):
-        self.assertEqual(press(Relay({**AWAKE, "awake": False, "battery": 8, "charging": False})).shown,
+        self.assertEqual(self.press(Relay({**AWAKE, "awake": False, "battery": 8, "charging": False})).shown,
                          [("alert", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
 
     def test_little_happens_before_the_request(self):
-        for phone in (press(), press(opened="Claude")):
-            self.assertLessEqual(phone.steps_before_sending, 28)
+        for phone, most in ((press(), 30), (press(opened="Claude"), 34), (own_press(), 27), (own_press(opened="Claude"), 26)):
+            self.assertLessEqual(phone.steps_before_sending, most)
 
     def test_arabic_digits_still_give_a_valid_proof(self):
-        phone = press(digits=ARABIC)  # the pretend relay checks the proof and the time
+        phone = self.press(digits=ARABIC)  # the pretend relay checks the proof and the time
         self.assertEqual(phone.shown[0][1], "Your Mac is awake")
 
     def test_secrets_never_in_the_address_and_key_never_sent(self):
-        sent = press().sent[0]
+        sent = self.press().sent[0]
         self.assertNotIn(R, sent["WFURL"])
         self.assertNotIn(K, repr(sent))
 
     def test_every_error_is_a_plain_sentence(self):
         for code, words in make.ERRORS.items():
-            self.assertEqual(press(Relay(error=code)).shown, [("alert", "Couldn't wake your Mac", words)])
+            self.assertEqual(self.press(Relay(error=code)).shown, [("alert", "Couldn't wake your Mac", words)])
 
     def test_every_region_of_the_server_works(self):
         for region in ["", *make.REGIONS]:
             seen = []
-            press(lambda p: seen.append(p["WFURL"]) or {"ok": False, "error": "stale"}, pairing={**PAIRING, "region": region})
+            self.press(lambda p: seen.append(p["WFURL"]) or {"ok": False, "error": "stale"}, pairing={**PAIRING, "region": region})
             self.assertEqual(seen, ["https://relay.example/send?region=" + region])
         if PROTOCOL_JS.exists():
             line = re.search(r"REGIONS = (\[.*?\])", PROTOCOL_JS.read_text())[1]
@@ -292,7 +308,7 @@ class WakeTests(unittest.TestCase):
     def test_server_not_answering(self):
         for server in (Relay(error="unavailable"), Relay(page="<!DOCTYPE html><html>error code: 1101</html>"), Relay(page=""),
                        Relay(page="error code: 1015"), Relay(page='{"broken')):
-            self.assertEqual(press(server).shown[0][2], make.NO_SERVER)
+            self.assertEqual(self.press(server).shown[0][2], make.NO_SERVER)
 
     def test_forged_replies_are_refused(self):
         changes = [lambda r: {**r, "body": r["body"].replace("82", "99")}, lambda r: {**r, "proof": "0" * 64},
@@ -300,17 +316,17 @@ class WakeTests(unittest.TestCase):
                    lambda r: {**r, "proof": proof(K, f"yawn1-reply\n{'0' * 32}\n{r['body']}")},  # an old reply
                    lambda r: {"nonce": r["nonce"]}]
         for change in changes:
-            self.assertEqual(press(Relay(change=change)).shown[0][2], make.BAD_REPLY)
+            self.assertEqual(self.press(Relay(change=change)).shown[0][2], make.BAD_REPLY)
 
     def test_missing_or_bad_pairing_sends_nothing(self):
         bad = [None, {}, {**PAIRING, "url": "http://relay.example"}, {**PAIRING, "url": "https://relay.example/x?y="},
                {**PAIRING, "key": K[:-1]}, {**PAIRING, "pass": R.upper()}, {**PAIRING, "region": "moon"}, {**PAIRING, "region": "apac-"}, {**PAIRING, "lane": "A b"}]
         for pairing in bad:
-            phone = press(pairing=pairing)
+            phone = self.press(pairing=pairing)
             self.assertEqual((phone.sent, phone.shown[0][2]), ([], make.NOT_PAIRED))
 
     def test_nonces_differ(self):
-        workflow, seen = make.wake_mac("Wake Mac"), set()
+        workflow, seen = own(), set()
         for seed in range(50):
             phone = Phone(workflow, Relay())
             phone.random.seed(seed)
@@ -320,9 +336,10 @@ class WakeTests(unittest.TestCase):
 
 class AutomationTests(unittest.TestCase):
     """The same shortcut, started by opening Claude or ChatGPT, or by a home-made automation that passes some text."""
+    press = staticmethod(press)
 
     def quiet_runs(self, server=None):
-        return [press(server, opened="Claude"), press(server, opened="ChatGPT"), press(server, given="opened")]
+        return [self.press(server, opened="Claude"), self.press(server, opened="ChatGPT"), self.press(server, given="opened")]
 
     def test_opened_wakes_quietly(self):
         for server in (Relay(), Relay({**AWAKE, "awake": False})):
@@ -339,6 +356,54 @@ class AutomationTests(unittest.TestCase):
     def test_opening_the_app_often_stays_quiet(self):
         for phone in self.quiet_runs(Relay(error="rate_limited")):
             self.assertEqual(phone.shown, [])
+
+    def test_it_does_nothing_on_a_mac(self):
+        for mac in ("Mac", "MacBook Air", "MacBook Pro", "iMac", "Mac mini", "Mac15,1"):
+            for start in ({"opened": "Claude"}, {"opened": "ChatGPT"}, {"given": "opened"}):
+                for server in (Relay(), Relay(error="mac_timeout")):
+                    phone = self.press(server, device=mac, **start)
+                    self.assertEqual((phone.sent, phone.shown, phone.pages, phone.asked_device), ([], [], [], 1))
+        for device in ("iPhone", "iPad", "iPhone18,1", None):      # if it's unclear, waking is right
+            self.assertEqual(len(self.press(opened="Claude", device=device).sent), 1)
+
+
+def own_press(server=None, pairing=PAIRING, **phone):
+    return Phone(own(pairing), server or Relay(region=""), pairing=None, **phone).run()     # there is no file
+
+
+class OwnWakeTests(WakeTests):
+    """Everything that is true for the shared one is true for the one that Yawn makes."""
+    press = staticmethod(own_press)
+    test_missing_or_bad_pairing_sends_nothing = test_every_region_of_the_server_works = None
+
+    def test_it_never_looks_for_a_file(self):
+        self.assertNotIn("documentpicker", repr(own()))
+        self.assertNotIn("yawn-pairing", repr(own()))
+
+    def test_its_page_opens_once_the_press_was_answered(self):
+        page = "shortcuts://open-shortcut?name=Wake%20Mac"
+        self.assertEqual(own_press().pages, [(page, 1)])      # after the pop-up
+        for phone in (own_press(opened="Claude"), own_press(given="opened"), own_press(Relay(error="mac_timeout")), press()):
+            self.assertEqual(phone.pages, [])
+
+    def test_its_page_only_opens_while_it_is_new(self):
+        now = int(NOW.timestamp()) // 1000 * 1000
+        for made, opens in ((now, 1), (now - 1, 1), (now - 1000, 1), (now - 1001, 0), (now - 500_000, 0)):
+            phone = Phone(own(made=made), Relay(region=""), pairing=None).run()
+            self.assertEqual((len(phone.pages), len(phone.shown)), (opens, 1))
+
+    def test_a_press_on_the_mac_says_where_to_press_while_it_is_new(self):
+        phone = own_press(device="MacBook Pro")
+        self.assertEqual((phone.sent, phone.shown, phone.pages), ([], [("alert", "Wake Mac", make.ON_A_MAC)], []))
+        old = Phone(own(made=int(NOW.timestamp()) - 5000), Relay(region=""), pairing=None, device="MacBook Pro").run()      # it may wake another Mac
+        self.assertEqual((len(old.sent), old.shown[0][1], old.asked_device), (1, "Your Mac is awake", 0))
+
+
+class OwnAutomationTests(AutomationTests):
+    press = staticmethod(own_press)
+
+
+EVERY = {**make.SHORTCUTS, "own": lambda name: own()}
 
 
 class IfTests(unittest.TestCase):
@@ -385,7 +450,7 @@ class IfTests(unittest.TestCase):
         self.assertEqual(self.run_if(lambda s: s.write("Text", found(s)), "is", "1"), "yes")
 
     def test_no_shortcut_asks_either(self):
-        for name, build in make.SHORTCUTS.items():     # also the parts that no other test reaches
+        for name, build in EVERY.items():     # also the parts that no other test reaches
             phone = Phone(build(name))
             ifs = [a["WFWorkflowActionParameters"] for a in phone.actions if a["WFWorkflowActionIdentifier"].endswith(".conditional")]
             wrong = [self.describe(p) for p in ifs if p["WFControlFlowMode"] == 0 and phone.cant_ask(p)]
@@ -411,7 +476,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(phone.made[out["OutputUUID"]], VECTOR)
 
     def test_blocks_ids_and_trigger(self):
-        for name, build in make.SHORTCUTS.items():
+        for name, build in EVERY.items():
             workflow = plistlib.loads(plistlib.dumps(build(name), fmt=plistlib.FMT_BINARY))
             self.assertEqual(workflow, build(name))
             open_blocks, ids = [], []
@@ -426,15 +491,32 @@ class FileTests(unittest.TestCase):
                     if mode == 2:
                         open_blocks.pop()
             self.assertEqual((open_blocks, len(ids)), ([], len(set(ids))))
-            self.assertEqual("WFWorkflowTriggers" in workflow, name == "Wake Mac")
-            self.assertNotIn("relay.example", repr(workflow))
+            self.assertEqual("WFWorkflowTriggers" in workflow, name != "Yawn Phone Check")
+            self.assertEqual("relay.example" in repr(workflow), name == "own")
 
     def test_there_is_one_button_and_it_starts_when_the_apps_open(self):
         self.assertEqual(list(make.SHORTCUTS), ["Wake Mac", "Yawn Phone Check"])
-        trigger, = make.wake_mac("Wake Mac")["WFWorkflowTriggers"]
-        settings = trigger["WFTriggerSerializedParameters"]
-        self.assertEqual(settings["WFAppState"], "opened")  # closing an app must never wake the Mac
-        self.assertEqual([a["Name"] for a in settings["WFSelectedApps"]], ["Claude", "ChatGPT"])
+        for workflow in (make.wake_mac("Wake Mac"), own()):
+            trigger, = workflow["WFWorkflowTriggers"]
+            settings = trigger["WFTriggerSerializedParameters"]
+            self.assertEqual(settings["WFAppState"], "opened")  # closing an app must never wake the Mac
+            self.assertEqual([a["Name"] for a in settings["WFSelectedApps"]], ["Claude", "ChatGPT"])
+
+    def test_the_template_only_needs_other_words(self):
+        """The app replaces text and knows nothing about shortcuts."""
+        template, until = make.template().decode(), ["1800000", "1800001"]
+        self.assertEqual({k: len(make.PLACES[k]) for k in ("key", "pass")}, {"key": 64, "pass": 64})
+        for url in ("https://a.example", "https://relay.example", "https://a-very-long-name.for-a-server.of-ones-own.example:8443"):
+            text = template
+            for place, real in [(make.PLACES["url"], url), (make.PLACES["key"], K), (make.PLACES["pass"], R), *zip(make.PLACES["until"], until)]:
+                self.assertEqual(text.count(place), {K: 4}.get(real, 1), place)
+                text = text.replace(place, real)
+            self.assertNotIn("yawn-", text)
+            made = plistlib.loads(text.encode())
+            self.assertEqual(made, make.wake_mac("Wake Mac", {"url": url, "key": K, "pass": R, "until": until}))
+            seen = []
+            Phone(made, lambda p: seen.append(p["WFURL"]) or {"ok": False, "error": "stale"}, pairing=None).run()
+            self.assertEqual(seen, [url + "/send?region="])
 
     @unittest.skipUnless(shutil.which("node") and PROTOCOL_JS.exists(), "needs node and relay/src/protocol.js")
     def test_the_real_relay_code_accepts_it(self):
