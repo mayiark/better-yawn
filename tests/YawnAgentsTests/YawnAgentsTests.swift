@@ -353,7 +353,7 @@ extension SessionTracker {
 /// Runs the real YawnHook, which SwiftPM builds next to the tests.
 @Suite struct HookTests {
     private final class Marker {}
-    private static let hook = Bundle(for: Marker.self).bundleURL.deletingLastPathComponent().appending(path: "YawnHook")
+    static let hook = Bundle(for: Marker.self).bundleURL.deletingLastPathComponent().appending(path: "YawnHook")
 
     private func fire(_ box: Sandbox, _ json: String, agent: String = "claude") throws {
         let run = Process(), input = Pipe(), output = Pipe()

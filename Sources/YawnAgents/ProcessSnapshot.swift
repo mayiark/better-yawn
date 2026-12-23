@@ -18,6 +18,10 @@ struct AgentProcess: Equatable {
     var started: TimeInterval
     var cpu: TimeInterval = 0
     var commands: [Command] = []
+    /// In Terminal, Codex starts a server in the background that does all the work, and the program in the window only shows
+    /// it. But a `worker` does its own: Claude Code, the ChatGPT app's Codex, `codex exec` and `codex --no-daemon`.
+    enum Role { case worker, server, window }
+    var role = Role.worker
 }
 
 enum ProcessSnapshot {
@@ -32,7 +36,8 @@ enum ProcessSnapshot {
             let started = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6, parent = pid_t(info.pbi_ppid)
             children[parent, default: []].append(pid)
             if let agent = agent(at: path(of: pid)) {
-                agents.append(AgentProcess(agent: agent, pid: pid, parent: parent, started: started, cpu: cpu(of: pid)))
+                agents.append(AgentProcess(agent: agent, pid: pid, parent: parent, started: started, cpu: cpu(of: pid),
+                                           role: agent == .codex ? codexRole(pid) : .worker))
             }
         }
         let known = Set(agents.map(\.pid)), now = Clock.read().now.awake
@@ -65,6 +70,15 @@ enum ProcessSnapshot {
         let length = Int(proc_pidpath(pid, &buffer, UInt32(buffer.count)))
         // An update deletes the program's file while it runs. Then only the block still says how it was started.
         return length > 0 ? String(decoding: buffer.prefix(length), as: UTF8.self) : withArguments(of: pid, path(in:)) ?? ""
+    }
+
+    /// If in doubt it is a worker, whose work always counts.
+    private static func codexRole(_ pid: pid_t) -> AgentProcess.Role {
+        withArguments(of: pid) { block in
+            func has(_ text: String) -> Bool { hasArgument(text, in: block) }
+            if has("app-server") { return has("--listen") ? .server : .worker }
+            return ["exec", "review", "mcp-server", "--no-daemon"].contains(where: has) ? .worker : .window
+        } ?? .worker
     }
 
     /// `withEnded` adds the children it waited for until they ended.

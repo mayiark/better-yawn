@@ -159,7 +159,11 @@ struct SessionTracker {
         for agent in AgentKind.allCases {
             // Also when hooks are installed: they may be blocked, or the agent may use another settings folder.
             let unknown = processes.filter { $0.agent == agent && !covered.contains($0.pid) && !covered.contains($0.parent) }
-            if let guess = guess(agent, unknown, clock) { sessions.append(guess) }
+            // If Codex's server tells what it does, its windows are only busy with drawing that and what the user types. Not one
+            // from before Yawn was connected, whose chat may tell nothing.
+            let told = processes.contains { $0.agent == agent && $0.role == .server && covered.contains($0.pid) }
+            let drawing = unknown.filter { told && $0.role == .window && $0.started > expected[agent] ?? .infinity }.map(\.pid)
+            if let guess = guess(agent, unknown, drawing: Set(drawing), clock) { sessions.append(guess) }
             lookForSilentWork(agent, unknown.filter { one in !processes.contains { $0.pid == one.parent } })
         }
         return (sessions + finished).sorted { $0.id < $1.id }
@@ -276,10 +280,12 @@ struct SessionTracker {
     }
 
     /// Without events: working while a command runs or the agent has been busy for 3 minutes, then waiting.
-    private mutating func guess(_ agent: AgentKind, _ processes: [AgentProcess], _ clock: Clock) -> AgentSession? {
+    private mutating func guess(_ agent: AgentKind, _ processes: [AgentProcess], drawing: Set<pid_t>, _ clock: Clock) -> AgentSession? {
         guard !processes.isEmpty else { lastBusy[agent] = nil; return nil }
         let commands = processes.reduce(0) { $0 + worthwhile($1, silent: .infinity, unfinishedSince: nil, shared: false).count }
-        let busy = processes.contains { loads[Limit(pid: $0.pid, share: busyAgent)]?.above.map { clock.now.awake - $0 >= 180 } ?? false }
+        let busy = processes.contains { one in
+            !drawing.contains(one.pid) && loads[Limit(pid: one.pid, share: busyAgent)]?.above.map { clock.now.awake - $0 >= 180 } ?? false
+        }
         if commands > 0 || busy { lastBusy[agent] = clock.now }
         guard let last = lastBusy[agent] else { return nil }
         let working = last == clock.now

@@ -177,3 +177,56 @@ private struct Mac {
         #expect(answered.first?.state == .working && mac.asking.last == 100)
     }
 }
+
+/// In Terminal, Codex runs a server in the background that does the work. The window's own program only draws, and that is busy enough to look like work.
+@Suite struct CodexServerTests {
+    private let turn = [event("UserPromptSubmit", 1), event("Stop", 300)]
+
+    /// The server (7), which sends the events, and another Codex (8), looked at every 2 s. `busy` is until when that one is.
+    private func look(until end: Double, busy: Double, as role: AgentProcess.Role = .window, started: Double = 800, server: Bool = true, _ events: [AgentEvent]) -> [AgentSession] {
+        var tracker = SessionTracker(), sessions: [AgentSession] = []
+        tracker.expected = [.codex: 500]
+        for now in stride(from: 2, through: end, by: 2) {
+            var latest: [String: AgentEvent] = [:]
+            for event in events where event.awake <= 5000 + now { latest[event.event] = event }
+            sessions = tracker.sessions(events: Array(latest.values), processes: [AgentProcess(agent: .codex, pid: 7, started: 7, role: server ? .server : .worker),
+                                                                                  AgentProcess(agent: .codex, pid: 8, started: started, cpu: min(now, busy) * 0.02, role: role)],
+                                        hooked: [.codex], clock: Clock(now: Moment(time: 1_000_000 + now, total: 7000 + now, awake: 5000 + now), boot: "b"))
+        }
+        return sessions
+    }
+
+    @Test func drawingALongAnswerIsNoWork() {
+        #expect(look(until: 298, busy: 298, turn).map(\.state) == [.working])
+        #expect(look(until: 304, busy: 300, turn).map(\.state) == [.waitingForUser])
+        #expect(look(until: 600, busy: 600, turn).map(\.state) == [.waitingForUser], "typing for minutes")
+    }
+
+    /// While a model thinks for minutes, the server itself does nothing.
+    @Test func workThatNothingTellsAboutIsStillNoticed() {
+        let guessed: [AgentSession.State] = [.waitingForUser, .working]
+        #expect(look(until: 600, busy: 600, []).map(\.state) == [.working], "the server tells nothing")
+        #expect(look(until: 600, busy: 600, started: 400, turn).map(\.state) == guessed, "a window from before Yawn")
+        #expect(look(until: 600, busy: 600, as: .worker, turn).map(\.state) == guessed, "one that does its own work")
+        #expect(look(until: 600, busy: 600, server: false, turn).map(\.state) == guessed, "no server")
+    }
+
+    @Test(arguments: [
+        ("app-server --listen unix://", AgentProcess.Role.server), ("-c features.x=true app-server --listen ws://127.0.0.1:1", .server),
+        ("-c features.x=true app-server --analytics-default-enabled", .worker), ("app-server", .worker),
+        ("exec --json x", .worker), ("--no-daemon resume --last", .worker), ("resume --last", .window), ("", .window),
+    ]) func tellsThemApart(arguments: String, role: AgentProcess.Role) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())"), run = Process()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        run.executableURL = folder.appending(path: "codex")
+        try FileManager.default.copyItem(at: HookTests.hook, to: run.executableURL!)       // any program will do
+        run.arguments = arguments.split(separator: " ").map(String.init)
+        run.standardInput = Pipe()
+        try run.run()
+        kill(run.processIdentifier, SIGSTOP)                                                // or it would end after 2 seconds
+        let found = ProcessSnapshot.now().first { $0.pid == run.processIdentifier }
+        kill(run.processIdentifier, SIGKILL); run.waitUntilExit()
+        #expect(found?.role == role)
+    }
+}
