@@ -17,6 +17,16 @@ import YawnCore
                       "https://yawn.example.com\"<string>", "https://y\u{430}wn.example.com", "https://" + String(repeating: "a.", count: 100) + "com"])
     func refusesEverythingElse(typed: String) { #expect(Server.address(typed) == nil) }
 
+    /// Many people have Node from nvm or fnm, not from Homebrew.
+    @Test func theTestsTakeNodeFromPATH() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-link-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let node = folder.appending(path: "node").path
+        try FileManager.default.createSymbolicLink(atPath: node, withDestinationPath: "/usr/bin/true")
+        #expect(LocalRelay.node(path: "/nowhere:\(folder.path):/usr/bin") == node)
+    }
+
     @Test func everyAddressItTakesFitsIntoTheShortcut() throws {
         let place = OwnShortcut.Place.self, secret = String(repeating: "a", count: 64)
         let template = ([place.address, place.key, place.pass] + place.times).joined(separator: "\n")

@@ -7,6 +7,7 @@ import Security
 /// Node leaves by itself when its input closes, so nothing outlives the tests.
 final class LocalRelay: @unchecked Sendable {
     struct Failed: Error {}
+    struct NoNode: Error, CustomStringConvertible { let description = "These tests need Node 24. It's neither in PATH nor from Homebrew." }
     /// `flooding` sends 100 MB to whoever connects.
     let plain: URL, secure: URL, flooding: URL, certificate: SecCertificate
     private let process = Process(), input = Pipe(), folder: URL
@@ -144,6 +145,11 @@ final class LocalRelay: @unchecked Sendable {
         return (certificate, pem, key: try String(contentsOf: folder.appending(path: "key.pem"), encoding: .utf8))
     }
 
+    /// The one that `node` in a terminal starts, wherever it comes from. Xcode's PATH lacks Homebrew's folders.
+    static func node(path: String = ProcessInfo.processInfo.environment["PATH"] ?? "") -> String? {
+        (path.split(separator: ":") + ["/opt/homebrew/bin", "/usr/local/bin"]).map { $0 + "/node" }.first(where: FileManager.default.isExecutableFile)
+    }
+
     init() throws {
         let identity = try Self.identity.get()
         certificate = identity.0
@@ -153,8 +159,7 @@ final class LocalRelay: @unchecked Sendable {
         try identity.key.write(to: folder.appending(path: "key.pem"), atomically: true, encoding: .utf8)
 
         let tests = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first { FileManager.default.isExecutableFile(atPath: $0) }
-        guard let node else { throw Failed() }
+        guard let node = Self.node() else { throw NoNode() }
         let output = Pipe()
         process.executableURL = URL(filePath: node)
         process.arguments = ["--input-type=module", "-e", Self.script, tests.appending(path: "server-wake/local-server.mjs").absoluteString, folder.path]
