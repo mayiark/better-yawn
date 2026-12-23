@@ -187,7 +187,7 @@ struct SetupView: View {
                 title("Wake your Mac from your iPhone")
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(SetupFlow.PhonePart.allCases, id: \.self) { part in
-                        PhonePartRow(part: part, now: phonePart, works: flow.movesOn, hearsNothing: flow.hearsNothing) { flow.show(part) }
+                        PhonePartRow(part: part, now: phonePart, works: flow.movesOn, silence: flow.hearsNothing ? flow.silence : nil) { flow.show(part) }
                     }
                 }
                 .padding(.top, 20)
@@ -398,7 +398,8 @@ private struct PhonePartRow: View {
     let part: SetupFlow.PhonePart
     let now: SetupFlow.PhonePart
     let works: Bool
-    let hearsNothing: Bool
+    /// Shown once nothing has arrived for a while.
+    let silence: String?
     let show: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -411,7 +412,7 @@ private struct PhonePartRow: View {
     }
     private var detail: String? {
         guard isNow, !works else { return nil }
-        return part == .press && hearsNothing ? PhoneWords.nothing : PhoneWords.detail(part)
+        return part == .press ? silence : PhoneWords.detail(part)
     }
 
     var body: some View {

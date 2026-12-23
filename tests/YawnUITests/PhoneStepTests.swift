@@ -35,6 +35,22 @@ import YawnCore
         }
     }
 
+    /// Yawn isn't connected itself, so the iPhone's Apple Account isn't to blame. Whatever only counts during sleep doesn't explain it.
+    @Test(arguments: [PhoneTrouble.noServer, .network, .helper, .macOS, nil]) func doesNotBlameTheIPhoneForYawnsConnection(trouble: PhoneTrouble?) async throws {
+        let (flow, fake) = try await start(quick), said = trouble == .noServer ? PhoneTrouble.noServer.text : PhoneWords.nothing
+        fake.phoneTrouble = trouble
+        var heard: [String] = []
+        flow.announce = { heard.append($0) }
+        func shows(_ words: String) -> Bool { Accessible.elements(SetupView(flow: flow, settled: true) {}).contains { $0.label.contains(words) } }
+        flow.show(.press)
+        try await wait { flow.hearsNothing }
+        #expect(heard.last == said)
+        #expect(shows(said))
+        fake.phoneTrouble = nil
+        #expect(shows(PhoneWords.nothing) && !shows(PhoneTrouble.noServer.text))
+        flow.close()
+    }
+
     @Test func helpsWhenNothingArrives() async throws {
         let (flow, fake) = try await start(quick)
         var said: [String] = []
@@ -189,11 +205,12 @@ import YawnCore
     }
 
     static func view(_ part: SetupFlow.PhonePart, works: Bool = false, hearsNothing: Bool = false, taken: Bool = false,
-                     failed: String? = nil, again: Bool = false, newKey: SetupFlow.NewKey = .none, scale: Double = 1) -> some View {
+                     failed: String? = nil, trouble: PhoneTrouble? = nil, again: Bool = false, newKey: SetupFlow.NewKey = .none, scale: Double = 1) -> some View {
         let state: StepState = works ? .done : failed.map { .failed($0) } ?? .needsYou("")
         let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done, .phone: state], phoneLink: FakeController.link)
         fake.phoneIsTaken = taken
         fake.phoneIsPaired = again
+        fake.phoneTrouble = trouble
         let flow = SetupFlow(controller: fake, page: .phone, phoneAgain: again)
         flow.showForPicture(movesOn: works, stars: works ? [.password, .agents, .phone] : [.password, .agents], part: part, hearsNothing: hearsNothing, newKey: newKey)
         return SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)
@@ -206,6 +223,7 @@ import YawnCore
             for (name, view) in [
                 ("1 add", Self.view(.add, scale: scale)), ("2 automation", Self.view(.automate, scale: scale)),
                 ("3 press", Self.view(.press, scale: scale)), ("4 nothing arrives", Self.view(.press, hearsNothing: true, scale: scale)),
+                ("4b no server", Self.view(.press, hearsNothing: true, trouble: .noServer, scale: scale)),
                 ("5 works", Self.view(.press, works: true, scale: scale)), ("6 another Mac", Self.view(.add, taken: true, scale: scale)),
                 ("7 failed", Self.view(.add, failed: "Turn on iCloud Drive in System Settings, open the Shortcuts app once, then try again.", scale: scale)),
                 ("8 again", Self.view(.add, again: true, scale: scale)), ("9 again, automation", Self.view(.automate, again: true, scale: scale)),

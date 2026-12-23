@@ -120,6 +120,9 @@ import YawnCore
         return nil
     }
 
+    /// Why no press has arrived. Without its server, the iPhone isn't to blame. The other troubles only count during sleep.
+    var silence: String { controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : PhoneWords.nothing }
+
     /// What only the user can do on this page.
     var request: String? {
         let step: SetupStep? = switch page {
@@ -199,7 +202,7 @@ import YawnCore
             try? await Task.sleep(for: pace.listen)
             guard let self, !Task.isCancelled, page == .phone, !movesOn, problem == nil else { return }
             hearsNothing = true
-            announce(PhoneWords.nothing)
+            announce(silence)
         }
     }
 
