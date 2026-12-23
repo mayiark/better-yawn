@@ -978,6 +978,22 @@ extension SessionTracker {
         try installer.uninstall(for: .codex)
         #expect(try String(contentsOf: box.config, encoding: .utf8) == before + Self.theirs)
     }
+    /// An app cleaner took Yawn's folder along with Yawn, but not what is in Codex's. Then Yawn was installed again.
+    @Test(.enabled(if: realCodex != nil)) func realCodexListsItsPluginsAfterYawnsFolderWasDeleted() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try Data("cli_auth_credentials_store = \"file\"\n[analytics]\nenabled = false\n".utf8).write(to: box.config)
+        let home = box.paths.codex, codex: @Sendable ([String]) throws -> Void = { try CodexPlugin.run(Self.realCodex!, $0, home: home) }
+        let installer = HookInstaller(paths: box.paths, program: box.program, codex: codex)
+        try installer.install(for: .codex)
+        try box.approve()
+        let settings = try Data(contentsOf: box.config)
+        try FileManager.default.removeItem(at: box.paths.yawn)
+        #expect(throws: (any Error).self) { try codex(["plugin", "list"]) }
+        installer.refresh()
+        try codex(["plugin", "list"])
+        #expect(installer.status(of: .codex) == .installed)
+        #expect(try Data(contentsOf: box.config) == settings)
+    }
     private static let realCodex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex })
 
     @Test(arguments: [AgentKind.claude], files) func addsAndRemovesWithoutTouchingAnythingElse(agent: AgentKind, before: String) throws {

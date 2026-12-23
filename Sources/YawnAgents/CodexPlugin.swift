@@ -174,6 +174,8 @@ struct CodexPlugin: Sendable {
     // MARK: Install and uninstall
 
     func install() throws {
+        // Cleaning up after an app takes this folder too. Yawn's entries go on working, but Codex can't list any plugins then.
+        if isInstalled, isCurrent, !FileManager.default.fileExists(atPath: source.path) { try writeSource() }
         if isInstalled, isCurrent, isTrusted { return }
         if let version = codexVersion(), version < Self.oldest { throw HookError.codexTooOld }
         if isInstalled, isCurrent { return }
@@ -183,8 +185,7 @@ struct CodexPlugin: Sendable {
         // Codex won't run a changed plugin until it's approved again, but keeps the old approvals.
         if files.fileExists(atPath: copy.deletingLastPathComponent().path), !isCurrent { try remove(Self.isApproval) }
         try? files.removeItem(at: source)
-        for (path, content) in plugin { try write(content, to: "yawn/" + path) }
-        try write(list, to: ".agents/plugins/marketplace.json")
+        try writeSource()
         try? codex(["plugin", "marketplace", "remove", "yawn"])     // one from another place would be in the way
         try codex(["plugin", "marketplace", "add", source.path])
         try codex(["plugin", "add", Self.id])
@@ -226,6 +227,11 @@ struct CodexPlugin: Sendable {
 
     private static func isPlugin(_ path: [String]) -> Bool {
         path.starts(with: ["plugins", id]) || path.starts(with: ["marketplaces", "yawn"])
+    }
+
+    private func writeSource() throws {
+        for (path, content) in plugin { try write(content, to: "yawn/" + path) }
+        try write(list, to: ".agents/plugins/marketplace.json")
     }
 
     private func write(_ content: String, to path: String) throws {
