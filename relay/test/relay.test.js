@@ -195,6 +195,27 @@ test("a Mac that never comes back is said once, and forgotten a week after the i
   assert.equal(r.store.size, 0);
   assert.equal(r.alarms.length, 0);
 });
+test("a press for a made-up Mac is written once and looked at only after a week", async () => {
+  const r = relay({ testMode: false, connected: false });
+  await r.post();
+  assert.deepEqual([r.puts, r.alarms], [1, [r.clock + 7 * DAY]]);
+  r.clock = r.alarms.pop();
+  await r.core.alarm();
+  assert.deepEqual([r.puts, r.alarms, r.store.size], [1, [], 0]);
+});
+test("a wake is forgotten an hour later, also if the Mac went away since", async () => {
+  const r = relay({ testMode: false });
+  const wake = r.clock;
+  await opens(r, "on");
+  await opens(r, "off", 50 * MINUTE);
+  assert.equal(r.alarms.at(-1), wake + HOUR);
+  r.clock = r.alarms.at(-1);
+  await r.core.alarm();
+  assert.deepEqual([...r.store.keys()], ["missed"]);
+  // And one that comes while only the other note is there.
+  await opens(r, "on", HOUR);
+  assert.equal(r.alarms.at(-1), r.clock + HOUR);
+});
 test("a press that works is saved once, whether or not the Mac was away before", async () => {
   const r = relay({ testMode: false });
   await opens(r, "off");

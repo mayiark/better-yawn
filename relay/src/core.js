@@ -60,7 +60,9 @@ export class RelayCore {
     const again = last?.lane === lane && (!last.answered || now - last.told < SOON);
     if (!again) {
       await this.p.put("missed", { lane, told: now, asked: now });
-      await this.schedule();
+      // With a recent wake, the clean-up is planned already. Without one, nobody has to look before the week is over: anybody can
+      // press for made-up Macs, and Cloudflare counts each write.
+      if (this.p.testMode) await this.schedule(); else if (!(await this.p.get("guard"))) await this.p.setAlarm(now + WEEK);
     } else if (now - last.asked > DAY) await this.p.put("missed", { ...last, asked: now });     // still in use, see `forget`
     return { ok: false, error, ...(again && { again }), t };
   }
