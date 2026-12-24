@@ -132,17 +132,19 @@ struct SessionTracker {
         for item in live {
             var session = item.session, silent = clock.age(of: item.last.moment), last = item.last.moment
             var running: Int?
+            // The user's own hooks for the end of a turn start just before Yawn's. One may run all the tests for minutes.
+            let afterReply = (item.state.reply ?? 1) - 1
             if let process = item.process {
                 // The turn that waits for it may also be one of the others here.
                 let others = live.filter { $0.process?.pid == process.pid }, since = others.filter { !$0.state.over }.map(\.asked).min()
                 let commands = worthwhile(process, silent: silent, unfinishedSince: since, shared: others.count > 1)
                 running = commands.count
-                counting[session.id] = item.state.shells == 0 ? commands.filter { $0.started > item.state.reply ?? 0 } : commands
+                counting[session.id] = item.state.shells == 0 ? commands.filter { $0.started > afterReply } : commands
                 noteEnds(of: process, session.id, item.state, item.asked, clock)
             }
             if let shells = item.state.shells {     // Claude knows if a child isn't a command
                 // But not what comes later: another Stop hook, or `/goal`, can send it back to work without a new prompt.
-                let later = item.process?.commands.count { $0.started > item.state.reply ?? 0 } ?? 0
+                let later = item.process?.commands.count { $0.started > afterReply } ?? 0
                 // If its process is unknown, nothing shows whether they still do anything.
                 running = min(shells + later, running ?? (silent < 3 * 3600 ? shells : 0))
             }
