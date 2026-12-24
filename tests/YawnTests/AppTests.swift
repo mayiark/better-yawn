@@ -941,6 +941,23 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// Settings opens the page before anything is asked again, and this button is the only one that goes on.
+    @Test func usingThisMacInsteadWorksFromSettingsToo() async {
+        let (w, phone) = await withPhone()
+        await w.app.run(.keepAwake)
+        phone.owns = .anotherMac
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneIsTaken })
+        let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)), phoneAgain: true)
+        flow.start()
+        #expect(flow.page == .phone && flow.phonePart == .again && w.app.phoneIsTaken)
+        flow.useThisMac()
+        #expect(await w.until { phone.takenOver == 1 && w.needsYou(.phone) && !w.app.phoneIsTaken })
+        #expect(flow.phonePart == .code && w.app.phoneLink != nil)
+        flow.close()
+        await w.end()
+    }
+
     /// The other Mac removed Yawn again, or iCloud Drive is off here.
     @Test func saysWhenTheKeyIsGone() async {
         let (w, phone) = await withPhone()

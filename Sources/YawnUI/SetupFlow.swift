@@ -322,7 +322,7 @@ import YawnCore
 
     func useThisMac() {
         controller.replaceOtherMac()
-        run()
+        if phonePart == .again { showCode() } else { run() }       // from Settings nothing has begun yet
     }
 
     func next() {
