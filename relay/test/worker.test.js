@@ -22,12 +22,12 @@ const running = [];
 let mf, url, count = 0;
 
 // The worker with one of the two settings. `vars` is what a deploy adds with --var.
-async function start(which, { vars = {}, spy = "" } = {}) {
+async function start(which, { vars = {}, spy = "", wait = "20_000" } = {}) {
   const { ratelimits, vars: own } = config(which);
   const module = (path, contents) => ({ type: "ESModule", path: src + path, contents });
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: "relay", host: "127.0.0.1", cf: false, compatibilityDate: "2026-12-01", modulesRoot: src,
-    modules: [...(spy ? [module("spy.js", spy)] : []), ...["worker.js", "core.js", "protocol.js"].map((name) => module(name, fs.readFileSync(src + name, "utf8")))],
+    modules: [...(spy ? [module("spy.js", spy)] : []), ...["worker.js", "core.js", "protocol.js"].map((name) => module(name, fs.readFileSync(src + name, "utf8").replace("REPLY_WAIT = 20_000", `REPLY_WAIT = ${wait}`)))],
     durableObjects: { MAC: { className: "MacObject", useSQLite: true } },
     ratelimits: Object.fromEntries(ratelimits.map(({ name, ...rest }) => [name, rest])),
     bindings: { ...own, ...vars },
@@ -176,6 +176,41 @@ test("a press still reaches a Mac that reconnects after the iPhone hung up", asy
   assert.equal((await next).reply.body, "next");
 });
 
+test("the server remembers that the iPhone was told, also after it slept, until the Mac answers", async () => {
+  const usual = [mf, url];
+  ({ mf, url } = await start("public", { wait: "300" }));
+  try {
+    const mac = pair();
+    const press = async () => { const { error, again, t } = await mac.press(); assert.ok(t); return again ? error + " again" : error; };
+    assert.equal(await press(), "mac_not_connected");
+    await mac.hibernate();
+    assert.equal(await press(), "mac_not_connected again");
+    const line = await mac.connect();
+    assert.equal(await press(), "mac_timeout again");
+    const answer = mac.press();
+    await until(() => line.got.length === 2);
+    line.answer(line.got[1], "here");
+    assert.equal((await answer).ok, true);
+
+    // An old Wake Mac beside a new one, after "Make a new key". Its pass has no Mac any more, and what the new one does is no news to it.
+    const old = pair(), fresh = pair(), there = await fresh.connect();
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await old.press()).again, i ? true : undefined);
+      const works = fresh.press();
+      await until(() => there.got.length === i + 1);
+      there.answer(there.got[i], "here");
+      assert.equal((await works).ok, true);
+    }
+
+    const other = pair();       // nobody else's Mac counts
+    await other.connect();
+    const wait = async () => { const { error, again } = await other.press(); return [error, again]; };
+    assert.deepEqual(await wait(), ["mac_timeout", undefined]);
+    assert.deepEqual(await wait(), ["mac_timeout", true]);
+    const outside = await fetch(new URL("/missed", url), { method: "POST", headers: { authorization: pass(count) }, body: "{}" });
+    assert.equal(outside.status, 404, "only the worker itself may ask");
+  } finally { [mf, url] = usual; }
+});
 test("the public server is a worker of its own, without test settings or a workers.dev address", () => {
   const [open, own] = [config("public"), config()];
   assert.notEqual(open.name, own.name);

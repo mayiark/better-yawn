@@ -12,21 +12,21 @@ async function message(over = {}, now = 1_800_000_000_000) {
 }
 function relay({ connected = true, answer = true, testMode = true, wait = 30 } = {}) {
   const store = new Map();
-  const r = { store, clock: 1_800_000_000_000, sent: [], alarms: [] };
+  const r = { store, clock: 1_800_000_000_000, sent: [], alarms: [], puts: 0, is: { connected, answer } };
   r.core = new RelayCore({
     ...waitingRoom(wait),
     get: async (k) => structuredClone(store.get(k)),
-    put: async (k, v) => void store.set(k, structuredClone(v)),
+    put: async (k, v) => { r.puts++; store.set(k, structuredClone(v)); },
     clear: async () => store.clear(),
-    connected: () => connected,
+    connected: () => r.is.connected,
     setAlarm: async (ms) => void r.alarms.push(ms),
     now: () => r.clock,
     testMode,
     send(lane, text) {
-      if (!connected) return false;
+      if (!r.is.connected) return false;
       const m = JSON.parse(text);
       r.sent.push({ lane, ...m });
-      if (answer && m.t === "msg") queueMicrotask(() => r.core.fromMac(lane, JSON.stringify({ t: "reply", nonce: m.nonce, body: "{}", proof: "p" })));
+      if (r.is.answer && m.t === "msg") queueMicrotask(() => r.core.fromMac(lane, JSON.stringify({ t: "reply", nonce: m.nonce, body: "{}", proof: "p" })));
       return true;
     },
   });
@@ -132,10 +132,76 @@ test("a timed wake with no connection is recorded as such", async () => {
   assert.equal((await r.core.results()).body.rounds[0].notConnected, true);
 });
 
-test("an offline Mac leaves nothing in storage and uses up no wakes", async () => {
+test("an offline Mac uses up no wakes, and only leaves behind that the iPhone was told", async () => {
   const r = relay({ connected: false });
-  for (let i = 0; i < 10; i++) assert.equal((await r.post()).body.error, "mac_not_connected");
+  for (let i = 0; i < 100; i++) {
+    const { status, body } = await r.post({ lane: i < 50 ? "main" : "other" });
+    assert.deepEqual([status, body], [503, { ok: false, error: "mac_not_connected", ...(i % 50 && { again: true }), t: { received: r.clock } }]);
+  }
+  assert.deepEqual([...r.store], [["missed", { lane: "other", told: r.clock, asked: r.clock }]]);
+});
+
+// What the iPhone's automation shows: it is quiet when `again` is there.
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+async function opens(r, how, after = 0) {
+  r.clock += after;
+  Object.assign(r.is, { on: { connected: true, answer: true }, off: { connected: false }, silent: { connected: true, answer: false } }[how]);
+  const { status, body } = await r.post();
+  if (status !== 504) return body.ok ? "" : body.again ? "quiet" : "says so";
+  return (await r.core.missed("main", "mac_timeout", {})).again ? "quiet" : "says so";       // the worker asks this once the wait is over
+}
+test("each time the Mac goes away the iPhone hears it once", async () => {
+  const r = relay({ testMode: false });
+  for (const [how, after, shows] of [["on", 0, ""], ["off", HOUR, "says so"], ["off", MINUTE, "quiet"], ["silent", MINUTE, "quiet"], ["off", 6 * DAY, "quiet"],
+    ["on", HOUR, ""], ["on", HOUR, ""], ["silent", HOUR, "says so"], ["off", HOUR, "quiet"], ["silent", DAY, "quiet"], ["on", MINUTE, ""], ["off", MINUTE, "says so"]]) {
+    assert.equal(await opens(r, how, after), shows, `${how} after ${after / MINUTE} minutes`);
+  }
+});
+test("a Mac on bad Wi-Fi is no news every minute, but it is once it stays away", async () => {
+  const r = relay({ testMode: false });
+  const shown = [];
+  for (let i = 0; i < 60; i++) shown.push(await opens(r, i % 2 ? "on" : "silent", MINUTE));
+  assert.equal(shown.filter((x) => x === "says so").length, 6);
+  for (let i = 0; i < 60; i++) shown.push(await opens(r, "off", MINUTE));
+  assert.equal(shown.slice(60).filter((x) => x === "says so").length, 1);
+});
+test("connecting alone is no answer", async () => {
+  const r = relay({ testMode: false });
+  assert.equal(await opens(r, "off"), "says so");
+  r.core.macConnected("main");
+  await r.core.fromMac("main", JSON.stringify({ t: "reply", nonce: "0".repeat(32), body: "{}", proof: "p" }));
+  assert.equal(await opens(r, "off", HOUR), "quiet");
+});
+test("an old or refused press doesn't count as told", async () => {
+  const r = relay({ connected: false });
+  assert.equal((await r.post({ ts: r.clock / 1000 - 61 })).body.error, "stale");
   assert.equal(r.store.size, 0);
+  assert.equal(await opens(r, "off"), "says so");
+});
+test("a Mac that never comes back is said once, and forgotten a week after the iPhone last asked", async () => {
+  const r = relay({ testMode: false });
+  assert.equal(await opens(r, "off"), "says so");
+  // Its alarm runs whenever it is due.
+  const pass = async (ms) => {
+    for (const end = r.clock + ms; ;) {
+      if (r.alarms.length && r.alarms.at(-1) <= end) { r.clock = Math.max(r.clock, r.alarms.at(-1)); r.alarms.length = 0; await r.core.alarm(); } else { r.clock = end; return; }
+    }
+  };
+  for (let day = 0; day < 40; day++) { await pass(25 * HOUR); assert.equal(await opens(r, "off"), "quiet"); }
+  assert.deepEqual([...r.store.keys()], ["missed"]);
+  await pass(6 * DAY);
+  assert.equal(r.store.size, 1);
+  await pass(DAY);
+  assert.equal(r.store.size, 0);
+  assert.equal(r.alarms.length, 0);
+});
+test("a press that works is saved once, whether or not the Mac was away before", async () => {
+  const r = relay({ testMode: false });
+  await opens(r, "off");
+  await opens(r, "on", HOUR);
+  const put = r.puts;
+  for (let i = 0; i < 5; i++) await opens(r, "on", HOUR);
+  assert.equal(r.puts - put, 5);
 });
 test("everything is deleted after an idle hour", async () => {
   const r = relay({ testMode: false });

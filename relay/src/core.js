@@ -9,14 +9,18 @@ const PER_HOUR = 60;
 const FROM_MAC_PER_MINUTE = 20;
 const MAX_ROUNDS = 200;
 const MAX_EVENTS = 200;
-const DAY = 24 * 3600_000;
+const HOUR = 3600_000;
+const DAY = 24 * HOUR;
+const WEEK = 7 * DAY;
+// On bad Wi-Fi the Mac may come and go every minute. Losing it again this soon is nothing new.
+const SOON = 10 * 60_000;
 
 export class RelayCore {
   constructor(platform) {
     this.p = platform;
     this.fromMacTimes = [];
-    // Everything is deleted after this long without use, so made-up passes leave nothing behind.
-    this.keep = platform.testMode ? DAY : 3600_000;
+    // Deleted after this long without use, see `forget`.
+    this.keep = platform.testMode ? DAY : HOUR;
   }
 
   // Returns the refusal, or { waiting } once the Mac was told. How long to wait is up to whoever asked: nothing here may keep
@@ -28,8 +32,9 @@ export class RelayCore {
     if (!m) return fail(400, "bad_request");
     if (Math.abs(received / 1000 - m.ts) > WINDOW) return fail(403, "stale");
 
-    // Checked before anything is saved: no Mac, no storage, and presses while it is offline don't use up the limit.
-    if (!this.p.connected(m.lane)) return fail(503, "mac_not_connected");
+    // Checked first: presses while the Mac is offline don't use up the limit.
+    const away = async () => ({ status: 503, body: await this.missed(m.lane, "mac_not_connected", { received }) });
+    if (!this.p.connected(m.lane)) return away();
 
     const guard = (await this.p.get("guard")) || { nonces: [], times: [] };
     guard.nonces = guard.nonces.filter(([, at]) => received - at < 3 * WINDOW * 1000);
@@ -44,8 +49,20 @@ export class RelayCore {
 
     const forwarded = this.p.now();
     const message = JSON.stringify({ t: "msg", ...m, forwarded });
-    if (!this.p.send(m.lane, message)) return fail(503, "mac_not_connected");
+    if (!this.p.send(m.lane, message)) return away();
     return { waiting: this.p.hold({ nonce: m.nonce, lane: m.lane, message, t: { received, forwarded } }) };
+  }
+
+  // The refusal when the Mac can't be reached. Neither the shortcut nor the Mac can remember that the iPhone was already told, so
+  // this does: `again` says so until the Mac has answered a press. Only one lane is remembered, so made-up ones can't pile up.
+  async missed(lane, error, t) {
+    const now = this.p.now(), last = await this.p.get("missed");
+    const again = last?.lane === lane && (!last.answered || now - last.told < SOON);
+    if (!again) {
+      await this.p.put("missed", { lane, told: now, asked: now });
+      await this.schedule();
+    } else if (now - last.asked > DAY) await this.p.put("missed", { ...last, asked: now });     // still in use, see `forget`
+    return { ok: false, error, ...(again && { again }), t };
   }
 
   // The Mac has a new connection. The old one may have died without anyone noticing, so whatever is still waiting
@@ -64,7 +81,10 @@ export class RelayCore {
     try { m = JSON.parse(text); } catch { return true; }
     if (m?.t === "reply" && [m.nonce, m.body, m.proof].every((x) => typeof x === "string")) {
       const w = this.p.waiting().find((w) => w.nonce === m.nonce);
-      w?.answer({ ok: true, reply: { nonce: m.nonce, body: m.body, proof: m.proof }, t: { ...w.t, replied: now } });
+      if (!w) return true;
+      w.answer({ ok: true, reply: { nonce: m.nonce, body: m.body, proof: m.proof }, t: { ...w.t, replied: now } });
+      const last = await this.p.get("missed");
+      if (last?.lane === lane && !last.answered) await this.p.put("missed", { ...last, answered: true });
     }
     if (m?.t === "ack" && this.p.testMode) {
       const replied = this.p.now();
@@ -100,9 +120,18 @@ export class RelayCore {
     return { status: 200, body: { ok: true, planned: rounds.length } };
   }
 
+  // Everything goes, except that the iPhone was told about a Mac that is still away. That stays for a week after the iPhone last asked.
+  async forget() {
+    const last = await this.p.get("missed");
+    await this.p.clear();
+    if (!last || last.answered || this.p.now() - last.asked >= WEEK) return;
+    await this.p.put("missed", last);
+    await this.p.setAlarm(last.asked + WEEK);
+  }
+
   async alarm() {
     const rounds = (this.p.testMode && (await this.p.get("rounds"))) || [];
-    if (!rounds.some((r) => !r.forwarded)) return this.p.clear();
+    if (!rounds.some((r) => !r.forwarded)) return this.forget();
     const due = rounds.filter((r) => !r.forwarded && r.at <= this.p.now() + 50);
     for (const r of due) r.forwarded = this.p.now();
     // Saved before sending, so a very fast answer always finds its round.

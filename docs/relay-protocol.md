@@ -55,7 +55,7 @@ Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never g
 - `POST /rounds`, `GET /rounds`: timed test wakes and their results. `GET /time?region=`: `{"now":<ms>}`, the object's clock. Both only when `TEST_MODE` is `"1"`; it is off unless a deploy turns it on, and the public server (`scripts/wake-server.jsonc`) ignores it.
 
 `type` is always `wake`. Anything else is refused, by the relay and by the Mac.
-The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour. Nothing is saved when the Mac is not connected.
+The relay refuses a `ts` more than 60 s off, a repeated `nonce`, and more than 6 messages a minute or 60 an hour. When the Mac isn't connected, a message doesn't count towards the limits, and nothing is saved except what "Said once" below describes.
 It then forwards the message and holds the request for up to 20 s while it waits for the Mac's reply.
 
 A connection can die without the relay noticing. So if the Mac connects while a request is waiting, the relay sends that request again on the new connection at once, exactly as before, `forwarded` included. This doesn't make the wait longer and doesn't count towards the limits. The first reply with the right nonce is the answer, whether it comes on the new connection or late on the old one. The waiting request is only kept with the open line to the iPhone, never in storage, and is gone once it is answered or the 20 s are over. Meanwhile the object can sleep. If the iPhone hangs up, the wait still goes on, so that a Mac that is just reconnecting gets the wake. If the Mac isn't connected when the request arrives, the answer is still `mac_not_connected` at once.
@@ -67,6 +67,12 @@ Success:
 Failure: `{"ok":false,"error":"<code>","t":{...}}` with a code of `unauthorized`, `bad_request`, `stale`, `replayed`, `rate_limited`, `mac_not_connected` or `mac_timeout`. Before a message gets that far it can also be `not_found` (404, no such address, or test mode is off), `too_big` (413, over 32 KB; a message over 1 KB is a `bad_request`) or `unavailable` (503, the object didn't answer: try again later). An error can come without `t`.
 
 Before anything reaches a Mac's object, the front door also refuses more than 60 presses and 60 other requests a minute from one internet address (an IPv6 /64 counts as one), more than 600 requests from one IPv6 /48, and more than 30 with one pass, connecting included. All of these answer `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
+
+### Said once
+
+`mac_not_connected` and `mac_timeout` also carry `"again":true` if the iPhone has already heard one of the two since the Mac last answered a message. Wake Mac's automation then shows nothing, so a Mac that is off is said once, not each time Claude or ChatGPT is opened. A press by hand always says why. It counts as heard too, and the relay isn't told which of the two it was. Only an answer ends this, not a new connection, because that may last a few seconds only. After an answer, a failure less than 10 minutes after the last one that was said still counts as the same, for a Mac on bad Wi-Fi. A relay that doesn't know `again` leaves it out, and the automation says it each time.
+
+For this the relay keeps the lane, when the iPhone was told, when it last asked, to the day, and whether the Mac has answered since. Only for one lane, the latest. It is deleted with everything else an hour after the last wake if the Mac has answered since, and otherwise a week after the iPhone last asked.
 
 ## WebSocket messages, JSON text
 
@@ -99,7 +105,7 @@ It also has `first` (true) in the answer to the first press with the mark since 
 
 ## What the server stores and sees
 
-- **Stored**, under the Mac's private name: when its latest wakes came, at most 60, and their nonces. It is deleted an hour after the last wake. Cloudflare keeps a history of such storage for up to 30 days, so it may still be possible to bring it back.
+- **Stored**, under the Mac's private name: when its latest wakes came, at most 60, and their nonces. It is deleted an hour after the last wake. And while the Mac can't be reached, that the iPhone was told so, see "Said once". That goes a week after the iPhone last asked. Cloudflare keeps a history of such storage for up to 30 days, so it may still be possible to bring it back.
 - **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, what iOS adds to a request by itself, such as its version, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address. While a wake waits for its answer, at most 20 s, it stays with the open line to the iPhone.
 - **In test mode** it also stores the planned wakes and when connections opened and closed, for a day.
 - Cloudflare carries the traffic and sees what any host sees. For a domain of one's own, like Yawn's, it also [keeps samples of the requests](https://developers.cloudflare.com/waf/analytics/security-analytics/) for up to 31 days. Whoever runs the server can look through those, also by internet address, gets totals such as the number of requests, and could watch requests live or change the code. That's why `K` never goes there.
@@ -107,7 +113,7 @@ It also has `first` (true) in the answer to the first press with the mark since 
 ## What a stranger could do
 
 - With both secrets, which are in the shortcut or in the pairing file in iCloud Drive: wake the Mac, keep it awake by pressing again and again (on battery down to the limit), and read its answers. They can also pose as the Mac, so that real presses don't arrive and the iPhone gets a false answer. No message runs, opens, reads or unlocks anything. New secrets shut out somebody with an old copy, but not somebody who can still open that Apple Account's shortcuts and iCloud Drive. Whoever can change the shortcut or the file can also send the iPhone to another server.
-- With only the pass: pose as the Mac and catch a `wake`, use up the limits so that real ones are refused, or briefly disturb the Mac's sleep with junk and by taking over its connection. The limits above and the Mac's own break slow this down, and new secrets end it.
+- With only the pass: pose as the Mac and catch a `wake`, use up the limits so that real ones are refused, make the automation say once more, or not at all, that the Mac can't be reached, or briefly disturb the Mac's sleep with junk and by taking over its connection. The limits above and the Mac's own break slow this down, and new secrets end it.
 - As a dishonest relay: the same without limits, and read the answers.
 - Neither can make a `wake` up or change one, because each needs its own proof made with `K`. An old one works again only if somebody also sets the Mac's clock back by more than an hour.
 

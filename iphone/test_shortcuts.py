@@ -234,8 +234,9 @@ def by_hand(nonce):
 class Relay:
     """Follows docs/relay-protocol.md, with a Mac behind it."""
 
-    def __init__(self, body=AWAKE, error=None, page=None, change=lambda reply: reply, region="(weur)?", first=False):
+    def __init__(self, body=AWAKE, error=None, page=None, change=lambda reply: reply, region="(weur)?", first=False, again=False):
         self.body, self.error, self.page, self.change, self.region = body, error, page, change, region
+        self.again = again      # it already said this error last time
         self.first = first      # a new Wake Mac was made, and nobody pressed it by hand yet
 
     def __call__(self, p):
@@ -249,7 +250,7 @@ class Relay:
         if self.page is not None:
             return self.page
         if self.error:
-            return {"ok": False, "error": self.error}
+            return {"ok": False, "error": self.error, **({"again": True} if self.again else {})}
         told = self.body
         if self.first and by_hand(m["nonce"]):
             self.first, told = False, {**self.body, "first": True}
@@ -374,6 +375,13 @@ class AutomationTests(unittest.TestCase):
                 for phone in self.quiet_runs(Relay(error=code)):
                     self.assertEqual(phone.shown, [("note", "Couldn't wake your Mac", words)])
         self.assertEqual(press(opened="Claude", pairing=None).shown, [("note", "Couldn't wake your Mac", make.NOT_PAIRED)])
+
+    def test_the_same_trouble_again_is_not_said_again(self):
+        """Neither the shortcut nor a Mac that is off can remember that. The server does."""
+        for error in ("mac_not_connected", "mac_timeout"):
+            for phone in self.quiet_runs(Relay(error=error, again=True)):
+                self.assertEqual((len(phone.sent), phone.shown), (1, []))
+            self.assertEqual(self.press(Relay(error=error, again=True)).shown, [("alert", "Couldn't wake your Mac", make.ERRORS[error])])
 
     def test_opening_the_app_often_stays_quiet(self):
         for phone in self.quiet_runs(Relay(error="rate_limited")):

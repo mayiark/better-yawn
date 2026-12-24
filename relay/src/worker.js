@@ -14,6 +14,8 @@ It's running. In Yawn's Settings on your Mac, click "Use your own server" and pa
 `;
 // Marks an object's lines to waiting iPhones. No lane of a Mac can have this name.
 const PRESS = "/press";
+// Only from here to an object. Nobody else can ask for it, see ROUTES.
+const MISSED = "/missed";
 // The public server never takes test settings, not even from a deploy that asks for them.
 const testMode = (env) => env.TEST_MODE === "1" && !env.PUBLIC;
 
@@ -43,13 +45,16 @@ async function press(object, url, text) {
   const got = new Promise((done) => {
     line.addEventListener("message", ({ data }) => done(json(200, JSON.parse(data))));
     line.addEventListener("close", () => done(json(503, { ok: false, error: "unavailable" })));
-    timer = setTimeout(() => done(json(504, { ok: false, error: "mac_timeout", t: { received, replied: Date.now() } })), REPLY_WAIT);
+    timer = setTimeout(() => done(null), REPLY_WAIT);
   });
   line.accept();
   const response = await got;
   clearTimeout(timer);
   line.close();
-  return response;
+  if (response) return response;
+  const t = { received, replied: Date.now() };
+  return object.fetch(new URL(MISSED, url), { method: "POST", body: JSON.stringify({ lane: m.lane, t }) })
+    .catch(() => json(504, { ok: false, error: "mac_timeout", t }));
 }
 
 export default {
@@ -137,6 +142,10 @@ export class MacObject extends DurableObject {
     if (url.pathname === "/send") {
       const { waiting, status, body } = await this.core.send(request.headers.get("Yawn-Press"));
       return waiting ? new Response(null, { status: 101, webSocket: waiting }) : json(status, body);
+    }
+    if (url.pathname === MISSED) {
+      const { lane, t } = await request.json();
+      return json(504, await this.core.missed(lane, "mac_timeout", t));
     }
     const result = request.method === "POST" ? await this.core.plan(await request.text())
       : await this.core.results();

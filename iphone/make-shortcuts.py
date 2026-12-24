@@ -324,7 +324,7 @@ def wake_mac(name, inside=None):
                 s.set("Nonce", mark_press(s, inside["key"], named("Nonce")))
 
     if inside:
-        send_if_timed(s, inside["url"], inside["key"], inside["pass"], "", "main", named("Nonce"))
+        send_if_timed(s, started, inside["url"], inside["key"], inside["pass"], "", "main", named("Nonce"))
     else:
         pairing = pairing_file(s)
         with s.when(pairing, "has value") as has_file:
@@ -333,7 +333,7 @@ def wake_mac(name, inside=None):
                            r"^https://[A-Za-z0-9.:-]+\n[0-9a-f]{64}\n[0-9a-f]{64}\n(%s)?\n[a-z0-9-]{1,32}$" % "|".join(REGIONS))
             with s.when(good, "has value") as is_good:
                 read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
-                send_if_timed(s, url, key, relay_pass, region, lane)
+                send_if_timed(s, started, url, key, relay_pass, region, lane)
                 is_good.otherwise()
                 s.set_text("Problem", NOT_PAIRED)
             has_file.otherwise()
@@ -370,7 +370,7 @@ def send_if_timed(s, *address):
         s.set_text("Problem", BAD_CLOCK)
 
 
-def send_wake(s, url, key, relay_pass, region, lane, nonce=None):
+def send_wake(s, started, url, key, relay_pass, region, lane, nonce=None):
     """Sets Problem to "none" and Reply body to the Mac's answer, or Problem to what went wrong."""
     time, nonce = named("Time"), nonce or make_nonce(s, key)
     proof = s.proof("Proof", key, "yawn1\nwake\n", time, "\n", nonce, "\n", lane)
@@ -394,10 +394,16 @@ def send_wake(s, url, key, relay_pass, region, lane, nonce=None):
             answered.otherwise()
             reason = s.lookup("Reason", s.dictionary("Reasons", {"error=" + k: v for k, v in ERRORS.items()}),
                               "error=", s.lookup("Error", answer, "error"))
+            # The server says when it is the same trouble as last time. The automation has said that already, so it is as quiet as
+            # after too many tries. Whoever presses the button always hears why.
+            again = s.lookup("Again", answer, "again")
             with s.when(reason, "has value"):
                 # As text, like everywhere else. If one value a variable can get comes straight from a dictionary, Shortcuts
                 # doesn't know its kind, and every "is" with that variable stops with an error.
                 s.set_text("Problem", reason)
+            with s.when(again, "has value"):
+                with s.when(started, "is not", "Started by:"):
+                    s.set_text("Problem", TOO_MANY)
 
 
 def phone_check(name):

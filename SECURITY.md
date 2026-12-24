@@ -27,7 +27,7 @@ If setup showed you a QR code instead, the key isn't in the shortcut but in `yaw
 Only waking from the iPhone uses it. It never gets the key, so it can't make up a wake.
 
 - It sees your internet address, when your Mac is connected, when you wake it, and your Mac's answer: whether it stays awake, the battery, whether it's charging, which agents work, why it last slept, and whether this was the first press of a new Wake Mac.
-- It stores when the last wakes came and their random numbers, and deletes them an hour after the last one. Cloudflare, where it runs, can bring such data back for up to 30 days.
+- It stores when the last wakes came and their random numbers, and deletes them an hour after the last one. While your Mac can't be reached, it also stores that your iPhone was told so, and deletes that a week after your iPhone last asked. Cloudflare, where it runs, can bring such data back for up to 30 days.
 - Yawn's server doesn't save your internet address. But Cloudflare keeps samples of the requests for up to 31 days, and whoever runs the server can look through them, also by internet address.
 - A hacked server could hold a wake back, deliver it later, or disturb your Mac's sleep.
 
