@@ -200,4 +200,23 @@ import YawnCore
         try await wait("big again", play) { play.isBig && play.flow.phonePart == .press }
         play.window.close()
     }
+
+    /// From the menu bar, while setup is still open.
+    @Test(arguments: [false, true]) func yawnIsRemovedMeanwhile(isSmall: Bool) async throws {
+        let play = Play(atThePhone(), quick)
+        if isSmall {
+            play.flow.start()
+            try await wait("small", play) { play.isSmall }
+        } else {
+            play.flow.start(at: .finish)
+        }
+        play.fake.removal = .running
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(play.window.isVisible, "the user may still say no")
+        play.fake.removal = .no
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(play.window.isVisible)
+        play.fake.removal = .left(["Something"])
+        try await wait("setup is gone", play) { !play.window.isVisible }
+    }
 }

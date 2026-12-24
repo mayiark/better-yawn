@@ -531,6 +531,7 @@ struct NoPhone: PhoneLinking {
     }
 
     func finishSetup() {
+        if removed { return }       // or the deleted folder would come back
         coordinator.setupWasFinished = true
         openAtLoginOnce()
     }

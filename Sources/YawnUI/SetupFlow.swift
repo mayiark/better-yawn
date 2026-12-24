@@ -83,7 +83,7 @@ import YawnCore
     /// Only the agents were asked for. What else is missing can wait, except for a helper that doesn't work at all.
     private let isConnectAgain: Bool
     var asksAboutNewKey: Bool { (newKey == .asking || newKey == .wanted) && !movesOn }
-    /// Closes the window. Only for `isPhoneAgain`, which has no last page.
+    /// Closes the window. For `isPhoneAgain`, which has no last page, and once Yawn was removed.
     @ObservationIgnored var end: () -> Void = {}
     /// The step goes on in another app, and the window stands small beside it.
     enum Elsewhere {
@@ -570,7 +570,7 @@ import YawnCore
 
     private func watch() {
         withObservationTracking {
-            _ = (controller.steps, controller.sleepIsOffElsewhere, controller.phoneShortcut, controller.lastPhoneAutomation)
+            _ = (controller.steps, controller.sleepIsOffElsewhere, controller.phoneShortcut, controller.lastPhoneAutomation, controller.removal)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.closed else { return }
@@ -581,6 +581,7 @@ import YawnCore
     }
 
     private func update() {
+        if case .left = controller.removal { return end() }     // Yawn was removed from Settings, and says there what is left to do
         guard !movesOn, asking == nil else { return }
         if page == .agents, !begun.isEmpty { connect() }       // one may turn up while another waits for its approval
         if page == .agents, searches, request != nil {      // it is there and needs approval, but the user is still where they got it

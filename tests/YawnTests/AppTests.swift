@@ -1448,6 +1448,17 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(!FileManager.default.fileExists(atPath: w.folder.path))
     }
 
+    /// Its window is still open, and closes once Yawn is removed. That counts as finished, but there is nothing to save any more.
+    @Test func removingInTheMiddleOfSetupLeavesNothing() async {
+        let w = World()
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        await w.app.remove()
+        w.app.finishSetup()
+        #expect(!FileManager.default.fileExists(atPath: w.folder.path))
+        await w.end()
+    }
+
     @Test func cancellingRemovalChangesNothing() async {
         let w = World()
         await w.app.start()
