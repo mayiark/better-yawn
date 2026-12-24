@@ -43,6 +43,8 @@ struct AgentEvent: Codable, Equatable {
     var started: TimeInterval?
     /// The subagent it came from, or nil for the chat itself. Both have the chat's session.
     var by: String?
+    /// The subagent's last step, as far as anybody knows. Only a stop hook of the user's own or a message lets it go on.
+    var handedOver: Bool?
     /// The turn it belongs to. Only Codex says.
     var turn: String?
     /// Background work when a turn ended: shell commands, and everything else. Only Claude says.

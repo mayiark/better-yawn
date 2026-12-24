@@ -143,6 +143,10 @@ if let owner = findAgent() { saved["pid"] = Int(owner.pid); saved["started"] = o
 // Subagents share the chat's session. What each of them did last is kept apart until it stops.
 let subagent = clean(hook["agent_id"]), own = event != "SubagentStop" ? subagent.map { "_\($0)" } ?? "" : ""
 saved["by"] = subagent
+// A subagent of Claude Code hands over its report with a tool. The event for that one usually comes when it has stopped already.
+if event == "PostToolBatch", subagent != nil, let calls = hook["tool_calls"] as? [[String: Any]] {
+    saved["handedOver"] = calls.contains { $0["tool_name"] as? String == "SubagentHandback" } ? true : nil
+}
 if agent == "codex" { saved["turn"] = clean(hook["turn_id"]) }
 // When Claude Code goes on by itself, for example with `/loop`. What it will do then isn't kept. Milliseconds since 1970.
 if event == "Stop", subagent == nil, let planned = hook["session_crons"] as? [[String: Any]] {

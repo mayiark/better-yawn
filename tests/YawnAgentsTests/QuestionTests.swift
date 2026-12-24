@@ -103,6 +103,23 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
         #expect(look(asked + [event("SubagentStop", 20, by: "one")], commandAt: 25).asked == nil)
     }
 
+    /// The user's own hook can send it back to work, and nothing says so before its next step. A closed Mac must not sleep until then.
+    @Test func whoHandedOverStillCountsAsWork() {
+        var last = event("PostToolBatch", 21, by: "one"); last.handedOver = true
+        var end = event("Stop", 10), stopped = event("SubagentStop", 20, by: "one")
+        end.tasks = 1; end.shells = 0; stopped.tasks = 0; stopped.shells = 0
+        #expect(look([end, stopped, last]).working)
+        #expect(look([event("PermissionRequest", 30), stopped, last], commandAt: 40) == (nil, false))
+    }
+
+    /// Older versions of Yawn left such files behind, and those don't say what they are. The end of a turn without subagents settles them.
+    @Test func oldLeftoversEndWithTheTurn() {
+        var end = event("Stop", 10); end.tasks = 0; end.shells = 0
+        let old = [event("SubagentStop", 4, by: "two"), event("PostToolBatch", 5, by: "one"), end]
+        #expect(!look(old).working)
+        #expect(look(old + [event("PermissionRequest", 30)], commandAt: 40).asked == nil)
+    }
+
     @Test func twoQuestions() {
         let both = [event("PermissionRequest", 10, by: "one"), event("ToolRequest", 12, by: "two")]
         #expect(look(both).asked == 10)

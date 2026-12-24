@@ -291,7 +291,9 @@ struct SessionTracker {
                 if e.by == nil, let turn = e.turn, let ended, turn != ended { turnOver = false }
                 if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
                 if e.by == nil, e.event == "PostToolBatch" { turnOver = false }     // it was sent back to work, see `reply`
-                answered(); now.steps[by] = e.awake
+                answered()
+                // It still counts as work, in case it goes on. But no command is its own until it takes another step.
+                now.steps[by] = e.handedOver == true ? nil : e.awake
             // `/compact` has no prompt, and SubagentStop says when it is done. In a turn, Claude does the same by itself and goes on.
             case "PreCompact" where working != true:
                 set(true, e); turnOver = true; answered()

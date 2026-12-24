@@ -463,6 +463,37 @@ extension SessionTracker {
         #expect(Set(AgentEvent.read(from: box.paths.events).map(\.event.by)) == [nil, "one", "two"])
     }
 
+    /// Claude Code's subagents hand over their report with a tool, and the event for it may come before, while or after the one that says
+    /// they stopped. Gone or not, none of them is running the command that the user has just allowed.
+    @Test(arguments: [1, 2, 5, 20]) func subagentsThatHandedOverDontHideAnAnswer(count: Int) async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func say(_ name: String, _ by: String = "", tool: String = "Bash") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(name)","agent_id":"\#(by)","tool_calls":[{"tool_name":"Read"},{"tool_name":"\#(tool)"}]}"#)
+        }
+        func look() throws -> AgentSession {
+            // If the tests themselves were started by an agent, the hook finds that one, and otherwise none.
+            let events = AgentEvent.read(from: box.paths.events).map { var e = $0.event; e.pid = 7; e.started = 1; return e }, clock = Clock.read()
+            let allowed = AgentProcess(agent: .claude, pid: 7, started: 1, commands: [.init(pid: 9, started: clock.now.awake, cpu: 0, listens: false)])
+            var tracker = SessionTracker()
+            return try #require(tracker.sessions(events: events, processes: [allowed], hooked: [.claude], clock: clock).first)
+        }
+        try say("UserPromptSubmit")
+        for i in 0..<count { try say("SubagentStart", "a\(i)") }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 0..<count {
+                group.addTask { try say("SubagentStop", "a\(i)") }
+                group.addTask { try say("PostToolBatch", "a\(i)", tool: "SubagentHandback") }
+            }
+            try await group.waitForAll()
+        }
+        try say("PermissionRequest")
+        #expect(try look().question == nil)
+        // One that was sent back to work may be the one that runs the command.
+        try say("PostToolBatch", "a0"); try say("PermissionRequest")
+        #expect(try look().question != nil)
+    }
+
     /// npm and Homebrew delete the old Claude Code or Codex during an update, also while somebody works with it.
     @Test(arguments: [(AgentKind.claude, "claude.exe"), (.codex, "codex")]) func anAgentIsStillThereAfterItsUpdate(agent: AgentKind, name: String) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-updated-\(UUID())"), program = folder.appending(path: name)
