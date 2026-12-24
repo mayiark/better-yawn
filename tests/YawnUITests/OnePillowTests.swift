@@ -139,6 +139,21 @@ import YawnCore
         #expect(!fake.ran.contains(.keepAwake) && !flow.looksAway)
     }
 
+    /// The window was closed while macOS asked, or the menu asked. Opened now, setup waits for the same answer.
+    @Test func setupIsOpenedWhileMacOSAsks() async throws {
+        let fake = FakeController(steps: [.keepAwake: .working]), flow = setup(fake, seen: true)
+        flow.start()
+        #expect(flow.page == .password && flow.looksAway)
+        try await wait("the answer") { !flow.looksAway }
+        flow.close()
+        let removing = FakeController(), other = setup(removing, seen: true)
+        other.start()
+        removing.removal = .running
+        other.enterPassword()
+        #expect(!other.looksAway, "Settings is asking for it")
+        other.close()
+    }
+
     /// Covered, minimized or on another desktop, a window doesn't count.
     @Test(arguments: [true, false]) func setupKnowsWhetherItIsSeen(seen: Bool) async throws {
         let flow = SetupFlow(controller: FakeController())
@@ -159,6 +174,13 @@ import YawnCore
         #expect(start.duration(to: .now) >= Motion.lookAway, "the pillow needs the time")
         try await wait("over") { !hanger.isAsking }
         #expect(!hanger.hangs)
+    }
+
+    @Test func removingWaitsForTheOtherPassword() {
+        func isOn(_ button: String, _ state: StepState) -> Bool? {
+            Accessible.elements(SettingsView(controller: FakeController(steps: [.keepAwake: state]), asking: true)).first { $0.label == button }?.isOn
+        }
+        #expect(isOn("Remove Yawn", .working) == false && isOn("Cancel", .working) == true && isOn("Remove Yawn", .done) == true)
     }
 
     // MARK: - At the top

@@ -179,7 +179,7 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private let coordinator: Coordinator
     /// How many times each step is running now. A step the user left may still be finishing.
     @ObservationIgnored private var running: [SetupStep: Int] = [:]
-    @ObservationIgnored private var preparing: Task<Void, any Error>?
+    @ObservationIgnored private var settingUpBlocker: Task<Void, any Error>?
     @ObservationIgnored private var checker: Task<Void, Never>?
     @ObservationIgnored private var helperCheck: Task<Void, Never>?
     /// The helper worked before, and still didn't answer after a while.
@@ -599,7 +599,8 @@ struct NoPhone: PhoneLinking {
 
     /// Looks at what is really in place, without changing anything or asking for anything.
     private func checkSteps() async {
-        for step in SetupStep.allCases {
+        // A helper that is just being replaced would look broken.
+        for step in SetupStep.allCases where step != .keepAwake || settingUpBlocker == nil {
             let found = await state(of: step)
             guard running[step, default: 0] == 0, steps[step] != found, step != .phone || !phoneStepIsOpen else { continue }
             if found == .waiting {
@@ -744,7 +745,7 @@ struct NoPhone: PhoneLinking {
         show(.working, for: step)
         do {
             switch step {
-            case .keepAwake: try await setUpBlocker()
+            case .keepAwake: try await setUpBlockerOnce()
             case .claude: try await setUpHooks(.claude, step)
             case .codex: try await setUpHooks(.codex, step)
             case .phone: try await setUpPhone()
@@ -764,7 +765,7 @@ struct NoPhone: PhoneLinking {
     }
 
     private func setUpBlocker() async throws {
-        do { try await prepareBlocker() } catch { _ = await lookAtHelper(); throw error }
+        do { try await pieces.blocker.prepare() } catch { _ = await lookAtHelper(); throw error }
         var silent = 0
         while true {
             switch await lookAtHelper() {
@@ -780,11 +781,11 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    /// Two password windows must never be open at once.
-    private func prepareBlocker() async throws {
-        let task = preparing ?? Task { [blocker = pieces.blocker] in try await blocker.prepare() }
-        preparing = task
-        defer { preparing = nil }
+    /// Two password windows must never be open at once. A window that was closed and opened again waits for the same answer, and
+    /// leaving it doesn't end what the user has already said yes to.
+    private func setUpBlockerOnce() async throws {
+        let task = settingUpBlocker ?? Task { defer { settingUpBlocker = nil }; try await setUpBlocker() }
+        settingUpBlocker = task
         try await task.value
     }
 
@@ -957,6 +958,8 @@ struct NoPhone: PhoneLinking {
     // MARK: - Removing
 
     func remove() async {
+        // The helper would come after Yawn is gone.
+        if settingUpBlocker != nil { return }
         if removing == nil, removal == .no {
             removal = .running
             removing = Task {

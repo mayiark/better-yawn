@@ -497,6 +497,33 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(await w.blocker.prepared == 1)
     }
 
+    /// Setup was closed while macOS asked, and opened again. The new helper needs a moment to start, and nobody asks twice.
+    @Test func aSecondVisitWaitsForTheSameAnswer() async {
+        let w = World()
+        await w.blocker.afterPreparing(.unavailable("not yet"))
+        let one = Task { await w.app.run(.keepAwake) }
+        #expect(await w.until { await w.blocker.looks > 1 })
+        one.cancel()
+        let two = Task { await w.app.run(.keepAwake) }
+        try? await Task.sleep(for: .milliseconds(3))
+        await w.blocker.set(.ready)
+        await one.value; await two.value
+        #expect(await w.blocker.prepared == 1 && w.app.steps[.keepAwake] == .done)
+    }
+
+    /// The helper would come onto the Mac after Yawn is gone.
+    @Test func nothingIsRemovedWhileTheHelperIsOnItsWay() async {
+        let w = World()
+        let run = Task { await w.app.run(.keepAwake) }
+        #expect(await w.until { await w.blocker.prepared == 1 })
+        await w.app.remove()
+        #expect(w.app.removal == .no)
+        await run.value
+        #expect(await w.blocker.uninstalls == 0 && w.app.steps[.keepAwake] == .done)
+        await w.app.remove()
+        #expect(await w.blocker.uninstalls == 1)
+    }
+
     @Test(arguments: [(AgentForm.app, "In ChatGPT"), (.command, "more than 9, some aren’t from Yawn")]) func codexWaitsForTrust(form: AgentForm, words: String) async {
         let w = World()
         w.hooks.states[.codex] = .notInstalled

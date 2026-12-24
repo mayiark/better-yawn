@@ -236,6 +236,7 @@ struct SettingsView: View {
                 HStack(spacing: 16) {
                     Button(page == .removing ? "Removing…" : "Remove Yawn", action: remove)
                         .buttonStyle(FatButton(fill: Brand.pink, text: .black))
+                        .disabled(controller.steps[.keepAwake] == .working)       // one password at a time
                     Button("Cancel") { asking = false }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction)
                         .opacity(page == .removing ? 0 : 1)
                 }

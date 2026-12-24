@@ -248,10 +248,12 @@ import YawnCore
         for page in [Page.password, .agents, .phone] where !isMissing(page) { stars.insert(page) }
         watch()
         if let page { go(to: page) } else { goOn(to: next(after: .welcome)) }
+        // macOS still asks, from before this window was closed or from the menu.
+        if self.page == .password, controller.steps[.keepAwake] == .working { enterPassword() }
     }
 
     func enterPassword() {
-        guard asking == nil, !movesOn else { return }
+        guard asking == nil, !movesOn, controller.removal == .no else { return }
         if page == .finish { isLate = true }
         wasUpdate = isUpdate
         looksAway = true

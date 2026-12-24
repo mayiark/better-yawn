@@ -320,17 +320,27 @@ private struct QuickClock: TimeKeeping {
         await around.end()
     }
 
-    /// Before the click, or while macOS asks for the password.
-    @Test(arguments: [true, false]) func nothingHappensWhileYawnIsRemoved(before: Bool) async {
+    @Test func removingWaitsUntilSleepIsBack() async {
         let around = Around(), app = around.app
-        await around.start(before ? .works : .isMissing)
+        await around.start(.isMissing)
         around.installer.waits = true
-        let click = before ? nil : Task { await app.turnSleepBackOn() }
-        if !before { #expect(await around.until { around.installer.windows == 1 }) }
+        let click = Task { await app.turnSleepBackOn() }
+        #expect(await around.until { around.installer.windows == 1 })
+        await app.remove()
+        #expect(app.removal == .no, "macOS already asks for a password")
+        around.installer.waits = false
+        await click.value
+        #expect(!around.mac.disabled && around.installer.windows == 1)
+        await around.end()
+    }
+
+    @Test func nothingHappensWhileYawnIsRemoved() async {
+        let around = Around(), app = around.app
+        await around.start(.works)
+        around.installer.waits = true
         await app.remove()
         #expect(app.removal != .no && !app.sleepIsOffElsewhere && !around.choices.contains("Turn sleep back on"))
         around.installer.waits = false
-        await click?.value
         await app.turnSleepBackOn()
         #expect(await around.helper.asked == 0)
         #expect(around.mac.disabled && app.sleepTrouble == nil)
