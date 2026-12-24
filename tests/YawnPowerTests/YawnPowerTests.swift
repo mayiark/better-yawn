@@ -220,6 +220,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     }
 
     @Test func onlyTheNewestConnectionCanEndTheHold() {
+        mac.lid = true
         let lease = mac.lease(Int.self)
         #expect(lease.hold(1))
         #expect(lease.hold(2))
