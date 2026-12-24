@@ -1415,6 +1415,19 @@ extension SessionTracker {
         #expect(left.components(separatedBy: "/bin/yawn-hook' claude").count == 2 && left.contains("say hi"))
     }
 
+    /// Claude Code puts a new hook into a group that is already there, which may be Yawn's.
+    @Test(arguments: [true, false]) func keepsAHookInTheSameGroupAsYawns(isFirst: Bool) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let theirs = "{ \"type\": \"command\", \"command\": \"say done\" }"
+        try box.write("{}", .claude)
+        try box.installer.install(for: .claude)
+        try box.write(isFirst ? box.text(.claude).replacing("\"hooks\": [{", with: "\"hooks\": [\(theirs), {", maxReplacements: 1)
+                              : box.text(.claude).replacing(" }] }", with: " }, \(theirs)] }", maxReplacements: 1), .claude)
+        try box.installer.uninstall(for: .claude)
+        let left = try JSONSerialization.jsonObject(with: Data(box.text(.claude).utf8)) as? NSDictionary
+        #expect(left == ["hooks": ["UserPromptSubmit": [["hooks": [["type": "command", "command": "say done"]]]]]])
+    }
+
     @Test(arguments: [AgentKind.claude]) func neverLosesAnotherProgramsSave(agent: AgentKind) throws {
         let box = try Sandbox(); defer { box.remove() }
         try box.write("{}", agent)
