@@ -1090,13 +1090,18 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
     @Test func theNewestYawnWinsAndTheOldOneCannotEndIt() async throws {
         let (server, endpoint) = startServer()
-        let links = (0..<2).map { _ in XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) } }
-        try await links[0].send(.keepConnection, Self.ends)
-        try await links[1].send(.keepConnection, Self.other)
+        let new = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        var old: XPCHelperLink? = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        try await old?.send(.keepConnection, Self.ends)
+        try await new.send(.keepConnection, Self.other)
         #expect(keeping.running == 1 && keeping.most == 1)
-        try await links[0].send(.keepConnection)
+        try await old?.send(.keepConnection)
         #expect(keeping.running == 1)
-        withExtendedLifetime((server, links)) {}
+        old = nil
+        #expect(await eventually { server.queue.sync { server.yawns.count == 1 } })
+        try await new.send(.keepConnection, Self.other)     // answered after the helper is done with the lost one
+        #expect(keeping.asked.count == 2 && keeping.running == 1, "not even by quitting")
+        withExtendedLifetime((server, new)) {}
     }
 
     @Test func aConnectionThatIsNotYawnsIsRefusedAndTheOldOneEnds() async throws {
