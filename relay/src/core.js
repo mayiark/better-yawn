@@ -6,7 +6,7 @@ import { LANE, WINDOW, parseRequest } from "./protocol.js";
 
 const PER_MINUTE = 6;
 const PER_HOUR = 60;
-const FROM_MAC_PER_MINUTE = 20;
+export const FROM_MAC_PER_MINUTE = 20;
 const MAX_ROUNDS = 200;
 const MAX_EVENTS = 200;
 const HOUR = 3600_000;

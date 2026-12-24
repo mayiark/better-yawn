@@ -358,6 +358,36 @@ test("one customer with very many IPv6 addresses can't ask as often as they like
   assert.ok(through >= 600 && through <= 1200, `${through} went through`);
   assert.equal(await send(1, "2001:db8:2::1"), 400);
 });
+// Cloudflare charges for each message, and its spending limit doesn't stop those on a line that is open already.
+test("who ignores being cut off is hung up on, also after the object slept", async () => {
+  const spy = `import worker, { MacObject as Real } from "./worker.js"; let got = 0;
+    export default { fetch: (r, env, ctx) => new URL(r.url).pathname === "/got" ? new Response(String(got)) : worker.fetch(r, env, ctx) };
+    export class MacObject extends Real { webSocketMessage(...x) { got++; return super.webSocketMessage(...x); } }`;
+  const { mf, url } = await start("public", { spy });
+  const got = async () => Number(await (await fetch(new URL("/got", url))).text());
+  const line = (n) => new Promise((done) => {
+    const socket = net.connect(url.port, "127.0.0.1"), l = { gone: false, say: (n) => socket.write(Buffer.concat(Array(n).fill(frame(1, "x", true)))) };
+    socket.on("error", () => {});
+    socket.on("close", () => { l.gone = true; });
+    socket.once("data", () => done(l));       // reads on, but never answers a goodbye
+    socket.write(["GET /mac HTTP/1.1", "Host: relay", "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13",
+      "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==", "Authorization: " + pass(n), "", ""].join("\r\n"));
+  });
+  const heard = async (count) => { for (let i = 0; i < 300 && await got() < count; i++) await new Promise((done) => setTimeout(done, 10)); assert.equal(await got(), count); };
+  const sleep = async (n) => mf.unsafeEvictDurableObject("relay", "MacObject", { name: ":" + (await macId(pass(n))), webSockets: "hibernate" });
+
+  const flood = await line(901);
+  flood.say(5000);
+  await until(() => flood.gone);
+  assert.ok(await got() < 100, `${await got()} messages reached the object`);
+
+  const before = await got(), slow = await line(902);
+  for (const all of [20, 40, 60]) { slow.say(20); await heard(before + all); await sleep(902); }
+  assert.equal(slow.gone, false);
+  slow.say(20);
+  await until(() => slow.gone);
+  assert.ok(await got() < before + 80);
+});
 test("the object learns nothing about the sender", async () => {
   const spy = `import worker from "./worker.js"; export default worker;
     import { DurableObject } from "cloudflare:workers";

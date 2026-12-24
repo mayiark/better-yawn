@@ -1,7 +1,7 @@
 // The Cloudflare side: checks the pass, finds that Mac's object and hands the work to RelayCore.
 import { DurableObject } from "cloudflare:workers";
 import { LANE, REGIONS, REPLY_WAIT, limitKey, macId, networkKey, parseRequest } from "./protocol.js";
-import { RelayCore } from "./core.js";
+import { FROM_MAC_PER_MINUTE, RelayCore } from "./core.js";
 
 const json = (status, body) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const MAX_BODY = 32_768;
@@ -16,6 +16,8 @@ It's running. In Yawn's Settings on your Mac, click "Use your own server" and pa
 const PRESS = "/press";
 // Only from here to an object. Nobody else can ask for it, see ROUTES.
 const MISSED = "/missed";
+// This many messages in a minute on one line, or in all once it was told to go, only come from somebody who ignores that.
+const CUT_OFF_AFTER = 3 * FROM_MAC_PER_MINUTE;
 // The public server never takes test settings, not even from a deploy that asks for them.
 const testMode = (env) => env.TEST_MODE === "1" && !env.PUBLIC;
 
@@ -156,8 +158,16 @@ export class MacObject extends DurableObject {
   }
 
   alarm() { return this.core.alarm(); }
+  // `close` only asks. Cloudflare charges for each message that comes after it, and its spending limit doesn't stop messages on a
+  // line that is open already. `abort` really hangs up, on every line of this Mac. The count stays with the line, because the
+  // object forgets everything when it sleeps.
   async webSocketMessage(socket, text) {
-    if (!(await this.core.fromMac(this.ctx.getTags(socket)[0], text))) socket.close(4008, "too many messages");
+    const now = Date.now(), last = socket.deserializeAttachment();
+    const line = last && (last.told || now - last.since < 60_000) ? last : { since: now, count: 0 };
+    if (++line.count > CUT_OFF_AFTER) return this.ctx.abort("too many messages");
+    line.told ||= line.count > FROM_MAC_PER_MINUTE;
+    socket.serializeAttachment(line);
+    if (line.told || !(await this.core.fromMac(this.ctx.getTags(socket)[0], text))) socket.close(4008, "too many messages");
   }
   webSocketClose(socket, code) { return this.note("close", socket, code); }
   webSocketError(socket) { return this.note("error", socket); }
