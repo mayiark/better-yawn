@@ -23,9 +23,16 @@ struct CodexPlugin: Sendable {
     let save: @Sendable (_ new: Data, _ file: URL, _ old: Data) throws -> Void
 
     private var source: URL { paths.yawn.appending(path: "codex-plugin") }
-    /// Codex runs its own copy.
-    private var copy: URL { paths.codex.appending(path: "plugins/cache/yawn/yawn/\(Self.version)") }
-    var installedHooks: URL { copy.appending(path: "hooks/hooks.json") }
+    /// Codex runs its own copy. This is where it keeps that, in a folder named after the version (seen until 0.180.0).
+    private var cache: URL { paths.codex.appending(path: "plugins/cache/yawn/yawn") }
+    /// Nil if there is none, or if a newer Codex keeps it somewhere else.
+    private var copy: URL? {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
+        let copies = folders.filter { FileManager.default.fileExists(atPath: $0.appending(path: Self.hooksFile).path) }
+        return copies.first(where: isOurs) ?? copies.first
+    }
+    private static let hooksFile = "hooks/hooks.json"
+    var installedHooks: URL { (copy ?? source.appending(path: "yawn")).appending(path: Self.hooksFile) }
     private var config: URL { paths.codex.appending(path: "config.toml") }
 
     /// Written out, so that every macOS makes the same bytes.
@@ -72,7 +79,10 @@ struct CodexPlugin: Sendable {
 
     var isInstalled: Bool { settings[["plugins", Self.id, "enabled"]] == "true" }
 
-    var isCurrent: Bool { plugin.allSatisfy { (try? Data(contentsOf: copy.appending(path: $0.key))) == Data($0.value.utf8) } }
+    /// If the copy isn't found, what Codex was given counts. Taking an approval back for that would end a connection that works.
+    var isCurrent: Bool { isOurs(copy ?? source.appending(path: "yawn")) }
+
+    private func isOurs(_ folder: URL) -> Bool { plugin.allSatisfy { (try? Data(contentsOf: folder.appending(path: $0.key))) == Data($0.value.utf8) } }
 
     var isTurnedOff: Bool {
         let settings = settings
@@ -185,6 +195,7 @@ struct CodexPlugin: Sendable {
     func install() throws {
         // Cleaning up after an app takes this folder too. Yawn's entries go on working, but Codex can't list any plugins then.
         if isInstalled, isCurrent, !FileManager.default.fileExists(atPath: source.path) { try writeSource() }
+        if isInstalled, isCurrent, copy == nil { try? codex(["plugin", "add", Self.id]) }       // somebody may have cleaned up there
         if isInstalled, isCurrent, isTrusted { return }
         if let version = codexVersion(), version < Self.oldest { throw HookError.codexTooOld }
         if isInstalled, isCurrent { return }
@@ -192,7 +203,7 @@ struct CodexPlugin: Sendable {
         if files.fileExists(atPath: config.path), !files.isWritableFile(atPath: config.path) { throw HookError.readOnly(config.lastPathComponent) }
         guard files.isWritableFile(atPath: paths.codex.path) else { throw HookError.notAllowed(paths.codex.path) }
         // Codex won't run a changed plugin until it's approved again, but keeps the old approvals.
-        if files.fileExists(atPath: copy.deletingLastPathComponent().path), !isCurrent { try remove(Self.isApproval) }
+        if copy != nil, !isCurrent { try remove(Self.isApproval) }
         try? files.removeItem(at: source)
         try writeSource()
         try? codex(["plugin", "marketplace", "remove", "yawn"])     // one from another place would be in the way
@@ -209,7 +220,6 @@ struct CodexPlugin: Sendable {
             } catch {}      // Codex may be gone, or the user removed one of them. The rest goes here.
         }
         try remove { Self.isPlugin($0) || Self.isApproval($0) }
-        let cache = copy.deletingLastPathComponent()
         for left in [cache, source] + notes { try? FileManager.default.removeItem(at: left) }
         rmdir(cache.deletingLastPathComponent().path)       // only if it's empty
     }

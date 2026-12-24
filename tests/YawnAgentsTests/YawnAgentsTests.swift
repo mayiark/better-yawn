@@ -894,6 +894,13 @@ extension SessionTracker {
         #expect(SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() == "6aacdd421ea950f2f0512695da51be30391a4bf5697bd46815449abfe264b8cb")
     }
 
+    /// The same for the command as everybody has it. In the test above it also names a folder.
+    @Test func codexCommandStaysTheSameInTheUsualPlace() {
+        let box = URL(filePath: "/nowhere"), hook = "'\(FileManager.default.homeDirectoryForCurrentUser.path)/Library/Application Support/Yawn/bin/yawn-hook'"
+        let installer = HookInstaller(paths: AgentPaths(claude: box, codex: box, yawn: AgentPaths.usualYawn), program: box) { _ in }
+        #expect(installer.command(.codex) == "if [ -x \(hook) ]; then \(hook) codex; else cat >/dev/null; fi")
+    }
+
     @Test func codexThatCannotOrMayNot() throws {
         let box = try Sandbox(); defer { box.remove() }
         let old = HookInstaller(paths: box.paths, program: box.program) { _ in throw HookError.codexTooOld }
@@ -1022,11 +1029,33 @@ extension SessionTracker {
         #expect(box.installer.status(of: .codex) == .installed)
         // As if another version of Yawn had put it there.
         try FileManager.default.moveItem(at: copies.appending(path: "1.0.0"), to: copies.appending(path: "0.9.0"))
+        let manifest = copies.appending(path: "0.9.0/.codex-plugin/plugin.json")
+        try Data(String(contentsOf: manifest, encoding: .utf8).replacing("1.0.0", with: "0.9.0").utf8).write(to: manifest)
         try change(box) { $0 + Self.theirs }
         box.installer.refresh()
         #expect(box.installer.status(of: .codex) == .needsTrust)
         let toml = try String(contentsOf: box.config, encoding: .utf8)
         #expect(!toml.contains("hooks.state") && toml.contains(Self.theirs))
+    }
+
+    /// A newer Codex may give the folder another name, or keep its plugins in another place. The approval must survive that.
+    @Test(arguments: ["plugins/cache/yawn/yawn/0123abcd", "plugins/store/yawn"]) func codexMayKeepItsCopyElsewhere(place: String) throws {
+        let box = try approved(); defer { box.remove() }
+        let copy = box.paths.codex.appending(path: "plugins/cache/yawn/yawn/1.0.0"), new = box.paths.codex.appending(path: place)
+        try FileManager.default.createDirectory(at: new.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: copy, to: new)
+        let before = try Data(contentsOf: box.config)
+        // It takes the plugin again, but Yawn never sees that.
+        var hooks = HookInstaller(paths: box.paths, program: box.program) { #expect($0 == ["plugin", "add", "yawn@yawn"]) }
+        hooks.claudeCode = { nil }
+        #expect(hooks.status(of: .codex) == .installed && hooks.installed(.codex) != nil)
+        hooks.refresh()
+        #expect(hooks.status(of: .codex) == .installed)
+        #expect(try Data(contentsOf: box.config) == before)
+        // The first time on such a Codex.
+        try change(box) { $0.replacing(/\n\[hooks\.state[^\[]*/, with: "") }
+        try hooks.install(for: .codex)
+        #expect(hooks.status(of: .codex) == .needsTrust)
     }
 
     @Test(arguments: [

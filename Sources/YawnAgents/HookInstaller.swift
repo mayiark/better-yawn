@@ -343,7 +343,7 @@ public struct HookInstaller: HookInstalling {
 
     // MARK: Yawn's own entries
 
-    private func command(_ agent: AgentKind) -> String {
+    func command(_ agent: AgentKind) -> String {
         func shell(_ path: String) -> String { "'" + path.replacing("'", with: "'\\''") + "'" }
         let hook = shell(paths.hook.path)
         let events = paths.yawn == AgentPaths.usualYawn ? "" : " " + shell(paths.events.path)
