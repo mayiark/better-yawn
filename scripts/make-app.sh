@@ -65,11 +65,6 @@ xattr -cr "$sparkle"
 sign org.sparkle-project.Sparkle "$sparkle"
 cp "$root/.build/sparkle/LICENSE" "$app/Contents/Resources/Sparkle-license.txt"
 
-for bundle in "$built"/*.bundle; do
-    [ -e "$bundle" ] || continue
-    cp -R "$bundle" "$app/Contents/Resources/"
-done
-
 # Wake Mac as text, with other words where the user's own key goes.
 python3 -I "$root/iphone/make-shortcuts.py" --template "$app/Contents/Resources/Wake Mac.xml"
 

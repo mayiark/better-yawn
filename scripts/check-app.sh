@@ -46,8 +46,8 @@ Resources/Sparkle-license.txt
 Resources/Wake Mac.xml
 Resources/Yawn.icns
 _CodeSignature/CodeResources"
-# Resource bundles made by SwiftPM are allowed too. Sparkle has its own check below.
-found=$(cd "$app" 2>/dev/null && find . ! -type d ! -path './Contents/Resources/Yawn_*.bundle/*' ! -path './Contents/Frameworks/Sparkle.framework/*' | sed 's|^\./Contents/||' | LC_ALL=C sort)
+# Sparkle has its own check below.
+found=$(cd "$app" 2>/dev/null && find . ! -type d ! -path './Contents/Frameworks/Sparkle.framework/*' | sed 's|^\./Contents/||' | LC_ALL=C sort)
 difference=$(diff <(echo "$expected") <(echo "$found") | grep '^[<>]' | sed 's/^</missing/; s/^>/unexpected/')
 [ -z "$difference" ] && good "exactly the expected files" || bad "$difference"
 links=$(find "$app" -type l ! -path "$contents/Frameworks/Sparkle.framework/*" | first)
