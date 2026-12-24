@@ -72,6 +72,8 @@ public struct AgentFinder: Sendable {
         // macOS lets people and installers add folders to everyone's PATH here.
         let lists = [root.appending(path: "etc/paths")] + contents(root.appending(path: "etc/paths.d"))
         let shared = lists.flatMap { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init) }
+        // npm's own settings can say that its programs are elsewhere. They may also hold keys for npm, so only the lines with
+        // `prefix` are looked at, and nothing of the file is kept.
         let npm = ((try? String(contentsOf: home.appending(path: ".npmrc"), encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline)
             .map { $0.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
             .filter { $0.count == 2 && $0[0] == "prefix" }

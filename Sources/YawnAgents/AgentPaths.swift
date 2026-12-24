@@ -1,7 +1,8 @@
 import Foundation
 import YawnCore
 
-/// Every folder this module reads or writes. Tests point all three at a temporary folder.
+/// Every folder this module writes in. Tests point all three at a temporary folder. `AgentFinder` also looks in the places where
+/// programs are installed.
 public struct AgentPaths: Sendable, Equatable {
     public var claude, codex, yawn: URL
     /// Where Claude Code may have more folders like `claude`. Nil if only that one counts.

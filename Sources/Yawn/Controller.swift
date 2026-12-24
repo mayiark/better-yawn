@@ -1091,7 +1091,7 @@ struct NoPhone: PhoneLinking {
             shortcut = "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive."
         }
 
-        // The copies of the agents' settings are only worth keeping if something went wrong with them.
+        // Which entries in the agents' settings are Yawn's is only worth keeping if some are left there.
         // Yawn's own go either way, above all the iPhone's keys.
         let own = ["state.json", "events", "iphone.json", "iphone-next.json", "messages.json", "server.txt"]
         let saved = hooksGone ? [pieces.folder] : own.map { pieces.folder.appending(path: $0) }

@@ -136,7 +136,8 @@ if event == "Notification", hook["notification_type"] as? String == "permission_
 
 if event == "Notification", hook["notification_type"] as? String == "idle_prompt" { event = "IdleReminder" }   // not a question
 
-// Only these are kept. Prompts, code, paths and output are never written.
+// Only these are kept, and nothing is sent. Prompts, code, commands and output are never written. The only path is the one of the
+// chat's folder, see `chat` below. Claude Code puts the project's folder in its name.
 var saved: [String: Any] = ["agent": agent, "session": session, "event": event,
                             "time": time, "awake": awake, "total": total, "boot": bootID()]
 if let owner = findAgent() { saved["pid"] = Int(owner.pid); saved["started"] = owner.started }
