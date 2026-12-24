@@ -44,6 +44,8 @@ private struct Shortcut: ShortcutMaking {
     func add() -> Bool { false }
     func isThere() -> Bool { false }
     func wasAdded() -> Bool { false }
+    func file() -> URL { URL(filePath: "/") }
+    func delete(_ file: URL) {}
     func clean() {}
 }
 

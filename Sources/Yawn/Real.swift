@@ -30,6 +30,7 @@ extension Pieces {
                 }
             }
         }
+        let airDrop = AirDrop()
         let hooks = HookInstaller(program: Bundle.main.bundleURL.appending(path: "Contents/MacOS/YawnHook"))
         return Pieces(
             agents: AgentMonitor(hooks: hooks),
@@ -44,6 +45,7 @@ extension Pieces {
             ownShortcut: phone.flatMap { phone in
                 Bundle.main.url(forResource: "Wake Mac", withExtension: "xml").map { OwnShortcut(phone.link, template: $0, open: openInShortcuts) }
             },
+            airDrop: { await airDrop.send($0) },
             login: RealLoginItem(),
             thisMac: ThisMac.mark(for: "login"),
             updates: updates(at: Bundle.main.bundlePath, realUpdates),

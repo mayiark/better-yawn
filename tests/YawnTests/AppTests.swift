@@ -150,6 +150,18 @@ private final class Own: ShortcutMaking, @unchecked Sendable {
     func wasAdded() async -> Bool { looks += 1; return isAdded }
     func isThere() async -> Bool { isAdded || mayReplace || wasThere }
     func clean() { cleaned += 1 }
+    var files: [URL] = [], isSlow = false
+    /// The files that are there.
+    var left: [URL] = []
+    func file() async throws -> URL {
+        if fails { throw Failure() }
+        let file = URL(filePath: "/\(files.count)")
+        files.append(file)
+        if isSlow { try await Task.sleep(for: .seconds(60)) }
+        left.append(file)
+        return file
+    }
+    func delete(_ file: URL) { left.removeAll { $0 == file } }
 }
 
 private struct QuickClock: TimeKeeping {
@@ -199,16 +211,22 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         self.folder = folder ?? FileManager.default.temporaryDirectory.appending(path: "yawn-app-test-\(UUID())")
     }
     var off: Bool? = false, forgot = false, trashed = 0, quits = 0, trashFails = false
-    var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?, own: Own?
+    var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?, own: Own?, airDrop: (@MainActor (URL) async -> PhoneSending)?
     var realBlocker: (any RemovableBlocking)?
     lazy var app = Controller(Pieces(
         agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: realBlocker ?? blocker,
-        phone: phone.map { ($0, URL(filePath: "/")) }, ownShortcut: own, login: login, thisMac: thisMac, clock: clock, folder: folder,
+        phone: phone.map { ($0, URL(filePath: "/")) }, ownShortcut: own, airDrop: airDrop, login: login, thisMac: thisMac, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
         trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
         keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }))
     let phoneNews = AsyncStream<PhoneTrouble?>.makeStream()
     var clock: any TimeKeeping = QuickClock()
+
+    static func own(_ folder: URL? = nil) -> (World, Phone, Own) {
+        let w = World(folder: folder), phone = Phone(), own = Own()
+        (w.phone, w.own) = (phone, own)
+        return (w, phone, own)
+    }
 
     func needsYou(_ step: SetupStep) -> Bool { if case .needsYou = app.steps[step] { true } else { false } }
     func until(_ done: () async -> Bool) async -> Bool {
@@ -1046,8 +1064,8 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     // MARK: Yawn's own shortcut
 
     private func withOwn(_ folder: URL? = nil, clock: any TimeKeeping = QuickClock()) async -> (World, Phone, Own) {
-        let w = World(folder: folder), phone = Phone(), own = Own()
-        (w.phone, w.own, w.clock) = (phone, own, clock)
+        let (w, phone, own) = World.own(folder)
+        w.clock = clock
         await w.app.start()
         return (w, phone, own)
     }
@@ -1245,6 +1263,46 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await run.value
         w.app.closePhoneStep()
         #expect(w.app.phoneIsPaired && w.app.steps[.phone] == .done && phone.newKeys == 1)
+        await w.end()
+    }
+
+    /// The iPhone step goes on meanwhile, with the same key, and nothing opens in Shortcuts again.
+    @Test(arguments: [PhoneSending.sent, .closed, .notPossible]) func aFileForAirDropGoesOnceItsWindowIsClosed(end: PhoneSending) async {
+        let (w, phone, own) = World.own()
+        var given: [URL] = [], answer: CheckedContinuation<PhoneSending, Never>?
+        w.airDrop = { file in given.append(file); return await withCheckedContinuation { answer = $0 } }
+        await w.app.start()
+        #expect(await w.app.sendShortcut() == .notPossible && own.files.isEmpty, "there is no key yet")
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .open(mayReplace: false) && w.needsYou(.phone) })
+        w.app.shortcutWasAdded()
+        let sending = Task { await w.app.sendShortcut() }
+        #expect(await w.until { answer != nil })
+        #expect(given == own.files && own.left == given, "it has to stay while macOS sends it")
+        answer?.resume(returning: end)
+        #expect(await sending.value == end && own.left.isEmpty)
+        #expect(own.opened == 1 && phone.newKeys == 0 && phone.isPaired && w.needsYou(.phone))
+        phone.press()
+        await run.value
+        #expect(w.app.steps[.phone] == .done)
+        await w.end()
+    }
+
+    @Test func leavingWhileItIsSignedSendsNothing() async {
+        let (w, _, own) = World.own()
+        var sent = 0
+        w.airDrop = { _ in sent += 1; return .sent }
+        await w.app.start()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        own.isSlow = true
+        let sending = Task { await w.app.sendShortcut() }
+        #expect(await w.until { own.files.count == 1 })
+        sending.cancel()
+        #expect(await sending.value == .closed && sent == 0 && own.left.isEmpty)
+        (own.isSlow, own.fails) = (false, true)
+        #expect(await w.app.sendShortcut() == .notPossible && sent == 0)
+        run.cancel(); await run.value
         await w.end()
     }
 

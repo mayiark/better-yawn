@@ -209,6 +209,15 @@ public enum PhoneShortcut: Equatable, Sendable {
     case code
 }
 
+/// How sending Wake Mac to the iPhone with AirDrop ended.
+public enum PhoneSending: Sendable {
+    case sent
+    /// The user closed macOS's window, or it didn't work, and macOS has said why.
+    case closed
+    /// This Mac can't sign the shortcut, or has no AirDrop.
+    case notPossible
+}
+
 /// Why Yawn stays with the server it has.
 public enum ServerProblem: Error, Sendable {
     case notAnAddress
@@ -264,6 +273,9 @@ public enum PhoneTrouble: Sendable {
     var phoneShortcut: PhoneShortcut? { get }
     /// The user says so. Yawn can't always notice it.
     func shortcutWasAdded()
+    /// If iCloud doesn't bring it: opens macOS's AirDrop window with the same Wake Mac, and waits until that is closed. The
+    /// iPhone step goes on meanwhile, and its press counts.
+    func sendShortcut() async -> PhoneSending
     /// The next run of the iPhone step uses the code.
     func useCodeForPhone()
     /// When the iPhone's automation last woke this Mac, since Yawn was opened. Only a new Wake Mac says when it was

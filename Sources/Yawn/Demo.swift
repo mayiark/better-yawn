@@ -13,6 +13,11 @@ extension Pieces {
             agents: story, hooks: DemoHooks(installed: lastPage), installedAgents: { [.claude: .app, .codex: .app] }, sensors: story, blocker: DemoBlocker(story: story, installed: lastPage),
             phone: (DemoPhone(paired: iPhone, answersAfter: lastPage ? 12 : 40), URL(string: "https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef")!),
             servers: DemoServers(), ownShortcut: DemoShortcut(),
+            airDrop: { _ in
+                print("Demo: would send Wake Mac with AirDrop")
+                try? await Task.sleep(for: .seconds(6))
+                return .sent
+            },
             login: DemoLoginItem(), updates: DemoUpdates(),
             shareModel: { print("Demo: would send the Mac's model\($0 ? ", for the first time" : "")"); return true },
             folder: FileManager.default.temporaryDirectory.appending(path: "yawn-demo-\(UUID().uuidString)"),
@@ -128,6 +133,8 @@ final class DemoShortcut: ShortcutMaking, @unchecked Sendable {
     }
     func wasAdded() -> Bool { lock.withLock { since.map { Date().timeIntervalSince($0) > 5 } ?? false } }
     func isThere() -> Bool { wasAdded() }
+    func file() -> URL { URL(filePath: "/dev/null") }
+    func delete(_ file: URL) {}
     func clean() {}
 }
 

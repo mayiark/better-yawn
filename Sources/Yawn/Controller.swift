@@ -16,6 +16,8 @@ struct Pieces {
     var servers: (any ServerChoosing)?
     /// Without it, the iPhone gets Wake Mac with the code.
     var ownShortcut: (any ShortcutMaking)?
+    /// Sends a file with AirDrop, and waits until macOS's window for that is closed.
+    var airDrop: (@MainActor (URL) async -> PhoneSending)?
     var login: any LoginItem
     /// The same every time, and different on every Mac. Nil if nobody knows.
     var thisMac: String?
@@ -87,6 +89,9 @@ protocol ShortcutMaking: Sendable {
     /// Opens it in Shortcuts. Answers whether there may be one already, and then `wasAdded` may not notice the new one.
     func add() async throws -> Bool
     func wasAdded() async -> Bool
+    /// The same Wake Mac as a new file, for AirDrop. It stays until `delete`.
+    func file() async throws -> URL
+    func delete(_ file: URL)
     /// Whether the user has any Wake Mac, or nobody knows.
     func isThere() async -> Bool
     func clean()
@@ -916,6 +921,14 @@ struct NoPhone: PhoneLinking {
         phoneShortcut = .added
         coordinator.madePhoneKeys = false
         pieces.ownShortcut?.clean()
+    }
+
+    /// The file has the key inside, so it goes as soon as macOS's window is closed or the user leaves the page.
+    func sendShortcut() async -> PhoneSending {
+        guard let own = pieces.ownShortcut, let airDrop = pieces.airDrop, pieces.phone?.link.isPaired == true, removal == .no else { return .notPossible }
+        guard let file = try? await own.file() else { return Task.isCancelled ? .closed : .notPossible }
+        defer { own.delete(file) }
+        return Task.isCancelled ? .closed : await airDrop(file)
     }
 
     func useCodeForPhone() { usesPhoneCode = true }
