@@ -97,6 +97,22 @@ import Testing
         #expect(Self.looksSame(try picture(stage), before))
     }
 
+    @Test(arguments: [SetupPicture.press, .phoneDone, .ready(phone: false)]) func theCodeLeavesWithTheLaptop(new: SetupPicture) throws {
+        let stage = Stage(), without = Stage()
+        stage.link = FakeController.link
+        for stage in [stage, without] {
+            stage.show(.phone, atOnce: true)
+            for _ in 0..<130 { stage.advance(by: 1 / 60) }
+        }
+        let before = try picture(stage)
+        #expect(!Self.looksSame(try picture(without), before))
+        stage.link = nil        // the page is no longer there
+        for stage in [stage, without] { stage.show(new) }
+        #expect(Self.looksSame(try picture(stage), before))
+        for stage in [stage, without] { for _ in 0..<130 { stage.advance(by: 1 / 60) } }
+        #expect(Self.looksSame(try picture(stage), try picture(without)))
+    }
+
     /// Also when it leaves the window or comes back at another place.
     @Test func theEyesNeverJumpAfterTheMouse() {
         let stage = Stage()

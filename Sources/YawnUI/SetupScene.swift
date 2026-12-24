@@ -140,7 +140,7 @@ struct SetupScene: View {
         case laptop, laptopX, lid, code, shortcut
         case boxX, boxY, boxWidth, check
         case claudeX, claudeY, claudeCord, codexX, codexY, codexCord
-        case phoneY, bigPhone, bigScreen, phoneSwitch
+        case phoneY, phonePulse, bigPhone, bigScreen, phoneSwitch
         case macLine, phoneLine, menuBarLine, smallLid
     }
 
@@ -154,10 +154,11 @@ struct SetupScene: View {
     @ObservationIgnored var still = false
     @ObservationIgnored var dark = false
     @ObservationIgnored var textScale = 1.0
-    /// What the code on the laptop opens.
+    /// What the code on the laptop opens. Without one the old code stays until the laptop has left.
     @ObservationIgnored var link: URL? {
         didSet {
-            code = link.flatMap(QRCode.init)
+            guard let link else { return }
+            code = QRCode(link)
             change(.code) { $0.x = still ? 1 : 0; $0.speed = 0 }     // it grows in, also when it comes late
             isLively = true
         }
@@ -235,8 +236,8 @@ struct SetupScene: View {
         case .noSleep: [.x: 516, .y: 250, .size: 288, .tilt: 3, .left: 1, .right: 1, .laptop: 424, .lid: 0.15, .code: 0, .lookX: -0.5, .lookY: 0.6]
         case .agents(let claude, let codex): agents(claude, codex)
         case .noAgents: agents(nil, nil)
-        case .phone: [.x: 512, .y: 113, .size: 236, .tilt: 2, .laptop: 436, .lid: 1, .phoneY: 366]
-        case .phoneDone: [.x: 512, .y: 105, .size: 236, .tilt: -3, .left: 1, .right: 1, .laptop: 436, .lid: 1, .phoneY: 366,
+        case .phone: [.x: 512, .y: 113, .size: 236, .tilt: 2, .laptop: 436, .lid: 1, .phoneY: 366, .phonePulse: 1]
+        case .phoneDone: [.x: 512, .y: 105, .size: 236, .tilt: -3, .left: 1, .right: 1, .laptop: 436, .lid: 1, .code: 0, .phoneY: 366,
                             .lookX: 0.8, .lookY: 0.8]
         case .addShortcut: [.x: 546, .y: 113, .size: 236, .tilt: 2, .laptop: 436, .laptopX: 546, .lid: 1, .code: 0, .shortcut: 1]
         case .press, .send, .find: [.x: 440, .y: 376, .size: 190, .tilt: -4, .bigPhone: 246]
@@ -464,14 +465,14 @@ struct SetupScene: View {
                look: .init(x: self[.lookX] + self[.followX], y: self[.lookY] + self[.followY]), shut: self[.shut], away: self[.away]).draw(in: c)
         // Yawn looks over it.
         if self[.laptop] < 770 {
-            Laptop(x: self[.laptopX], y: self[.laptop], open: self[.lid]).draw(in: c, code: code, codeScale: self[.code])
+            Laptop(x: self[.laptopX], y: self[.laptop], open: self[.lid]).draw(in: c, code: link == nil && scene == .phone ? nil : code, codeScale: self[.code])
             if self[.shortcut] > 0.02 { AddSheet.draw(in: c.at(self[.laptopX], self[.laptop] - 143, scale: self[.shortcut])) }
         }
 
         drawCards(in: c, t, ink)
 
         let touch = (now - sent) / 0.7, pressed = touch > 0 && touch < 0.35 ? 1 - 0.25 * sin(touch / 0.35 * .pi) : 1
-        Phone.draw(in: c, y: self[.phoneY], star: 60 * pressed * (scene == .phone && !still ? 1 + 0.05 * sin(t * 3.2) : 1), turn: breath * 3)
+        Phone.draw(in: c, y: self[.phoneY], star: 60 * pressed * (1 + 0.05 * self[.phonePulse] * sin(t * 3.2)), turn: breath * 3)
         BigPhone(y: self[.bigPhone], screen: bigScreen, old: oldScreen, arrived: self[.bigScreen], pressed: pressed, isOn: self[.phoneSwitch]).draw(in: c)
         drawLastPage(in: c, ink)
         drawProgress(in: c, spark, ink)
