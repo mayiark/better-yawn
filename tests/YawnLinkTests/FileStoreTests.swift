@@ -31,6 +31,17 @@ import Testing
         #expect(try store().load() == nil && FileManager.default.contentsOfDirectory(atPath: folder.path) == [])
     }
 
+    /// Otherwise Yawn would look for a file in iCloud Drive after a restart, and say that Wake Mac is gone.
+    @Test func remembersThatThereIsNoPairingFile() throws {
+        defer { cleanUp() }
+        var inside = secrets
+        inside.hasFile = false
+        try store().save(inside)
+        #expect(try store().load() == inside)
+        try store().save(secrets)
+        #expect(try store().load() == secrets)
+    }
+
     @Test func theNextOnesAreKeptBesideThem() throws {
         defer { cleanUp() }
         let next = FileStore(folder: folder, name: FileStore.nextName) { "MAC-ONE" }, new = try Secrets.random()
