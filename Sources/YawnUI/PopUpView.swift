@@ -304,7 +304,10 @@ import YawnCore
             springs.width.target = 52
             springs.height.target = 0
         }
-        after(0.46) { [self] in springs.icon.speed = 6 }
+        after(0.46) { [self] in
+            springs.icon.speed = 6
+            springs.height.target = -14     // or the last bit hangs there as a thin line before it vanishes
+        }
         after(0.95, end)
     }
 

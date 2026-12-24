@@ -635,6 +635,19 @@ import YawnCore
         }
     }
 
+    /// Nothing of it may hang under the menu bar and then vanish.
+    @Test func theLastBitGoesFast() {
+        for content in [PopUpStage.Content.ask(Self.claude), .hello] {
+            let stage = PopUpStage()
+            stage.show(content)
+            for _ in 0..<120 { stage.tick(1 / 60) }
+            stage.hide()
+            var heights: [Double] = []
+            while stage.content != nil { stage.tick(1 / 60); heights.append(stage.shape.frame.height) }
+            #expect(heights.filter { $0 > 3 && $0 < 9 }.count <= 3, "\(heights)")
+        }
+    }
+
     @Test func onlyFadesWithReduceMotion() {
         let stage = PopUpStage()
         stage.isCalm = true
