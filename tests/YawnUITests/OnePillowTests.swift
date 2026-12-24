@@ -200,6 +200,22 @@ import YawnCore
         try await pressAtTheTop("Turn sleep back on", SleepIsOffTests.off(oldHelper: true))
     }
 
+    /// The password was right, but sleep is still off. The menu says why, also if there was only a pop-up.
+    @Test(arguments: [true, false]) func theMenuSaysWhySleepIsStillOff(fromMenu: Bool) async throws {
+        let fake = SleepIsOffTests.off(oldHelper: true)
+        fake.delay = .zero
+        fake.sleepEnds = .failed
+        top.controller = fake
+        top.openMenu()
+        let ask = top.ask(.yawn(.sleep))
+        if !fromMenu { top.stage.show(.ask(ask)) }
+        pass(2)
+        if fromMenu { try #require(top.stage.card?.main).press() } else { ask.buttons[0].press() }
+        try await wait("macOS asked") { fake.sleepTrouble == .failed && top.stage.springs.shut.target == 0 }
+        for _ in 0..<60 { try await Task.sleep(for: .milliseconds(5)); pass(0.1) }
+        #expect(top.stage.isMenu && top.stage.card?.words.text == "Yawn couldn’t turn it back on.")
+    }
+
     private func pressAtTheTop(_ title: String, _ fake: FakeController, _ whileAsked: @escaping () -> Void = {}) async throws {
         fake.delay = .zero
         top.controller = fake

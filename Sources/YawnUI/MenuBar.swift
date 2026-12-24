@@ -251,6 +251,9 @@ extension PopUpKeeper {
             return controller.steps[.keepAwake] == .done
         }
         sayHowItEnded(controller)
+        guard controller.sleepTrouble != nil else { return }
+        looksBack = false       // no time for that: the menu says why
+        openMenu()
     }
 
     private func iconPressed() {
