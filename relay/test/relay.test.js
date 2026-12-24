@@ -70,6 +70,12 @@ test("old, future and repeated messages never reach the Mac", async () => {
   assert.equal((await r.post({ nonce })).status, 200);
   assert.equal((await r.post({ nonce })).body.error, "replayed");
   assert.equal(r.sent.length, 1);
+  // From an iPhone whose clock is a minute ahead. That one is recent for two minutes.
+  const early = { nonce: "e".repeat(32), ts: now + 60 };
+  assert.equal((await r.post(early)).status, 200);
+  r.clock += 119_000;
+  assert.equal((await r.post(early)).body.error, "replayed");
+  assert.equal(r.sent.length, 2);
 });
 test("messages are limited to 6 a minute and 60 an hour", async () => {
   const r = relay();
