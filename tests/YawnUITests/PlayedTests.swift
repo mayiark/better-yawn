@@ -300,12 +300,25 @@ import YawnCore
 
     // MARK: - From Settings
 
+    /// Codex was skipped, "Yawn is ready" is still open, and the menu's button leads back to Codex. A last page with something
+    /// left to do stays.
+    @Test func theLastPageMakesRoomForFinishSetup() async throws {
+        let play = Play(FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .needsYou("Trust all"), .phone: .notNeeded]), quick)
+        play.flow.start(at: .finish)
+        let card = MenuCard(play.fake, enterPassword: {}, openSetup: {}, openSettings: {})
+        #expect(play.flow.ending == .ready && card.main?.title == "Finish setup")
+        #expect(YawnWindows.isInTheWay(play.flow, phoneAgain: false))
+        play.fake.steps[.claude] = .waiting
+        #expect(play.flow.ending == .notConnected && !YawnWindows.isInTheWay(play.flow, phoneAgain: false))
+        play.window.close()
+    }
+
     /// "Yawn is ready" is still open, and in Settings the user clicks "Set up" beside the iPhone. A page that isn't done stays.
     @Test func theLastPageMakesRoomForTheIPhone() async throws {
         let play = Play(FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done]), quick)
         play.flow.start(at: .finish)
         #expect(play.flow.ending == .ready)
-        #expect(YawnWindows.isInTheWay(play.flow, phoneAgain: true) && !YawnWindows.isInTheWay(play.flow, phoneAgain: false))
+        #expect(YawnWindows.isInTheWay(play.flow, phoneAgain: true))
         play.window.close()
         #expect(play.fake.finished && play.fake.phoneStepsClosed == 0)
         let other = Play(atThePhone(), quick)

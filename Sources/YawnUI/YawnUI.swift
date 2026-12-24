@@ -65,7 +65,9 @@ public struct YawnKeys: Scene {
     public static func showLastPage(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false, lastPage: true) }
 
     /// The last page may still be open when the user goes to Settings and sets up the iPhone there.
-    static func isInTheWay(_ flow: SetupFlow?, phoneAgain: Bool) -> Bool { phoneAgain && flow?.page == .finish }
+    static func isInTheWay(_ flow: SetupFlow?, phoneAgain: Bool) -> Bool {
+        flow.map { $0.page == .finish && (phoneAgain || !isUnfinished($0)) } ?? false
+    }
 
     /// `phoneAgain` opens only the iPhone's page. One setup window is enough, so the one that is already open stays, except
     /// for its last page.
