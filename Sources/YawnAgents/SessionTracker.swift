@@ -135,8 +135,10 @@ struct SessionTracker {
                 // If its process is unknown, nothing shows whether they still do anything.
                 running = min(shells + later, running ?? (silent < 3 * 3600 ? shells : 0))
             }
-            session.runningCommands = (running ?? 0) + (item.state.tasks ?? 0)
             let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false
+            // A subagent in the background that waits for an answer is one of them, but does nothing.
+            let asking = approved ? 0 : item.state.open(clock).keys.count { !["", "?"].contains($0) && !item.state.tools.contains($0) }
+            session.runningCommands = (running ?? 0) + max(0, (item.state.tasks ?? 0) - asking)
             if item.state.open(clock).isEmpty, !item.state.questions.isEmpty, !approved { session.state = .working }
             // On a network that swallows everything a turn fails so late that the loop's next one begins at once, faster than any user
             // could write. After two such turns only one that gets through counts. Without a loop it is the user, who tries again at

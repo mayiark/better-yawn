@@ -71,6 +71,24 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(!asleep(agent, until: 9400, events) { _ in [] }.isEmpty)
     }
 
+    /// Claude counts it among what still runs, also if it asked before the reply was there.
+    @Test(arguments: [5.0, 15]) mutating func aSubagentThatAsksIsNoWork(asked: Double) {
+        let events = [event("UserPromptSubmit", 0, .claude), event("SubagentStart", 2, .claude, by: "one"), event("PermissionRequest", asked, .claude, by: "one"),
+                      event("Stop", 10, .claude, shells: 0, tasks: 1)]
+        let slept = asleep(.claude, until: 1000, events) { _ in [] }
+        #expect(slept.first.map { abs($0 - max(asked, 10) - Self.grace) <= 4 } ?? false)
+    }
+
+    @Test mutating func itWorksAgainWithTheAnswerAndSoDoTheOthers() {
+        let asks = [event("UserPromptSubmit", 0, .claude), event("SubagentStart", 2, .claude, by: "one"), event("PermissionRequest", 5, .claude, by: "one")]
+        let one = asks + [event("Stop", 10, .claude, shells: 0, tasks: 1)]
+        #expect(asleep(.claude, until: 800, one) { $0 > 200 ? [command(at: 200, cpu: $0)] : [] }.isEmpty, "an approved command")
+        self = WaitTests()
+        #expect(asleep(.claude, until: 800, one + [event("PostToolBatch", 200, .claude, by: "one")]) { _ in [] }.isEmpty)
+        self = WaitTests()
+        #expect(asleep(.claude, until: 800, asks + [event("Stop", 10, .claude, shells: 0, tasks: 2)]) { _ in [] }.isEmpty, "another one works")
+    }
+
     /// Codex may start a command before the request that asked for it is reported as done. It is still what the turn waits for.
     @Test mutating func aCommandMayStartBeforeItsRequestIsDone() {
         let events = [event("UserPromptSubmit", 0, .codex), event("PreModelRequest", 1, .codex), event("ModelRequestDone", 9, .codex)]
