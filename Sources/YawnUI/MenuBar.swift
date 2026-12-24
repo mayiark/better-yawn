@@ -269,6 +269,7 @@ extension PopUpKeeper {
         // A pop-up on this screen turns into the menu. One on another screen can't.
         if let panel, let screen, panel.screen != screen { drop() }
         guard putUp(on: screen ?? icon?.window?.screen), let panel else { return }
+        IconMotion.shared.isShowingWink = false     // the end of setup may still show it
         stage.show(.menu(card(controller)))
         keeper?.close()
         panel.isMenu = true
@@ -390,7 +391,6 @@ extension PopUpKeeper {
 
     func hello(on screen: NSScreen?) {
         guard !stage.isOpen, !isAsking else { return openMenu(byItself: true) }
-        IconMotion.shared.isShowingWink = true
         show(.hello, on: screen)
         stage.after(1.6) { [weak self] in
             guard let self, stage.content == .hello else { return }
@@ -443,6 +443,7 @@ extension PopUpKeeper {
     /// False if there is no screen.
     @discardableResult private func show(_ content: PopUpStage.Content, on screen: NSScreen? = nil) -> Bool {
         guard putUp(on: screen) else { return false }
+        IconMotion.shared.isShowingWink = content == .hello
         stage.show(content)
         if case .ask(let ask) = content { say(ask.text) }
         return true

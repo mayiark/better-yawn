@@ -284,6 +284,18 @@ import YawnCore
         try looksBackAndGoes()
     }
 
+    /// Setup's pillow has just arrived under the icon, and somebody presses the icon at once.
+    @Test func theIconOnlyWinksWhileSetupSaysHello() {
+        top.controller = FakeController()
+        top.hello(on: nil)
+        #expect(IconMotion.shared.isShowingWink)
+        pass(0.5)
+        top.openMenu()
+        pass(5)
+        #expect(top.stage.isMenu && !IconMotion.shared.isShowingWink)
+        IconMotion.shared.isShowingWink = false     // the other tests share it
+    }
+
     /// While macOS asks, it is turned away and goes on breathing.
     @Test func theOneAtTheTopBreathes() async throws {
         top.controller = FakeController()
