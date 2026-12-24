@@ -1,0 +1,99 @@
+import Foundation
+import Testing
+import YawnCore
+@testable import YawnAgents
+
+private func clock(_ awake: Double) -> Clock { Clock(now: Moment(time: 1_800_000_000 + awake, total: 5000 + awake, awake: 5000 + awake), boot: "b") }
+private func event(_ name: String, _ at: Double, pid: pid_t? = 7, session: String = "s", by: String? = nil, runs: [Double]? = nil) -> AgentEvent {
+    let now = clock(at).now
+    return AgentEvent(agent: .claude, session: session, event: name, time: now.time, total: now.total, awake: now.awake, boot: "b",
+                      pid: pid, started: pid.map(Double.init), by: by, runs: runs)
+}
+private let claude = AgentProcess(agent: .claude, pid: 7, parent: 0, started: 7, cpu: 0, commands: [])
+/// In 40 hours.
+private let later = 1_800_000_000 + 40 * 3600.0
+
+@Suite struct PlannedRunTests {
+    private func look(_ events: [AgentEvent], _ processes: [AgentProcess] = [claude], at time: Double) -> [AgentSession] {
+        var tracker = SessionTracker()
+        _ = tracker.sessions(events: events, processes: processes, hooked: [.claude], clock: clock(time - 4000))
+        return tracker.sessions(events: events, processes: processes, hooked: [.claude], clock: clock(time))
+    }
+
+    @Test func theLastTurnSaysWhatIsPlanned() {
+        let turn = [event("UserPromptSubmit", 10), event("Stop", 20, runs: [later])]
+        let session = look(turn, at: 30).first
+        #expect(session?.runs == [Date(timeIntervalSince1970: later)])
+        #expect(look([event("Stop", 20, runs: [])], at: 30).first?.runs == [])
+        #expect(look([event("Stop", 20)], at: 30).first?.runs == [])
+        // The next turn hasn't ended, or was stopped, and nothing says that a plan is gone.
+        #expect(look(turn + [event("SubagentStop", 25, by: "x"), event("Interrupt", 40)], at: 50).first?.runs.count == 1)
+    }
+
+    /// `/compact` between two runs is work of its own, and says nothing about what is planned.
+    @Test func shorteningTheChatKeepsThePlan() {
+        var events = [event("UserPromptSubmit", 10), event("Stop", 20, runs: [later]), event("PreCompact", 1000)]
+        #expect(look(events, at: 1100).map(\.state) == [.working] && look(events, at: 1100).first?.runs.count == 1)
+        events.append(event("SubagentStop", 1200, by: "x"))
+        #expect(look(events, at: 1300).map(\.state) == [.waitingForUser] && look(events, at: 1300).first?.runs.count == 1)
+        #expect(look(events, at: 30 * 3600).first?.runs.count == 1)
+    }
+
+    /// The Mac may be used all day while a chat waits for the next morning.
+    @Test func aChatThatWaitsForALateRunIsKept() {
+        let day = 30 * 3600.0, turn = [event("UserPromptSubmit", 10), event("Stop", 20, runs: [later])]
+        #expect(look(turn, at: day).map(\.runs.count) == [1] && look(turn, at: day).map(\.state) == [.waitingForUser])
+        #expect(look([turn[0], event("Stop", 20, runs: [])], at: day).isEmpty)
+        #expect(look(turn, at: 42 * 3600).isEmpty, "nothing came")
+        #expect(look(turn, [], at: day).isEmpty, "Claude Code is gone")
+        #expect(look(turn + [event("SessionEnd", 60)], at: day).isEmpty)
+        #expect(look([event("Stop", 20, pid: nil, runs: [later])], at: day).isEmpty, "nobody knows whether it is still there")
+    }
+
+    @Test func plansOfAnEarlierClaudeCodeAreGone() {
+        let events = [event("Stop", 20, pid: 6, runs: [later]), event("UserPromptSubmit", 30), event("Interrupt", 40)]
+        #expect(look(events, at: 50).map(\.runs) == [[]])
+    }
+
+    @Test(arguments: [true, false]) func itsFilesStayAsLongAsClaudeCodeRuns(runs: Bool) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-runs-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "claude_s_Stop.json")
+        try JSONEncoder().encode(event("Stop", 20, runs: runs ? [later] : [])).write(to: file)
+        #expect(AgentEvent.readAndTidy(folder, clock(30 * 3600), [claude]).count == 1)
+        #expect(FileManager.default.fileExists(atPath: file.path) == runs)
+        _ = AgentEvent.readAndTidy(folder, clock(30 * 3600), [])
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+}
+
+/// Without internet, Codex fails all the time, and Claude goes on in 40 minutes.
+@Suite struct PlannedRunOfflineTests {
+    /// Keeps one event of each kind, as the events folder does. The seconds in which a closed Mac would sleep.
+    private func asleep(until end: Double, _ events: [AgentEvent]) -> Set<Double> {
+        var tracker = SessionTracker(), asleep: Set<Double> = []
+        for now in stride(from: 22.0, through: end, by: 2) {
+            var latest: [String: AgentEvent] = [:]
+            for event in events where event.awake <= 5000 + now { latest["\(event.agent) \(event.event)"] = event }
+            let sessions = tracker.sessions(events: Array(latest.values), processes: [claude, AgentProcess(agent: .codex, pid: 8, started: 8)],
+                                            hooked: [.claude, .codex], clock: clock(now))
+            #expect(sessions.first { $0.agent == .claude }?.runs.count == 1, "it stays planned")
+            if case .allowSleep = decide(sessions: sessions, phoneSeen: nil, mac: MacState(), settings: YawnSettings(), now: Date(timeIntervalSince1970: clock(now).now.time)) { asleep.insert(now) }
+        }
+        return asleep
+    }
+
+    @Test func codexDoesNotKeepTheMacAwakeUntilClaudesNextRun() {
+        let run = 2400.0
+        let codex = ([("UserPromptSubmit", 31), ("ModelRequestDone", 39)] + stride(from: 40.0, to: 4000, by: 63).flatMap { [("PreModelRequest", $0), ("ModelRequestFailed", $0 + 3)] }).map {
+            var one = event($0.0, $0.1, pid: 8, session: "c"); one.agent = .codex; return one
+        }
+        let claude = [event("UserPromptSubmit", 10), event("Stop", 20, runs: [1_800_000_000 + run]),
+                      event("UserPromptSubmit", run), event("StopFailure", run + 190), event("IdleReminder", run + 250)]
+        let times = asleep(until: 4000, codex + claude)
+        #expect(times.min().map { (343...350).contains($0) } ?? false, "5 minutes after Codex's first failure")
+        #expect(times.isDisjoint(with: stride(from: run, to: run + 490, by: 2)), "Claude's turn, and the wait after it")
+        #expect(times.contains { $0 >= run + 490 && $0 < run + 500 }, "Codex adds nothing to it")
+    }
+}

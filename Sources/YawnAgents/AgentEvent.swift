@@ -49,6 +49,8 @@ struct AgentEvent: Codable, Equatable {
     var shells, tasks: Int?
     /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
     var goesOn: Bool?
+    /// When it goes on by itself, as planned when a turn ended. Only Claude says. Seconds since 1970, by the clock as it is set.
+    var runs: [TimeInterval]?
 
     /// Only when a session ends: whether the user did that by hand, and for how long it had been done by then.
     var byHand: Bool?
@@ -88,7 +90,10 @@ struct AgentEvent: Codable, Equatable {
             // Yawn still waits a while after the end, see `SessionTracker`.
             let keep: TimeInterval = last.event == "SessionEnd" ? 3600 : 24 * 3600
             // In the middle of a turn, the agent may be waiting for a command that runs for days.
-            var isWaiting: Bool { processes.contains(where: last.isFrom) && SessionTracker.turnIsOpen(group.map(\.event)) }
+            // Or a planned run is days away.
+            var isWaiting: Bool {
+                processes.contains(where: last.isFrom) && (SessionTracker.turnIsOpen(group.map(\.event)) || !SessionTracker.runs(in: group.map(\.event), clock).isEmpty)
+            }
             if group.allSatisfy({ $0.event.boot != clock.boot }) || (last.boot == clock.boot && clock.age(of: last.moment) > keep && !isWaiting) {
                 group.forEach { try? FileManager.default.removeItem(at: $0.file) }
             }

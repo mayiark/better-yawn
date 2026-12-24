@@ -18,10 +18,12 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     public var question: AgentQuestion?
     /// Its program or chat is gone, and only the usual wait after it is left. Nobody can answer it any more.
     public var hasEnded: Bool
+    /// When it goes on by itself, for example with `/loop`. Only Claude says.
+    public var runs: [Date]
     public init(id: String, agent: AgentKind, state: State, since: Date, runningCommands: Int = 0, question: AgentQuestion? = nil,
-                hasEnded: Bool = false) {
+                hasEnded: Bool = false, runs: [Date] = []) {
         self.id = id; self.agent = agent; self.state = state; self.since = since; self.runningCommands = runningCommands
-        self.question = question; self.hasEnded = hasEnded
+        self.question = question; self.hasEnded = hasEnded; self.runs = runs
     }
 }
 

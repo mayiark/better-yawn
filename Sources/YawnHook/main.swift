@@ -144,6 +144,11 @@ if let owner = findAgent() { saved["pid"] = Int(owner.pid); saved["started"] = o
 let subagent = clean(hook["agent_id"]), own = event != "SubagentStop" ? subagent.map { "_\($0)" } ?? "" : ""
 saved["by"] = subagent
 if agent == "codex" { saved["turn"] = clean(hook["turn_id"]) }
+// When Claude Code goes on by itself, for example with `/loop`. What it will do then isn't kept. Milliseconds since 1970.
+if event == "Stop", subagent == nil, let planned = hook["session_crons"] as? [[String: Any]] {
+    let now = Date().timeIntervalSince1970
+    saved["runs"] = planned.prefix(50).compactMap { $0["next_fire_at"] as? Double }.map { $0 / 1000 }.filter { $0 > now && $0 <= now + 7 * 86_400 }
+}
 if let tasks = hook["background_tasks"] as? [[String: Any]] {
     let shells = tasks.filter { $0["command"] != nil || $0["type"] as? String == "shell" }.count
     saved["shells"] = shells

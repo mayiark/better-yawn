@@ -428,6 +428,28 @@ extension SessionTracker {
         for unknown in ["", #","session_crons":[]"#, #","background_tasks":[]"#, #","background_tasks":null,"session_crons":"SECRET""#] { #expect(try goesOn(unknown) == nil) }
     }
 
+    @Test func onlyTheTimesOfPlannedRunsAreKept() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func runs(_ crons: String, event: String = "Stop", more: String = "") throws -> [Double]? {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)"\#(more),"session_crons":\#(crons)}"#)
+            for (file, _) in AgentEvent.read(from: box.paths.events) { #expect(try !String(contentsOf: file, encoding: .utf8).contains("SECRET")) }
+            return AgentEvent.read(from: box.paths.events).first { $0.event.event == event }?.event.runs
+        }
+        let now = Date().timeIntervalSince1970.rounded(), day = 86_400.0
+        func at(_ seconds: Double) -> String { "{\"next_fire_at\":\(Int((now + seconds) * 1000))}" }
+        #expect(try runs(#"[{"id":"SECRET","schedule":"SECRET","recurring":true,"prompt":"SECRET","next_fire_at":\#(Int(now + 600) * 1000 + 250)},\#(at(6 * day))]"#)
+            == [now + 600.25, now + 6 * day])
+        #expect(try runs("[]") == [])
+        #expect(try runs(#"[{"id":"a","schedule":"*/5 * * * *","recurring":true,"prompt":"x"}]"#) == [], "an older Claude Code")
+        // Whatever else may come one day, the end of the turn still counts.
+        let odd = [#""SECRET""#, #""\#(Int(now + 600) * 1000)""#, "null", "true", "{}", "[1]", "0", "-1", "1e300", "\(Int(now + 600))"].map { #"{"next_fire_at":\#($0)}"# }
+        #expect(try runs("[\((odd + ["{}", at(-5), at(8 * day), at(60)]).joined(separator: ","))]") == [now + 60])
+        #expect(try runs("[\(Array(repeating: at(60), count: 80).joined(separator: ","))]")?.count == 50)
+        for odd in [#""SECRET""#, "null", "7", #"["SECRET"]"#] { #expect(try runs(odd) == nil) }
+        #expect(try runs("[\(at(60))]", event: "SubagentStop", more: #","agent_id":"x""#) == nil)
+    }
+
     @Test func subagentsAreKeptApartUntilTheyStop() throws {
         let box = try Sandbox(); defer { box.remove() }
         box.paths.noteApp(box.program)

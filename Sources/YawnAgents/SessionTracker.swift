@@ -76,7 +76,8 @@ struct SessionTracker {
             let worked = sorted.last { !Self.isAnotherTry($0, sorted) }?.awake ?? 0
             if failing[id].map({ $0.awake < worked }) ?? true { failing[id] = ["ModelRequestFailed", "StopFailure"].contains(last.event) ? last.moment : nil }
             let since = state.working ? state.since : failing[id] ?? state.since
-            live.append(Live(session: AgentSession(id: id, agent: last.agent, state: state.working ? .working : .waitingForUser, since: clock.date(of: since)),
+            live.append(Live(session: AgentSession(id: id, agent: last.agent, state: state.working ? .working : .waitingForUser, since: clock.date(of: since),
+                                                   runs: Self.runs(in: sorted, clock).map(Date.init(timeIntervalSince1970:))),
                              events: sorted, last: last, state: state, process: process,
                              asked: (sorted.last { !late.contains($0.event) } ?? last).awake))
         }
@@ -175,7 +176,8 @@ struct SessionTracker {
             // That one may have been closed, which doesn't make it the work of another.
             if running ?? 0 == 0, item.process.map({ item.last.awake < latest[$0.started] ?? 0 || quietTime($0.pid, busyAgent) > patience }) ?? true {
                 // A question stays, or its answer would be noticed late and the closed Mac might be asleep by then. A day is enough, and only while its agent runs.
-                if min(silent, clock.age(of: last)) > (session.question == nil || item.process == nil ? 2 : 24) * 3600 { continue }
+                if min(silent, clock.age(of: last)) > (session.question == nil || item.process == nil ? 2 : 24) * 3600,
+                   session.runs.isEmpty || item.process == nil { continue }     // a planned run may be days away
                 // No event ever came to say the turn ended: Claude has none for some cases, and hooks can fail.
                 if silent > patience {
                     session.runningCommands = 0
@@ -248,6 +250,13 @@ struct SessionTracker {
             return !isByUser && !events.contains { $0.event == "StopFailure" && $0.awake < event.awake - 1800 }
         default: return false
         }
+    }
+
+    /// What was planned when a session's last turn ended, unless its agent is another one by now or that is long over.
+    static func runs(in events: [AgentEvent], _ clock: Clock) -> [TimeInterval] {
+        guard let last = events.max(by: { $0.awake < $1.awake }),
+              let stop = events.last(where: { $0.event == "Stop" && $0.by == nil && ($0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started)) }) else { return [] }
+        return (stop.runs ?? []).filter { $0 > clock.now.time - 3600 }
     }
 
     static func turnIsOpen(_ events: [AgentEvent]) -> Bool { replay(events.sorted { $0.awake < $1.awake }).map { !$0.over } ?? false }
