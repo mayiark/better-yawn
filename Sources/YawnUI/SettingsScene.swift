@@ -134,7 +134,7 @@ struct SettingsScene: View {
     func changed(from old: YawnSettings, to new: YawnSettings) {
         guard mood == .awake || mood == .off else { return }
         if new.batteryFloor != old.batteryFloor { show(.battery(Double(new.batteryFloor) / 100)) }
-        if new.heatLimit != old.heatLimit { show(.heat(drops: new.heatLimit == .critical ? 3 : new.heatLimit == .serious ? 2 : 1)) }
+        if new.heatLimit != old.heatLimit { show(.heat(drops: new.heatLimit == .critical ? 3 : 2)) }
         if new.graceMinutes != old.graceMinutes { show(.clock(new.graceMinutes / 60)) }
         if new.wakesFromPhone != old.wakesFromPhone { if new.wakesFromPhone { show(.phone) } else { show(nil); nudge() } }
         if new.popsUp != old.popsUp { if new.popsUp { wink() } else { nudge() } }
