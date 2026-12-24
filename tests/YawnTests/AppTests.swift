@@ -1881,7 +1881,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(w.quits == 0 && w.trashed == 0)
         var stopped = false
         let stop = Task { await w.app.stop(); stopped = true }      // macOS or the installer wants Yawn to quit
-        try? await Task.sleep(for: .milliseconds(30))
+        for _ in 0..<50 where !stopped { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(!stopped)
         #expect(await w.blocker.answer())
         await first.value; await second.value; await stop.value
