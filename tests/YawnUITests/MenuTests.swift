@@ -425,6 +425,20 @@ import YawnCore
         }
     }
 
+    /// It hangs beside macOS's password window, which is in the middle and up to 280 wide.
+    @Test(arguments: [(0.0, 1024.0), (0, 1440), (-1920, 1920), (1440, 3840)]) func macOSsWindowNeverCoversTheFace(minX: Double, width: Double) {
+        let screen = CGRect(x: minX, y: 0, width: width, height: 900)
+        for icon in stride(from: minX + 10, through: screen.maxX - 70, by: 35) {
+            let stage = PopUpStage()
+            stage.hang(at: icon, on: screen, besideMiddle: true)
+            stage.lookAway()
+            PopUpTests.run(stage, 2)
+            let left = icon - stage.iconX, shape = stage.shape
+            #expect(left + shape.x - PopUpStage.pillow / 2 > screen.midX + 140 && left + shape.frame.maxX <= screen.maxX, "\(icon)")
+            #expect(shape.frame.minX >= 0 && shape.frame.maxX <= PopUpStage.size.width, "the window cuts nothing off, \(icon)")
+        }
+    }
+
     @Test func staysOnTheScreen() {
         let stage = PopUpStage()
         stage.rightEdge = stage.iconX + 30
