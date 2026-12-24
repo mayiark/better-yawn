@@ -370,9 +370,19 @@ class AutomationTests(unittest.TestCase):
         return [self.press(server, opened="Claude"), self.press(server, opened="ChatGPT"), self.press(server, given="opened")]
 
     def test_opened_wakes_quietly(self):
-        for server in (Relay(), Relay({**AWAKE, "awake": False})):
-            for phone in self.quiet_runs(server):
-                self.assertEqual((len(phone.sent), phone.shown), (1, []))
+        for phone in self.quiet_runs():
+            self.assertEqual((len(phone.sent), phone.shown), (1, []))
+
+    def test_a_mac_that_cannot_stay_awake_is_one_notification(self):
+        """The Mac remembers that it said so. Whoever presses the button always hears it."""
+        low = {**AWAKE, "awake": False, "battery": 8, "charging": False}
+        words = ("Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)
+        for run in (self.press, lambda server, **start: own_press(server, **start)):
+            for start in ({"opened": "Claude"}, {"opened": "ChatGPT"}, {"given": "opened"}):
+                self.assertEqual(run(Relay(low), **start).shown, [("note", *words)])
+                self.assertEqual(run(Relay({**low, "again": True}), **start).shown, [])
+            for body in (low, {**low, "again": True}):
+                self.assertEqual(run(Relay(body)).shown, [("alert", *words)])
 
     def test_quiet_failure_is_one_notification(self):
         for code, words in make.ERRORS.items():
@@ -472,7 +482,7 @@ class OwnWakeTests(WakeTests):
             for awake in (True, False):
                 mac = Relay({**AWAKE, "awake": awake}, first=True)
                 phone = own_press(mac, **start)
-                self.assertEqual((len(phone.sent), phone.shown, phone.pages, mac.first), (1, [], [], True))
+                self.assertEqual((len(phone.sent), len(phone.shown), phone.pages, mac.first), (1, 0 if awake else 1, [], True))
                 self.assertEqual(len(own_press(mac).pages), 1)
 
     def test_only_a_press_by_hand_is_marked(self):

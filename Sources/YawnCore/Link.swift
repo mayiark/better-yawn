@@ -19,6 +19,8 @@ public struct PhoneReply: Codable, Equatable, Sendable {
     public var lastSleep: SleepReason?
     /// Only there when true: this is the first press by hand since Wake Mac was made. The iPhone then opens its list of automations.
     public var first: Bool?
+    /// Only there when true: the Mac can't stay awake, and the last answer said so already. The automation then stays quiet.
+    public var again: Bool?
     public init(battery: Int, charging: Bool, agents: [AgentKind], lastSleep: SleepReason?) {
         self.battery = battery; self.charging = charging; self.agents = agents; self.lastSleep = lastSleep
     }

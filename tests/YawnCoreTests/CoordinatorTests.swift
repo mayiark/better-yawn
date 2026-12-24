@@ -112,8 +112,9 @@ private struct FakeSensors: MacSensing {
     let yawn: Coordinator
     var mac = MacState()
 
-    init(file: URL? = nil, clock: FakeClock = FakeClock()) async {
-        self.clock = clock
+    init(file: URL? = nil, clock: FakeClock = FakeClock(), mac: MacState = MacState()) async {
+        self.clock = clock; self.mac = mac
+        sensors.closed.withLock { $0 = mac.lidClosedSince != nil }
         self.file = file ?? FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json")
         blocker.fallsAsleep = { [clock] in clock.nap(100) }
         yawn = Coordinator(agents: agents, phone: phone, sensors: sensors, blocker: blocker, clock: clock, file: self.file)
@@ -265,6 +266,47 @@ private struct FakeSensors: MacSensing {
             await later.wait(1)
             #expect(await later.phone.ask?(.wake(later.clock.now, byHand: true)).first == (isFirst ? true : nil))
         }
+    }
+
+    /// Claude is opened again and again. Its iPhone says it once, until the Mac could stay awake for it in between.
+    @Test func saysOnceThatItCannotStayAwake() async throws {
+        let w = await World()
+        func ask(_ w: World, byHand: Bool = false) async -> PhoneReply? {
+            await w.wait(20)
+            return await w.phone.ask?(.wake(w.clock.now, byHand: byHand))
+        }
+        func battery(_ percent: Int) async { w.change { $0.onBattery = true; $0.batteryPercent = percent }; await w.settle() }
+        await battery(15)
+        await w.lid(closed: true)
+        for byHand in [false, true] {       // a press counts as heard too
+            var reply = await ask(w, byHand: byHand)
+            #expect(reply?.awake == false && reply?.again == nil)
+            for _ in 0..<2 { reply = await ask(w); #expect(reply?.awake == false && reply?.again == true) }
+            await battery(80)
+            reply = await ask(w)
+            #expect(reply?.awake == true && reply?.again == nil)
+            await battery(15)
+        }
+        #expect(await ask(w)?.again == nil)
+        let later = await World(file: w.file, clock: w.clock, mac: w.mac)      // also after a restart
+        #expect(await ask(later)?.again == true)
+    }
+
+    /// The Mac was charged or opened, and nobody opened Claude on the iPhone in between. Days later it is news again.
+    @Test(arguments: [true, false]) func saysAgainThatItCannotStayAwakeTheNextTime(charged: Bool) async throws {
+        let w = await World()
+        func ask() async -> PhoneReply? { await w.wait(20); return await w.phone.ask?(.wake(w.clock.now, byHand: false)) }
+        w.change { $0.onBattery = true; $0.batteryPercent = 15 }
+        await w.lid(closed: true)
+        #expect(await ask()?.again == nil)
+        #expect(await ask()?.again == true)
+        if charged {
+            w.change { $0.onBattery = false; $0.batteryPercent = 90 }; await w.settle()
+            w.change { $0.onBattery = true; $0.batteryPercent = 15 }; await w.settle()
+        } else { await w.lid(closed: false); await w.wait(600); await w.lid(closed: true) }
+        let reply = await ask()
+        #expect(reply?.awake == false && reply?.again == nil)
+        #expect(await ask()?.again == true)
     }
 
     /// The news of a press and the question for its answer come separately, in any order. Two quick presses too.

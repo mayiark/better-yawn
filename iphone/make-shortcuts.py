@@ -360,6 +360,14 @@ def wake_mac(name, inside=None):
             with s.when(named("Problem"), "is not", TOO_MANY):
                 s.add("notification", WFNotificationActionTitle="Couldn't wake your Mac", WFNotificationActionSound=False,
                       WFNotificationActionBody=text(named("Problem")))
+    with s.when(named("Quiet"), "is", "yes"):
+        with s.when(named("Problem"), "is", "none"):
+            # Nothing is said about a Mac that is awake. One that can't stay awake says itself whether that is news.
+            news = s.match("Can't stay", named("Reply body"), r'^(?!.*"again":true).*"awake":false')
+            with s.when(news, "has value"):
+                battery = s.replace("Battery now", named("Reply body"), r'^.*?"battery":([0-9]+).*$', "$1")
+                s.add("notification", WFNotificationActionTitle=STATUS["awake=false"], WFNotificationActionSound=False,
+                      WFNotificationActionBody=text("Battery ", battery, "%. ", CANT_STAY))
     return s.workflow(opens=APPS)
 
 

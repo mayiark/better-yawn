@@ -74,6 +74,8 @@ Before anything reaches a Mac's object, the front door also refuses more than 60
 
 `mac_not_connected` and `mac_timeout` also carry `"again":true` if the iPhone has already heard one of the two since the Mac last answered a message. Wake Mac's automation then shows nothing, so a Mac that is off is said once, not each time Claude or ChatGPT is opened. A press by hand always says why. It counts as heard too, and the relay isn't told which of the two it was. Only an answer ends this, not a new connection, because that may last a few seconds only. After an answer, a failure less than 10 minutes after the last one that was said still counts as the same, for a Mac on bad Wi-Fi. A relay that doesn't know `again` leaves it out, and the automation says it each time.
 
+The Mac's own answer, see below, has `again` (true) as well: when `awake` is false and an earlier answer said so already, with none in between that said the Mac stays awake. It is also left out again once the lid was opened or the limit was over. The automation shows a notification for the first one and nothing for the others. A press by hand always says it and counts as heard. The Mac remembers this.
+
 For this the relay keeps the lane, when the iPhone was told, when it last asked, to the day, and whether the Mac has answered since. Only for one lane, the latest. It is deleted with everything else an hour after the last wake if the Mac has answered since, and otherwise a week after the iPhone last asked.
 
 ## WebSocket messages, JSON text

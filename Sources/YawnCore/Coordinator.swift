@@ -309,6 +309,9 @@ public struct SystemClock: TimeKeeping {
         case .serious: hotSince = hotSince ?? clock.steady
         case .critical: hotSince = -.infinity
         }
+        // Somebody is back at the Mac, or the limit is over. The next time is news again, also if nobody used the iPhone meanwhile.
+        if new.lidClosedSince == nil, old == nil || old?.lidClosedSince != nil { saved.saidNoStay = false }
+        if let old, isAtLimit(old), !isAtLimit(new) { saved.saidNoStay = false }
         if new.lidClosedSince == nil {
             stopSleeper()
             if old?.lidClosedSince != nil { sleptAnyway = nil }
@@ -323,6 +326,12 @@ public struct SystemClock: TimeKeeping {
             if let releasedAt, clock.steady - releasedAt < 5 { fallAsleep() }
         }
         act()
+    }
+
+    /// Whether the iPhone couldn't keep it awake.
+    private func isAtLimit(_ mac: MacState) -> Bool {
+        let now = clock.now
+        return [.allowSleep(.batteryFloor), .allowSleep(.heat)].contains(decide(sessions: [], phoneSeen: now, mac: mac, settings: settings, now: now))
     }
 
     private func heard(_ event: PhoneEvent) {
@@ -395,6 +404,7 @@ public struct SystemClock: TimeKeeping {
         let inUse = mac != nil && mac?.lidClosedSince == nil && lastSlept.map { (screenOn ?? -.infinity) > $0 } ?? true
         reply.awake = inUse || (decision.isHold && held && failingSince == nil)
         if case .wake(let date, byHand: true) = event, date == firstPress { reply.first = true }
+        if reply.awake { saved.saidNoStay = false } else if saved.saidNoStay { reply.again = true } else { saved.saidNoStay = true }
         return reply
     }
 
@@ -692,6 +702,8 @@ public struct SystemClock: TimeKeeping {
         var heardFromPhone = false
         var madePhoneKeys = false
         var awaitsFirstPress = false
+        /// The iPhone was told that this Mac can't stay awake, and it hasn't been able to since.
+        var saidNoStay = false
         /// When the iPhone was last used.
         var pressed: Date?
         var loginItemWasSet = false
@@ -714,6 +726,7 @@ public struct SystemClock: TimeKeeping {
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
             madePhoneKeys = (try? saved.decode(Bool.self, forKey: .madePhoneKeys)) ?? false
             awaitsFirstPress = (try? saved.decode(Bool.self, forKey: .awaitsFirstPress)) ?? false
+            saidNoStay = (try? saved.decode(Bool.self, forKey: .saidNoStay)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
             setupWasBegun = (try? saved.decode(Bool.self, forKey: .setupWasBegun)) ?? false
             if saved.contains(.lastShared) { lastShared = (try? saved.decode(Int.self, forKey: .lastShared)) ?? Self.unknownDay }
