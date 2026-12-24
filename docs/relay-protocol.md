@@ -17,7 +17,9 @@ Nobody can reach another Mac's object without its `R`.
 
 Normally the Mac app makes Wake Mac itself, with the server's address, `K` and `R` inside, and opens it in Shortcuts on the Mac. The user adds it there, and iCloud brings it to every device with the same Apple Account where iCloud Sync is on in Shortcuts. Apple could read it there, unless Advanced Data Protection is on. macOS signs it with `shortcuts sign --mode people-who-know-me`, which works on the Mac alone; the other mode, `anyone`, sends the shortcut to Apple. The file is deleted as soon as the shortcut was added or setup ends. Whoever the user shares this shortcut with has both secrets. Another server or new secrets need a new shortcut.
 
-If that doesn't work, setup shows a code for a shared Wake Mac without any secrets, and that one reads the pairing file.
+If iCloud doesn't bring it, setup makes the same shortcut again and opens macOS's AirDrop window with it, where the user picks the iPhone. So it goes straight to that device, with both secrets inside, and the file on the Mac is deleted once that window is closed.
+
+If that doesn't work either, setup shows a code for a shared Wake Mac without any secrets, and that one reads the pairing file.
 
 ## Pairing file
 
