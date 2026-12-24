@@ -135,6 +135,7 @@ import YawnCore
         fake.phoneTrouble = trouble
         let view = NSHostingView(rootView: SettingsView(controller: fake))
         #expect(view.fittingSize.width == without.width && (20...70).contains(view.fittingSize.height - without.height), "at most three lines")
+        #expect(Accessible.elements(SettingsView(controller: fake)).contains { $0.label == trouble.text })
         #expect(trouble.text.hasPrefix(trouble == .noKey ? "Your iPhone might not wake " : "Your iPhone can’t wake "))
     }
 
