@@ -28,8 +28,8 @@ SLOT = "\ufffc"  # stands for a variable inside a text
 PLACES = {"url": "https://yawn-server.invalid", "key": "yawn-key-".ljust(64, "x"), "pass": "yawn-pass-".ljust(64, "x"),
           "until": ["yawn-time-1", "yawn-time-2"]}
 
-# After the first press, Wake Mac opens its own page, where the switch for the automation is. If that turns out not to work
-# on iPhones, turn this off and `iPhoneOpensThePage` in Sources/YawnUI/SetupFlow.swift too.
+# After the first press, Wake Mac opens its own page instead of a pop-up. The switch for the automation is there. If that
+# turns out not to work on iPhones, turn this off and `iPhoneOpensThePage` in Sources/YawnUI/SetupFlow.swift too.
 OPENS_ITS_PAGE = True
 
 # --- What the phone says. One place, so the words are easy to change. ---
@@ -253,7 +253,9 @@ def make_nonce(s):
     return s.match("Nonce", s.sha256("Random hash", named("Time"), "-", number), "^[0-9a-f]{32}")
 
 
-def show_status(s, body):
+def show_status(s, body, new=None):
+    """`new` has a value while this Wake Mac is new. Then good news needs no pop-up, because setup on the Mac shows that the
+    press arrived. If the Mac can't stay awake, that is said all the same."""
     # The defaults after the real reply are only reached when the Mac left something out.
     plain = s.replace("Reply without spaces", body, r"\s+", "")
     full = s.write("Reply with defaults", plain, '"awake":true"battery":?"charging":false"agents":[]"lastSleep":"unknown"')
@@ -266,10 +268,16 @@ def show_status(s, body):
     battery = s.replace("Battery", full, r'^.*?"battery":([0-9?]+).*$', "$1")
     charging = say("charging", '"charging":(true|false)')
     s.set("Rest", s.write("Working", say("agents", r'"agents":\[([^\]]*)\]'), say("slept", '"lastSleep":"([A-Za-z]+)"')))
+    s.set_text("Pop-up", "yes")
+    if new:
+        with s.when(new, "has value"):
+            s.set_text("Pop-up", "no")
     with s.when(awake, "is", STATUS["awake=false"]):
         s.set_text("Rest", CANT_STAY)
-    s.add("alert", WFAlertActionTitle=text(awake), WFAlertActionCancelButtonShown=False,
-          WFAlertActionMessage=text("Battery ", battery, "%", charging, ". ", named("Rest")))
+        s.set_text("Pop-up", "yes")
+    with s.when(named("Pop-up"), "is", "yes"):
+        s.add("alert", WFAlertActionTitle=text(awake), WFAlertActionCancelButtonShown=False,
+              WFAlertActionMessage=text("Battery ", battery, "%", charging, ". ", named("Rest")))
 
 
 def wake_mac(name, inside=None):
@@ -322,8 +330,10 @@ def wake_mac(name, inside=None):
         s.set_text("Quiet", "yes")
     with s.when(named("Problem"), "is", "none") as worked:
         with s.when(named("Quiet"), "is", "no"):
-            show_status(s, named("Reply body"))
-            if inside and OPENS_ITS_PAGE:
+            opens_its_page = inside and OPENS_ITS_PAGE
+            show_status(s, named("Reply body"), new if opens_its_page else None)
+            if opens_its_page:
+                # The very last step, so nothing of this shortcut is left on the screen when its page opens.
                 with s.when(new, "has value"):
                     s.add("openurl", WFInput=alone(s.make("Page", "url", WFURLActionURL="shortcuts://open-shortcut?name=" + quote(name))))
         worked.otherwise()

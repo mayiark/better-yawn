@@ -250,8 +250,11 @@ def press(server=None, name="Wake Mac", **phone):
     return Phone(make.SHORTCUTS[name](name), server or Relay(), **phone).run()
 
 
-def own(pairing=PAIRING, made=int(NOW.timestamp())):
-    """The Wake Mac that Yawn makes, with everything inside."""
+OLD = int(NOW.timestamp()) - 5000
+
+
+def own(pairing=PAIRING, made=OLD):
+    """The Wake Mac that Yawn makes, with everything inside. It was made a while ago, unless `made` says otherwise."""
     return make.wake_mac("Wake Mac", {**{k: pairing[k] for k in ("url", "key", "pass")}, "until": [str(made // 1000 + i) for i in (0, 1)]})
 
 
@@ -280,7 +283,7 @@ class WakeTests(unittest.TestCase):
                          [("alert", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
 
     def test_little_happens_before_the_request(self):
-        for phone, most in ((press(), 30), (press(opened="Claude"), 34), (own_press(), 27), (own_press(opened="Claude"), 26)):
+        for phone, most in ((press(), 30), (press(opened="Claude"), 34), (own_press(), 27), (own_press(opened="Claude"), 26), (new_press(), 29)):
             self.assertLessEqual(phone.steps_before_sending, most)
 
     def test_arabic_digits_still_give_a_valid_proof(self):
@@ -373,35 +376,69 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(len(self.press(opened="Claude", device=device).sent), 1)
 
 
-def own_press(server=None, pairing=PAIRING, **phone):
-    return Phone(own(pairing), server or Relay(region=""), pairing=None, **phone).run()     # there is no file
+def own_press(server=None, pairing=PAIRING, made=OLD, **phone):
+    return Phone(own(pairing, made), server or Relay(region=""), pairing=None, **phone).run()     # there is no file
+
+
+def new_press(server=None, **phone):
+    return own_press(server, made=int(NOW.timestamp()), **phone)
 
 
 class OwnWakeTests(WakeTests):
     """Everything that is true for the shared one is true for the one that Yawn makes."""
     press = staticmethod(own_press)
+    PAGE = "shortcuts://open-shortcut?name=Wake%20Mac"
     test_missing_or_bad_pairing_sends_nothing = test_every_region_of_the_server_works = None
 
     def test_it_never_looks_for_a_file(self):
         self.assertNotIn("documentpicker", repr(own()))
         self.assertNotIn("yawn-pairing", repr(own()))
 
-    def test_its_page_opens_once_the_press_was_answered(self):
-        page = "shortcuts://open-shortcut?name=Wake%20Mac"
-        self.assertEqual(own_press().pages, [(page, 1)])      # after the pop-up
-        for phone in (own_press(opened="Claude"), own_press(given="opened"), own_press(Relay(error="mac_timeout")), press()):
-            self.assertEqual(phone.pages, [])
+    def test_a_new_one_goes_straight_to_its_page(self):
+        for body in (AWAKE, {"awake": True}, {**AWAKE, "lastSleep": "heat"}):
+            phone = new_press(Relay(body))
+            self.assertEqual((len(phone.sent), phone.shown, phone.pages), (1, [], [(self.PAGE, 0)]))
 
-    def test_its_page_only_opens_while_it_is_new(self):
+    def test_a_new_one_still_says_that_the_mac_cannot_stay_awake(self):
+        phone = new_press(Relay({**AWAKE, "awake": False, "battery": 8, "charging": False}))
+        self.assertEqual(phone.shown, [("alert", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
+        self.assertEqual(phone.pages, [(self.PAGE, 1)])       # after OK, because the press arrived
+
+    def test_a_new_one_still_says_what_went_wrong(self):
+        for code, words in make.ERRORS.items():
+            phone = new_press(Relay(error=code))
+            self.assertEqual((phone.shown, phone.pages), ([("alert", "Couldn't wake your Mac", words)], []))
+        for server, words in ((Relay(page=""), make.NO_SERVER), (Relay(change=lambda r: {**r, "proof": "0" * 64}), make.BAD_REPLY)):
+            phone = new_press(server)
+            self.assertEqual((phone.shown, phone.pages), ([("alert", "Couldn't wake your Mac", words)], []))
+
+    def test_a_new_one_stays_quiet_when_the_automation_runs_it(self):
+        for start in ({"opened": "Claude"}, {"opened": "ChatGPT"}, {"given": "opened"}):
+            for awake in (True, False):
+                phone = new_press(Relay({**AWAKE, "awake": awake}), **start)
+                self.assertEqual((len(phone.sent), phone.shown, phone.pages), (1, [], []))
+            phone = new_press(Relay(error="mac_timeout"), **start)
+            self.assertEqual((phone.shown, phone.pages), ([("note", "Couldn't wake your Mac", make.ERRORS["mac_timeout"])], []))
+            phone = new_press(device="MacBook Pro", **start)
+            self.assertEqual((phone.sent, phone.shown, phone.pages), ([], [], []))
+
+    def test_later_there_is_a_pop_up_and_no_page(self):
         now = int(NOW.timestamp()) // 1000 * 1000
-        for made, opens in ((now, 1), (now - 1, 1), (now - 1000, 1), (now - 1001, 0), (now - 500_000, 0)):
-            phone = Phone(own(made=made), Relay(region=""), pairing=None).run()
-            self.assertEqual((len(phone.pages), len(phone.shown)), (opens, 1))
+        for made, is_new in ((now, True), (now - 1, True), (now - 1000, True), (now - 1001, False), (now - 500_000, False)):
+            phone = own_press(made=made)
+            self.assertEqual((len(phone.pages), len(phone.shown)), (1, 0) if is_new else (0, 1))
+        self.assertEqual((press().pages, len(press().shown)), ([], 1))       # the one for the code can't know
+
+    def test_without_its_page_the_pop_up_stays(self):
+        make.OPENS_ITS_PAGE = False
+        self.addCleanup(setattr, make, "OPENS_ITS_PAGE", True)
+        phone = new_press()
+        self.assertEqual((phone.shown[0][1], phone.pages), ("Your Mac is awake", []))
 
     def test_a_press_on_the_mac_says_where_to_press_while_it_is_new(self):
-        phone = own_press(device="MacBook Pro")
+        phone = new_press(device="MacBook Pro")
         self.assertEqual((phone.sent, phone.shown, phone.pages), ([], [("alert", "Wake Mac", make.ON_A_MAC)], []))
-        old = Phone(own(made=int(NOW.timestamp()) - 5000), Relay(region=""), pairing=None, device="MacBook Pro").run()      # it may wake another Mac
+        old = own_press(device="MacBook Pro")      # it may wake another Mac
         self.assertEqual((len(old.sent), old.shown[0][1], old.asked_device), (1, "Your Mac is awake", 0))
 
 

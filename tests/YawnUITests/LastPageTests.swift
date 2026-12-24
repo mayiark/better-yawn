@@ -199,6 +199,7 @@ import YawnCore
             fake.settings.wakesFromPhone = true
             fake.steps[.phone] = .done
             try await wait("the automation") { flow.phonePart == .automate }
+            try await Task.sleep(for: .milliseconds(40))
             fake.lastPhonePress = Date()
             try await wait("comes back") { flow.page == .finish }
             #expect(flow.phone == .works)

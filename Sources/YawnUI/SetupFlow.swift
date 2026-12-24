@@ -26,7 +26,7 @@ import YawnCore
         case automate
     }
 
-    /// Whether Wake Mac opens its own page after the first press, where the switch is. If that turns out not to work on
+    /// Whether Wake Mac opens its own page right after the first press, where the switch is. If that turns out not to work on
     /// iPhones, turn this off and OPENS_ITS_PAGE in iphone/make-shortcuts.py too. Setup then says how to get there.
     static let iPhoneOpensThePage = true
 
@@ -113,6 +113,8 @@ import YawnCore
     @ObservationIgnored private var phoneBegan = false
     /// The iPhone woke this Mac before the page about the automation came.
     @ObservationIgnored private var pressBefore: Date?
+    /// When the page about the automation came, if the iPhone opened its page by itself.
+    @ObservationIgnored private var pressedAt: ContinuousClock.Instant?
     /// `controller` waits for a new press, although the iPhone step was done before.
     @ObservationIgnored private var phoneIsOpen = false
 
@@ -322,12 +324,12 @@ import YawnCore
         run()
     }
 
-    private func show(_ part: PhonePart) {
+    private func show(_ part: PhonePart, after news: String? = nil) {
         listening?.cancel()
         phonePart = part
         if part != .add { sentTo = nil }
         isSlow = false
-        announce(PhoneWords.all(part, phoneApp))
+        announce((news.map { $0 + ". " } ?? "") + PhoneWords.all(part, phoneApp))
         listening = Task { [weak self, pace] in
             try? await Task.sleep(for: part == .add ? pace.reopen : pace.listen)
             guard let self, !Task.isCancelled, page == .phone, !movesOn, problem == nil else { return }
@@ -444,7 +446,7 @@ import YawnCore
         entered = .now
         if page == .finish { controller.finishSetup() }
         if page == .phone {
-            (usesCode, phoneBegan, openedAgain, madeAt) = (false, false, false, nil)
+            (usesCode, phoneBegan, openedAgain, madeAt, pressedAt) = (false, false, false, nil, nil)
             // Added in an earlier visit, only the press is missing.
             if mayMakeNewKey { phonePart = .again } else { show(controller.phoneShortcut == .added && !isDone(.phone) ? .press : .add) }
         }
@@ -478,7 +480,7 @@ import YawnCore
             if isPhoneAgain { controller.setUpPhoneAgain(newKey: newKey == .wanted) }
             if usesCode { controller.useCodeForPhone() }
             phoneBegan = false
-            if phonePart == .add { madeAt = Date() }
+            if phonePart == .add || newKey == .wanted { madeAt = Date() }
             // Shortcuts comes by itself, so there is a moment to read this first.
             let wait = phonePart == .add && sentTo == nil ? pace.look : .zero
             work.append(Task { [weak self, controller] in
@@ -533,7 +535,10 @@ import YawnCore
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
         case .phone where controller.steps[.phone] == .notNeeded: leave()
         case .phone where phonePart == .edit || phonePart == .automate:
-            if controller.lastPhonePress != pressBefore { finish(PhoneWords.works) }     // it may have been the button again
+            guard controller.lastPhonePress != pressBefore else { break }
+            // Nobody turns the switch on that fast, so it was the button.
+            if let pressedAt, .now < pressedAt + pace.done * 1.6 { pressBefore = controller.lastPhonePress } else { finish(PhoneWords.works) }
+        case .phone where isDone(.phone) && phonePart != .again && iPhoneIsAtTheSwitch: showSwitch()
         case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(PhoneWords.works)
         case .phone where newKey == .wanted && phoneBegan && request != nil:
             newKey = .made
@@ -554,6 +559,20 @@ import YawnCore
         }
     }
 
+    /// The iPhone shows the page with the switch as soon as it was pressed, without any words of its own.
+    private var iPhoneIsAtTheSwitch: Bool {
+        Self.iPhoneOpensThePage && !usesCode && madeAt.map { Date().timeIntervalSince($0) < pace.isNew / .seconds(1) } ?? false
+    }
+
+    /// The star is the answer to the press, and what to do on the iPhone comes at the same moment.
+    private func showSwitch() {
+        stars.insert(.phone)
+        cameBack()
+        pressBefore = controller.lastPhonePress
+        pressedAt = .now
+        show(.automate, after: PhoneWords.works)
+    }
+
     private func finish(_ words: String, after least: Duration = .zero) {
         movesOn = true
         sentTo = nil
@@ -571,8 +590,7 @@ import YawnCore
             guard page == .phone, phonePart != .edit, phonePart != .automate else { return leave() }
             movesOn = false
             pressBefore = controller.lastPhonePress
-            let isNew = madeAt.map { Date().timeIntervalSince($0) < pace.isNew / .seconds(1) } ?? false
-            show(Self.iPhoneOpensThePage && !usesCode && isNew ? .automate : .edit)
+            show(.edit)
         })
     }
 

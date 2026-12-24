@@ -49,16 +49,31 @@ import YawnCore
         #expect(!flow.stars.contains(.phone))
         fake.lastPhonePress = Date()
         fake.steps[.phone] = .done
-        try await wait { flow.movesOn }
-        #expect(words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
-        try await wait { flow.phonePart == .automate && !flow.movesOn }
+        // The iPhone opened its page and said nothing. So the star and what to do there come at once, not one after the other.
+        try await wait { flow.stars.contains(.phone) || flow.movesOn }
+        #expect(flow.phonePart == .automate && !flow.movesOn && cameBack == 2)
         #expect(words(flow).contains("Turn on Automation, then open Claude") && words(flow).contains("Not now"))
         try await Task.sleep(for: .milliseconds(40))
         #expect(flow.phonePart == .automate && !flow.movesOn, "the press from before doesn't count")
         fake.lastPhonePress = Date()
         try await wait { flow.page == .finish }
         #expect(flow.phone == .works && fake.usedCode == 0)
-        #expect(said == [PhoneWords.all(.press, "Claude"), PhoneWords.works, PhoneWords.all(.automate, "Claude"), PhoneWords.works])
+        #expect(said == [PhoneWords.all(.press, "Claude"), "\(PhoneWords.works). \(PhoneWords.all(.automate, "Claude"))", PhoneWords.works])
+    }
+
+    /// Nobody turns the switch on and opens Claude within two seconds.
+    @Test func aSecondPressRightAwayIsNotTheAutomation() async throws {
+        var pace = quick
+        pace.done = .seconds(60)
+        let (flow, fake) = try await start(pace)
+        fake.shortcutWasAdded()
+        fake.lastPhonePress = Date()
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate }
+        fake.lastPhonePress = Date()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(flow.phonePart == .automate && !flow.movesOn && flow.page == .phone)
+        flow.close()
     }
 
     /// The button works by then, so nothing is lost.
@@ -105,6 +120,8 @@ import YawnCore
         if !isBack { pace.isNew = .zero }
         let (flow, fake) = try await start(pace) { if isBack { $0.phoneShortcut = .added; $0.shortcuts = [.added] } }
         fake.steps[.phone] = .done
+        try await wait { flow.movesOn }
+        #expect(words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
         try await wait { flow.phonePart == .edit }
         #expect(flow.hasNext)
         flow.close()
@@ -228,6 +245,7 @@ import YawnCore
         fake.shortcutWasAdded()
         fake.steps[.phone] = .done
         try await wait { flow.phonePart == .automate }
+        try await Task.sleep(for: .milliseconds(40))
         fake.lastPhonePress = Date()
         try await wait { ended() == 1 }
         #expect(fake.phoneStepsClosed == 1 && !fake.finished)
@@ -269,6 +287,19 @@ import YawnCore
         #expect(fake.newKeys == [true, false] && flow.newKey == .made, "one is enough")
         flow.skip()
         #expect(ended() == 1 && fake.phoneStepsClosed == 1)
+    }
+
+    /// The Wake Mac with the new key is new too, so the iPhone opens its page.
+    @Test func afterANewKeyTheSwitchComesAtOnceToo() async throws {
+        let (flow, fake, _) = try await startAgain()
+        flow.askAboutNewKey()
+        flow.makeNewKey()
+        try await wait { flow.newKey == .made }
+        fake.shortcutWasAdded()
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate || flow.phonePart == .edit }
+        #expect(flow.phonePart == .automate)
+        flow.close()
     }
 
     @Test func aFailedNewKeyIsTriedAgain() async throws {
