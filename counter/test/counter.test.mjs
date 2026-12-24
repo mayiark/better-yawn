@@ -32,16 +32,15 @@ async function start(limits = config.ratelimits.map((l) => ({ ...l, simple: { li
   const sql = async (query) => (await mf.unsafeGetDurableObjectStorage("counter", "Counts", { name: "all" })).exec(query);
   return { url, sql, send: async (body, init) => (await fetch(url, { method: "POST", body, ...init })).status };
 }
-const message = (model = "Mac16,1", version = "0.1.0", first) => JSON.stringify({ model, version, first });      // undefined is left out
+const message = (version = "0.1.0", first) => JSON.stringify({ version, first });      // undefined is left out
 
-test("one more for this day, model and version, and nothing else is kept", async () => {
+test("one more for this day and version, and nothing else is kept", async () => {
   const c = await start();
-  for (const body of [message(), message(), message("Mac16,1", "0.2.0"), message("MacBookPro18,3")]) assert.equal(await c.send(body), 204);
+  for (const body of [message(), message(), message("0.2.0")]) assert.equal(await c.send(body), 204);
   const day = new Date().toISOString().slice(0, 10);
-  assert.deepEqual(await c.sql("SELECT * FROM counts ORDER BY model, version"), [
-    { day, model: "Mac16,1", version: "0.1.0", messages: 2, new_macs: 0 },
-    { day, model: "Mac16,1", version: "0.2.0", messages: 1, new_macs: 0 },
-    { day, model: "MacBookPro18,3", version: "0.1.0", messages: 1, new_macs: 0 },
+  assert.deepEqual(await c.sql("SELECT * FROM counts ORDER BY version"), [
+    { day, version: "0.1.0", messages: 2, new_macs: 0 },
+    { day, version: "0.2.0", messages: 1, new_macs: 0 },
   ]);
   const tables = await c.sql("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\'");
   assert.deepEqual(tables.map((t) => t.name), ["counts"]);
@@ -50,57 +49,57 @@ test("one more for this day, model and version, and nothing else is kept", async
   await c.sql("UPDATE counts SET day = '2020-01-01'");
   await c.send(message());
   assert.deepEqual(await c.sql(`SELECT messages FROM counts WHERE day = '${day}'`), [{ messages: 1 }]);
-  assert.equal((await c.sql("SELECT * FROM counts")).length, 4);
+  assert.equal((await c.sql("SELECT * FROM counts")).length, 3);
 });
 test("the total is every first message, over all days", async () => {
   const c = await start();
-  for (const body of [message(undefined, undefined, true), message(), message(undefined, "0.2.0", true), message("MacBookPro18,3", undefined, true)]) assert.equal(await c.send(body), 204);
+  for (const body of [message(undefined, true), message(), message("0.2.0", true), message(undefined, true)]) assert.equal(await c.send(body), 204);
   await c.sql("UPDATE counts SET day = '2020-01-01'");
-  for (const body of [message(), message(undefined, undefined, true)]) assert.equal(await c.send(body), 204);
+  for (const body of [message(), message(undefined, true)]) assert.equal(await c.send(body), 204);
   // The queries in wrangler.jsonc, as someone would copy them.
   const queries = [...fs.readFileSync(root + "counter/wrangler.jsonc", "utf8").matchAll(/\/\/ +(SELECT .*)/g)].map((m) => m[1].replace("2030-01-31", "2020-01-01"));
   const answers = [];
   for (const query of queries) answers.push((await c.sql(query)).map((row) => Object.values(row)));
-  assert.deepEqual(answers, [[[new Date().toISOString().slice(0, 10), 2], ["2020-01-01", 4]], [[4]], [["Mac16,1", 3], ["MacBookPro18,3", 1]]]);
+  assert.deepEqual(answers, [[[new Date().toISOString().slice(0, 10), 2], ["2020-01-01", 4]], [[4]], [["0.1.0", 3], ["0.2.0", 1]]]);
 });
 test("anything but the one message is refused and leaves nothing", async () => {
   const c = await start();
-  const junk = ["", "{}", "hello", message("Hello,1"), message("Mac16"), message("Mac161,1"), message("VirtualMac2,1"), message("other", "other"), message("Mac16,1", "1.0"),
-    message("Mac16,1", "0.1.0-mine"), message() + " ", message() + "\n", " " + message(), `{"version":"0.1.0","model":"Mac16,1"}`,
-    `{"model":"Mac16,1","version":"0.1.0","name":"x"}`, message("Mac16,1' --"), message("Mac16,1", "0.1.0", false), message("Mac16,1", "0.1.0", 1), message("Mac16,1", "0.1.0", "x"),
-    `{"first":true,"model":"Mac16,1","version":"0.1.0"}`, message("Mac16,1", "0.1.0", true).replace("}", `,"first":true}`), `{"first":true}`, message().padEnd(65), "x".repeat(100_000)];
+  const junk = ["", "{}", "hello", message("other"), message("1.0"), message("0.1.0-mine"), message("0.1.0' --"), message("0.1.100"), message() + " ", message() + "\n", " " + message(),
+    message("0.1.0", false), message("0.1.0", 1), message("0.1.0", "x"), `{"first":true,"version":"0.1.0"}`, message("0.1.0", true).replace("}", `,"first":true}`), `{"first":true}`,
+    // Nothing about the Mac, wherever it stands.
+    `{"model":"Mac16,1","version":"0.1.0"}`, `{"version":"0.1.0","model":"Mac16,1"}`, `{"version":"0.1.0","id":1}`, message().padEnd(41), "x".repeat(100_000)];
   for (const body of junk) assert.equal(await c.send(body), 400, body.slice(0, 80));
   // Without a length it could go on forever.
   assert.equal(await c.send(new Blob([message()]).stream(), { duplex: "half" }), 400);
   assert.equal(await c.send(message()), 204);
   assert.equal((await c.sql("SELECT * FROM counts")).length, 1);
-  assert.equal(await c.send(message("MacBookPro18,10", "10.10.10", true)), 204);     // the longest there can be fits
+  assert.equal(await c.send(message("10.10.10", true)), 204);     // the longest there can be fits
 });
 test("there is nothing to read from outside", async () => {
   const c = await start();
   await c.send(message());
   const page = await fetch(c.url);
   assert.equal(page.status, 200);
-  assert.doesNotMatch(await page.text(), /Mac16|0\.1\.0|\d/);
+  assert.doesNotMatch(await page.text(), /\d/);
   for (const path of ["/counts", "/all", "/?day=2030-01-31", "/.."]) {
     const r = await fetch(new URL(path, c.url));
-    assert.doesNotMatch(await r.text(), /Mac16|\d/);
+    assert.doesNotMatch(await r.text(), /\d/);
   }
   assert.equal((await fetch(c.url, { method: "PUT", body: message() })).status, 405);
   assert.equal((await fetch(new URL("/x", c.url), { method: "POST", body: message() })).status, 404);
 });
-test("made-up models can't fill the storage, and every message still counts", async () => {
+test("made-up versions can't fill the storage, and every message still counts", async () => {
   const c = await start();
   await c.send(message());
   for (let n = 0; n < 520; n += 40) {
-    await Promise.all(Array.from({ length: 40 }, (_, i) => c.send(message("Mac99,1", `9.${Math.floor((n + i) / 100)}.${(n + i) % 100}`, i % 2 ? true : undefined))));
+    await Promise.all(Array.from({ length: 40 }, (_, i) => c.send(message(`9.${Math.floor((n + i) / 100)}.${(n + i) % 100}`, i % 2 ? true : undefined))));
   }
   const [{ rows, total, new: ever }] = await c.sql("SELECT count(*) AS rows, sum(messages) AS total, sum(new_macs) AS new FROM counts");
   assert.equal(rows, 501);
   assert.equal(total, 521);
   assert.equal(ever, 260, "a full day loses no first message either");
   assert.equal(await c.send(message()), 204);
-  assert.deepEqual(await c.sql("SELECT messages FROM counts WHERE model = 'Mac16,1'"), [{ messages: 2 }]);
+  assert.deepEqual(await c.sql("SELECT messages FROM counts WHERE version = '0.1.0'"), [{ messages: 2 }]);
 });
 test("one address can't send on and on", async () => {
   const c = await start(config.ratelimits);

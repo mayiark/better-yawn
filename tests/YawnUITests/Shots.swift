@@ -25,7 +25,7 @@ import YawnCore
         fake.phoneIsTaken = taken
         fake.codexIsInTerminal = inTerminal
         fake.claudeIsInTerminal = claudeInTerminal
-        fake.sharesModel = shares
+        fake.countsThisMac = shares
         fake.phoneTrouble = trouble
         fake.settings.enabled = !isOff
         fake.sleepIsOffElsewhere = page == .sleep
@@ -104,7 +104,7 @@ import YawnCore
         let fake = FakeController(steps: [.phone: .done])
         fake.phoneIsPaired = true
         fake.updatesItself = true
-        fake.sharesModel = true
+        fake.countsThisMac = true
         return AnyView(SettingsView(controller: fake))
     }
 

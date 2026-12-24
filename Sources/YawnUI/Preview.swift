@@ -9,7 +9,7 @@ import YawnCore
     var opensAtLogin = true
     var updatesItself: Bool?
     var accountCannotUpdate = false
-    var sharesModel: Bool?
+    var countsThisMac: Bool?
     var steps: [SetupStep: StepState]
     var helperIsOutdated = false
     var phoneLink: URL?

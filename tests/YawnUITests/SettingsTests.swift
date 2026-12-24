@@ -48,10 +48,10 @@ import YawnCore
 
     @Test func theTelemetrySwitchIsHiddenIfNothingIsEverSent() throws {
         let fake = FakeController()
-        #expect(!Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.sharing })
+        #expect(!Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.counting })
         for state in [true, false] {
-            fake.sharesModel = state
-            #expect(Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.sharing })
+            fake.countsThisMac = state
+            #expect(Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.counting })
         }
     }
 

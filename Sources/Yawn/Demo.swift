@@ -19,7 +19,7 @@ extension Pieces {
                 return .sent
             },
             login: DemoLoginItem(), updates: DemoUpdates(),
-            shareModel: { print("Demo: would send the Mac's model\($0 ? ", for the first time" : "")"); return true },
+            sendCount: { print("Demo: would send Yawn's version\($0 ? ", for the first time" : "")"); return true },
             folder: FileManager.default.temporaryDirectory.appending(path: "yawn-demo-\(UUID().uuidString)"),
             sleepIsOff: { false },
             open: { print("Demo: would open \($0)") },

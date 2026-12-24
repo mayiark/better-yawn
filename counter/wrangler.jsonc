@@ -3,7 +3,7 @@
   // The numbers can only be read in Cloudflare's dashboard: Durable Objects > yawn-counter > Data Studio, object "all":
   //   SELECT day, sum(messages) FROM counts GROUP BY day ORDER BY day DESC
   //   SELECT sum(new_macs) FROM counts
-  //   SELECT model, sum(messages) FROM counts WHERE day = '2030-01-31' GROUP BY model ORDER BY 2 DESC
+  //   SELECT version, messages FROM counts WHERE day = '2030-01-31' ORDER BY 2 DESC
   "name": "yawn-counter",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",

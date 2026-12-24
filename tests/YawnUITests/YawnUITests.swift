@@ -57,11 +57,11 @@ import YawnCore
     /// Nothing may be sent before someone read that and pressed the button.
     @Test func theFirstScreenSaysWhatIsSent() throws {
         let fake = fake(), flow = SetupFlow(controller: fake, pace: quick)
-        func says() -> Bool { Accessible.elements(SetupView(flow: flow, settled: true) {}).contains { $0.label == SetupView.sharing } }
+        func says() -> Bool { Accessible.elements(SetupView(flow: flow, settled: true) {}).contains { $0.label == SetupView.counting } }
         #expect(!says(), "nothing is ever sent")
-        fake.sharesModel = false
+        fake.countsThisMac = false
         #expect(!says(), "it was switched off")
-        fake.sharesModel = true
+        fake.countsThisMac = true
         #expect(says())
         #expect(!fake.begun)
         flow.begin()

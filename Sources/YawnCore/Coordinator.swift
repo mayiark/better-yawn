@@ -78,10 +78,10 @@ public struct SystemClock: TimeKeeping {
         set { saved.knowsSleepIsOff = newValue }
     }
 
-    /// The day this Mac's model was last sent, counted from 1970 in UTC. Only nil if it surely never was.
-    public var lastShared: Int? {
-        get { saved.lastShared }
-        set { saved.lastShared = newValue }
+    /// The day this Mac was last counted, in days since 1970 in UTC. Only nil if it surely never was.
+    public var lastCounted: Int? {
+        get { saved.lastCounted }
+        set { saved.lastCounted = newValue }
     }
 
     /// Whether the last change reached the disk.
@@ -801,7 +801,7 @@ public struct SystemClock: TimeKeeping {
         var loginItemMac: String?
         var setupWasBegun = false
         var setupWasFinished = false
-        var lastShared: Int?
+        var lastCounted: Int?
         var stepsThatWorked: Set<String> = []
         var knowsSleepIsOff = false
         private static let unknownDay = 0
@@ -821,7 +821,7 @@ public struct SystemClock: TimeKeeping {
             saidNoStay = (try? saved.decode(Bool.self, forKey: .saidNoStay)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
             setupWasBegun = (try? saved.decode(Bool.self, forKey: .setupWasBegun)) ?? false
-            if saved.contains(.lastShared) { lastShared = (try? saved.decode(Int.self, forKey: .lastShared)) ?? Self.unknownDay }
+            if saved.contains(.lastCounted) { lastCounted = (try? saved.decode(Int.self, forKey: .lastCounted)) ?? Self.unknownDay }
             setupWasFinished = (try? saved.decode(Bool.self, forKey: .setupWasFinished)) ?? false
             stepsThatWorked = (try? saved.decode(Set<String>.self, forKey: .stepsThatWorked)) ?? []
             loginItemWasSet = (try? saved.decode(Bool.self, forKey: .loginItemWasSet)) ?? false
@@ -833,14 +833,14 @@ public struct SystemClock: TimeKeeping {
             // The file is damaged. Pick out every simple `"name": value` that is still whole.
             let text = String(decoding: data, as: UTF8.self)
             // A switch that can't be read may have been off.
-            var whole = Dictionary(uniqueKeysWithValues: ["enabled", "wakesFromPhone", "popsUp", "sharesModel"].map { ($0, "\"\($0)\":false") })
+            var whole = Dictionary(uniqueKeysWithValues: ["enabled", "wakesFromPhone", "popsUp", "countsThisMac"].map { ($0, "\"\($0)\":false") })
             whole["stopsAtHot"] = "\"stopsAtHot\":true"      // the careful choice
             for match in text.matches(of: /"(\w+)"\s*:\s*(true|false|-?[0-9]+(?:\.[0-9]+)?|"\w*")\s*[,}]/) {
                 whole[String(match.1)] = "\"\(match.1)\":\(match.2)"
             }
             let found = whole.values.joined(separator: ",")
             if let saved = try? JSONDecoder().decode(Saved.self, from: Data("{\(found),\"settings\":{\(found)}}".utf8)) { self = saved }
-            if lastShared == nil { lastShared = Self.unknownDay }               // or this Mac might count as new again
+            if lastCounted == nil { lastCounted = Self.unknownDay }               // or this Mac might count as new again
         }
     }
 

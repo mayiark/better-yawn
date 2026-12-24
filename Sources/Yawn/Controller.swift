@@ -25,9 +25,9 @@ struct Pieces {
     var thisMac: String?
     /// Nil if this copy can't update itself.
     var updates: (any Updating)?
-    /// Sends this Mac's model, and whether that is the first time. False if it surely never left the Mac. Nil if there is
+    /// Sends Yawn's version, and whether that is the first time. False if it surely never left the Mac. Nil if there is
     /// no server for it.
-    var shareModel: (@Sendable (_ isFirst: Bool) async -> Bool)?
+    var sendCount: (@Sendable (_ isFirst: Bool) async -> Bool)?
     /// Whether one of Yawn's windows, its menu or the password window is open.
     var isInUse: @MainActor () -> Bool = { false }
     var clock: any TimeKeeping = SystemClock()
@@ -179,9 +179,9 @@ struct NoPhone: PhoneLinking {
         }
     }
     private var updatesAreOn: Bool?
-    var sharesModel: Bool? {
-        get { pieces.shareModel == nil ? nil : settings.sharesModel }
-        set { if let newValue, pieces.shareModel != nil { settings.sharesModel = newValue } }
+    var countsThisMac: Bool? {
+        get { pieces.sendCount == nil ? nil : settings.countsThisMac }
+        set { if let newValue, pieces.sendCount != nil { settings.countsThisMac = newValue } }
     }
     let accountCannotUpdate: Bool
     private(set) var removal = Removal.no
@@ -234,7 +234,7 @@ struct NoPhone: PhoneLinking {
     /// The agents Yawn is no longer connected to, although nobody uninstalled them, and the user doesn't know yet.
     @ObservationIgnored private var lost: Set<SetupStep> = []
     @ObservationIgnored private var updating: Task<Void, Never>?
-    @ObservationIgnored private var sharing: Task<Void, Never>?
+    @ObservationIgnored private var counting: Task<Void, Never>?
     /// Yawn was just asked to quit for a new version.
     @ObservationIgnored private var quitsForUpdate = false
     private(set) var sleepTrouble: SleepTrouble?
@@ -288,7 +288,7 @@ struct NoPhone: PhoneLinking {
         coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
         popUps?.start()
         reachable = pieces.keepPhoneReachable.map { keep in Task { await keep { await self.phoneHas($0) } } }
-        sharing = pieces.shareModel.map { share in Task { await shareDaily(share) } }
+        counting = pieces.sendCount.map { send in Task { await countDaily(send) } }
         await coordinator.start()
     }
 
@@ -491,7 +491,7 @@ struct NoPhone: PhoneLinking {
         reachable?.cancel()
         troubleLasts?.cancel()
         afterWake?.cancel()
-        sharing?.cancel()
+        counting?.cancel()
     }
 
     // MARK: - Sleep turned off by something else
@@ -621,21 +621,21 @@ struct NoPhone: PhoneLinking {
 
     /// Looks once an hour, and first an hour after Yawn was opened, so there is time to turn it off. After sleep an overdue
     /// wait ends at once, so the last minute is one of its own: until then the Mac has better things to do.
-    private func shareDaily(_ share: @Sendable (Bool) async -> Bool) async {
+    private func countDaily(_ send: @Sendable (Bool) async -> Bool) async {
         while true {
             do { try await pieces.clock.sleep(3540); try await pieces.clock.sleep(60) } catch { return }
-            let today = Int(pieces.clock.now.timeIntervalSince1970 / 86_400), before = coordinator.lastShared
-            guard mayShare, today != before else { continue }
+            let today = Int(pieces.clock.now.timeIntervalSince1970 / 86_400), before = coordinator.lastCounted
+            guard mayCount, today != before else { continue }
             // Noted first. If the answer gets lost, this day or this Mac may be missing, but it never counts twice.
-            coordinator.lastShared = today
-            let mayHaveLeft = coordinator.isSaved ? await share(before == nil) : false
-            if !mayHaveLeft, !removed { coordinator.lastShared = before }
+            coordinator.lastCounted = today
+            let mayHaveLeft = coordinator.isSaved ? await send(before == nil) : false
+            if !mayHaveLeft, !removed { coordinator.lastCounted = before }
         }
     }
 
     /// Only while the Mac is awake anyway. A closed one may just be awake for a moment on its own.
-    private var mayShare: Bool {
-        guard settings.sharesModel, coordinator.setupWasBegun, removal == .no else { return false }
+    private var mayCount: Bool {
+        guard settings.countsThisMac, coordinator.setupWasBegun, removal == .no else { return false }
         if case .hold = status.decision { return true }
         return status.mac.lidClosedSince == nil
     }
@@ -643,7 +643,7 @@ struct NoPhone: PhoneLinking {
     // MARK: - Setup
 
     /// Without a counter the first screen doesn't mention it, so a later version with one must not take this for a yes.
-    func beginSetup() { if pieces.shareModel != nil { coordinator.setupWasBegun = true } }
+    func beginSetup() { if pieces.sendCount != nil { coordinator.setupWasBegun = true } }
 
     /// Looks at what is really in place, without changing anything or asking for anything.
     private func checkSteps() async {

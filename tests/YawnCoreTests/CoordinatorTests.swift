@@ -1821,9 +1821,9 @@ private struct FakeSensors: MacSensing {
         var expected = YawnSettings()
         expected.enabled = false; expected.batteryFloor = 35
         if !text.hasSuffix("}") {   // they may have been off, and the heat may have been "Hot"
-            (expected.sharesModel, expected.wakesFromPhone, expected.popsUp, expected.stopsAtHot) = (false, false, false, true)
+            (expected.countsThisMac, expected.wakesFromPhone, expected.popsUp, expected.stopsAtHot) = (false, false, false, true)
         }
-        #expect(YawnSettings().popsUp && YawnSettings().wakesFromPhone && YawnSettings().sharesModel, "on unless turned off")
+        #expect(YawnSettings().popsUp && YawnSettings().wakesFromPhone && YawnSettings().countsThisMac, "on unless turned off")
         #expect(w.yawn.settings == expected)
     }
 
@@ -1833,7 +1833,7 @@ private struct FakeSensors: MacSensing {
         defer { try? FileManager.default.removeItem(at: folder) }
         func open() -> Coordinator { Coordinator(agents: FakeAgents(), phone: FakePhone(), sensors: FakeSensors(), blocker: FakeBlocker(), clock: FakeClock(), file: file) }
         let first = open()
-        first.settings.enabled = false; first.settings.wakesFromPhone = false; first.settings.popsUp = false; first.settings.sharesModel = false
+        first.settings.enabled = false; first.settings.wakesFromPhone = false; first.settings.popsUp = false; first.settings.countsThisMac = false
         first.settings.heatLimit = .serious
         first.stepsThatWorked = ["claude"]; first.setupWasFinished = true
         let whole = try Data(contentsOf: file)
@@ -1843,15 +1843,29 @@ private struct FakeSensors: MacSensing {
             if let byte { data[i] = byte } else { data = data.prefix(i) }
             try data.write(to: file)
             let settings = open().settings
-            #expect(!settings.enabled && !settings.wakesFromPhone && !settings.popsUp && !settings.sharesModel && settings.heatLimit == .serious, "\(String(decoding: data, as: UTF8.self))")
+            #expect(!settings.enabled && !settings.wakesFromPhone && !settings.popsUp && !settings.countsThisMac && settings.heatLimit == .serious, "\(String(decoding: data, as: UTF8.self))")
         }
+    }
+
+    /// The switch had another name before.
+    @Test func whatWasTurnedOffUnderItsOldNameStaysOff() async throws {
+        func counts(_ settings: String) throws -> Bool { try JSONDecoder().decode(YawnSettings.self, from: Data("{\(settings)}".utf8)).countsThisMac }
+        #expect(try !counts(#""sharesModel":false"#) && !counts(#""sharesModel":"?""#) && counts(#""sharesModel":true"#))
+        #expect(try counts(#""sharesModel":false,"countsThisMac":true"#), "turned on again since")
+        let file = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"settings":{"sharesModel":false}}"#.utf8).write(to: file)
+        await World(file: file).yawn.settings.popsUp = false
+        #expect(try String(contentsOf: file, encoding: .utf8).contains(#""countsThisMac":false"#))
+        #expect(await !World(file: file).yawn.settings.countsThisMac, "also after it was saved again")
     }
 
     /// Never sends anything against someone's wish.
     @Test func aBrokenSwitchCountsAsOff() throws {
         for value in ["null", "1", #""on""#] {
-            let settings = try JSONDecoder().decode(YawnSettings.self, from: Data(#"{"sharesModel":\#(value),"wakesFromPhone":\#(value),"popsUp":\#(value)}"#.utf8))
-            #expect(!settings.sharesModel && !settings.wakesFromPhone && !settings.popsUp)
+            let settings = try JSONDecoder().decode(YawnSettings.self, from: Data(#"{"countsThisMac":\#(value),"wakesFromPhone":\#(value),"popsUp":\#(value)}"#.utf8))
+            #expect(!settings.countsThisMac && !settings.wakesFromPhone && !settings.popsUp)
         }
     }
 

@@ -10,7 +10,7 @@ struct SetupView: View {
 
     static let size = CGSize(width: 760, height: 500)
     static let column = 318.0
-    static let sharing = "Yawn shares your MacBook model and the Yawn version once a day. You can turn this off in Settings."
+    static let counting = "Yawn sends its version once a day, so we know how many people use it. You can turn this off in Settings."
     static let approve = "Approve Yawn in Codex so it can tell when Codex is working."
 
     @Environment(\.accessibilityReduceMotion) private var still
@@ -130,8 +130,8 @@ struct SetupView: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if flow.controller.sharesModel == true {
-                Lines(Self.sharing, 13, 600, line: 17, width: 290).fixedSize().offset(y: 92).modifier(Arriving(3))
+            if flow.controller.countsThisMac == true {
+                Lines(Self.counting, 13, 600, line: 17, width: 290).fixedSize().offset(y: 92).modifier(Arriving(3))
             }
         }
     }

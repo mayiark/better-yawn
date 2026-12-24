@@ -330,7 +330,7 @@ import YawnCore
     /// On a 13-inch MacBook, the button beside the server's field was under the Dock.
     @Test func settingsGrowsAboveTheDock() async throws {
         let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done])
-        (fake.phoneIsPaired, fake.updatesItself, fake.sharesModel, fake.ownServer) = (true, true, true, "")
+        (fake.phoneIsPaired, fake.updatesItself, fake.countsThisMac, fake.ownServer) = (true, true, true, "")
         let room = CGRect(x: 0, y: 70, width: 1470, height: 849)
         let host = HostWindow(title: "Test") { _ in SettingsView(controller: fake, tallest: room.height - 10) }
         host.room = { room }

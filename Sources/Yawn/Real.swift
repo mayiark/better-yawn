@@ -50,7 +50,7 @@ extension Pieces {
             login: RealLoginItem(),
             thisMac: ThisMac.mark(for: "login"),
             updates: updates(at: Bundle.main.bundlePath, realUpdates),
-            shareModel: UsageSender(to: Config.counter, version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?.send,
+            sendCount: UsageSender(to: Config.counter, version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?.send,
             isInUse: { HelperSleepBlocker.isAskingForPassword || isInUse(keyWindow: NSApp.keyWindow, windows: NSApp.windows) },
             log: { [log = Logger(subsystem: Launch.bundleID, category: "sleep")] in log.notice("\($0, privacy: .public)") },
             folder: SavedFiles.folder,

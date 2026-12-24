@@ -62,14 +62,14 @@ private struct Login: LoginItem {
         let share: (@Sendable (Bool) async -> Bool)? = if shares { { [weak self] in await self?.share(isFirst: $0) ?? true } } else { nil }
         app = Controller(Pieces(
             agents: around, hooks: Hooks(), installedAgents: { [.claude: .app] }, sensors: around, blocker: Helper(), login: Login(),
-            shareModel: sender?.send ?? share, clock: clock, folder: folder,
+            sendCount: sender?.send ?? share, clock: clock, folder: folder,
             sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}))
     }
 
     private func share(isFirst: Bool) async -> Bool {
         firsts.append(isFirst)
         let file = (try? String(contentsOf: folder.appending(path: "state.json"), encoding: .utf8)) ?? ""
-        noted.append(file.contains("\"lastShared\":\(Int(clock.now.timeIntervalSince1970 / 86_400))"))
+        noted.append(file.contains("\"lastCounted\":\(Int(clock.now.timeIntervalSince1970 / 86_400))"))
         sent.append(clock.now.timeIntervalSince1970 / 86_400)
         await slow?.value
         return leaves
@@ -111,12 +111,12 @@ private struct Login: LoginItem {
     @Test func theSwitchTurnsItOff() async {
         let w = World()
         w.app.beginSetup()
-        w.app.sharesModel = false
-        #expect(w.app.sharesModel == false && !w.app.settings.sharesModel)
+        w.app.countsThisMac = false
+        #expect(w.app.countsThisMac == false && !w.app.settings.countsThisMac)
         await w.app.start()
         await w.hours(30)
         #expect(w.sent.isEmpty)
-        w.app.sharesModel = true
+        w.app.countsThisMac = true
         #expect(await w.sends())
         await w.end()
     }
@@ -124,20 +124,20 @@ private struct Login: LoginItem {
     /// The whole way to a server, so nothing else in Yawn can go there either.
     @Test func withTheSwitchOffTheServerHearsNothing() async throws {
         let server = try PretendServer { _ in "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n" }
-        let sender = try #require(UsageSender(to: server.url, model: "Mac16,1", version: "0.1.0"))
+        let sender = try #require(UsageSender(to: server.url, version: "0.1.0"))
         func hears(_ count: Int) async -> Bool {
             for _ in 0..<1000 { if server.requests.count >= count { return true }; try? await Task.sleep(for: .milliseconds(2)) }
             return false
         }
         var w = World(sender: sender)
         w.app.beginSetup()
-        w.app.sharesModel = false
+        w.app.countsThisMac = false
         await w.app.start()
         await w.hours(30)
         #expect(server.requests.isEmpty, "off from the start")
-        w.app.sharesModel = true
+        w.app.countsThisMac = true
         #expect(await hears(1))
-        w.app.sharesModel = false
+        w.app.countsThisMac = false
         let before = server.requests.count
         await w.hours(50)
         #expect(server.requests.count == before, "off right after a message")
@@ -145,16 +145,16 @@ private struct Login: LoginItem {
         w = World(folder: w.folder, sender: sender)
         await w.app.start()
         await w.hours(50)
-        #expect(w.app.sharesModel == false && server.requests.count == before, "still off after opening it again")
-        w.app.sharesModel = true
+        #expect(w.app.countsThisMac == false && server.requests.count == before, "still off after opening it again")
+        w.app.countsThisMac = true
         #expect(await hears(before + 1))
         await w.end()
     }
 
     @Test func withoutAServerThereIsNoSwitch() {
         let w = World(shares: false)
-        w.app.sharesModel = true
-        #expect(w.app.sharesModel == nil)
+        w.app.countsThisMac = true
+        #expect(w.app.countsThisMac == nil)
     }
 
     /// Without a network it tries again within the same day.
@@ -189,14 +189,14 @@ private struct Login: LoginItem {
     }
 
     /// Rather one too few than one too many.
-    @Test(arguments: [#"{"settings":{},"setupWasBegun":true"#, #"{"setupWasBegun":true,"lastShared":"?"}"#, #"{"setupWasBegun":true,"lastSha"#, ""])
+    @Test(arguments: [#"{"settings":{},"setupWasBegun":true"#, #"{"setupWasBegun":true,"lastCounted":"?"}"#, #"{"setupWasBegun":true,"lastSha"#, ""])
     func aDamagedFileIsNoNewMac(text: String) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-telemetry-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(text.utf8).write(to: folder.appending(path: "state.json"))
         let w = World(folder: folder)
         w.app.beginSetup()
-        w.app.sharesModel = true
+        w.app.countsThisMac = true
         await w.app.start()
         #expect(await w.sends())
         #expect(w.firsts.first == false)
@@ -219,9 +219,9 @@ private struct Login: LoginItem {
     @Test func whoNeverSentIsStillNew() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-telemetry-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data(#"{"settings":{"sharesModel":false},"setupWasBegun":true}"#.utf8).write(to: folder.appending(path: "state.json"))
+        try Data(#"{"settings":{"countsThisMac":false},"setupWasBegun":true}"#.utf8).write(to: folder.appending(path: "state.json"))
         let w = World(folder: folder)
-        w.app.sharesModel = true
+        w.app.countsThisMac = true
         await w.app.start()
         #expect(await w.sends())
         #expect(w.firsts.first == true)
@@ -239,7 +239,7 @@ private struct Login: LoginItem {
         let new = World(folder: old.folder)
         await new.app.start()
         await new.hours(50)
-        #expect(new.app.hasBegunSetup && new.app.sharesModel == true)
+        #expect(new.app.hasBegunSetup && new.app.countsThisMac == true)
         #expect(new.sent.isEmpty)
         await new.end()
     }
@@ -273,15 +273,10 @@ private struct Login: LoginItem {
 
     // MARK: - What is sent
 
-    @Test func onlyRealModelsAndVersions() throws {
-        for model in ["Mac16,1", "MacBookPro18,3", "MacBookAir10,1", "Macmini9,1", "iMac21,2"] {
-            #expect(UsageMessage(model: model, version: "0.1.0") != nil)
-        }
-        for (model, version) in [("VirtualMac2,1", "0.1.0"), ("", "0.1.0"), ("Mac16", "0.1.0"), ("Mac16,1\"", "0.1.0"), ("Mac16,1", ""), ("Mac16,1", "0.1"), ("Mac١٦,1", "0.1.0")] {
-            #expect(UsageMessage(model: model, version: version) == nil)
-        }
-        #expect(!UsageMessage.thisMac.isEmpty && !UsageMessage.thisMac.contains("\0"))
-        #expect(UsageSender(to: nil, model: "Mac16,1", version: "0.1.0") == nil)
+    @Test func onlyRealVersions() throws {
+        for version in ["0.1.0", "10.10.10"] { #expect(UsageMessage(version: version) != nil) }
+        for version in ["", "0.1", "0.1.0\"", "0.1.0-mine", "0.1.100", "٠.١.٠"] { #expect(UsageMessage(version: version) == nil) }
+        #expect(UsageSender(to: nil, version: "0.1.0") == nil)
         #expect([nil, "https://count.getyawn.dev"].contains(Config.counter?.absoluteString))
     }
 
@@ -289,22 +284,23 @@ private struct Login: LoginItem {
     @Test func theServerTakesExactlyThis() throws {
         let worker = try String(contentsOf: URL(filePath: #filePath).appending(path: "../../../counter/src/worker.js").standardizedFileURL, encoding: .utf8)
         let rule = try #require(worker.firstMatch(of: /const MESSAGE = \/(.+)\/;/)?.1)
-        for (model, version, isFirst) in [("Mac16,1", "0.1.0", false), ("Mac16,1", "0.1.0", true), ("MacBookPro18,10", "10.10.10", true)] {
-            var message = try #require(UsageMessage(model: model, version: version))
+        let longest = try #require(worker.firstMatch(of: /const LONGEST = ([0-9]+);/).flatMap { Int($0.1) })
+        for (version, isFirst) in [("0.1.0", false), ("0.1.0", true), ("10.10.10", true)] {
+            var message = try #require(UsageMessage(version: version))
             message.isFirst = isFirst
             let body = message.body
             #expect(try String(decoding: body, as: UTF8.self).wholeMatch(of: Regex(String(rule))) != nil)
-            #expect(body.count <= 64)
+            #expect(body.count <= longest)
         }
     }
 
     @Test func nothingElseIsInTheMessage() async throws {
         let server = try PretendServer { _ in "HTTP/1.1 204 No Content\r\nSet-Cookie: id=1; Max-Age=99999\r\nConnection: close\r\n\r\n" }
-        let sender = try #require(UsageSender(to: server.url, model: "Mac16,1", version: "0.1.0"))
+        let sender = try #require(UsageSender(to: server.url, version: "0.1.0"))
         #expect(await sender.send(isFirst: true))
         #expect(await sender.send(isFirst: false))
         #expect(server.requests.count == 2)
-        for (request, body) in zip(server.requests, [#"{"model":"Mac16,1","version":"0.1.0","first":true}"#, #"{"model":"Mac16,1","version":"0.1.0"}"#]) {
+        for (request, body) in zip(server.requests, [#"{"version":"0.1.0","first":true}"#, #"{"version":"0.1.0"}"#]) {
             let parts = request.components(separatedBy: "\r\n\r\n"), lines = parts[0].components(separatedBy: "\r\n")
             #expect(parts[1] == body)
             #expect(lines[0] == "POST / HTTP/1.1")
@@ -317,17 +313,17 @@ private struct Login: LoginItem {
         let answers = ["HTTP/1.1 500 Oh\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", ""]     // an error, and a connection that just ends
         for answer in answers {
             let server = try PretendServer { _ in answer }
-            #expect(await UsageSender(to: server.url, model: "Mac16,1", version: "0.1.0")!.send(isFirst: true), "it may have been counted")
+            #expect(await UsageSender(to: server.url, version: "0.1.0")!.send(isFirst: true), "it may have been counted")
             #expect(server.requests.count == 1, "macOS doesn't try again by itself")
             server.stop()
-            #expect(await !UsageSender(to: server.url, model: "Mac16,1", version: "0.1.0")!.send(isFirst: true), "nobody was there")
+            #expect(await !UsageSender(to: server.url, version: "0.1.0")!.send(isFirst: true), "nobody was there")
         }
     }
 
     /// Otherwise a new Mac would be missing in the total for good, because it says only once that it is new.
     @Test func aMessageTheCounterRefusedIsTriedAgain() async throws {
         let server = try PretendServer { _ in "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
-        let w = World(sender: UsageSender(to: server.url, model: "Mac16,1", version: "0.1.0"))
+        let w = World(sender: UsageSender(to: server.url, version: "0.1.0"))
         w.app.beginSetup()
         await w.app.start()
         for _ in 0..<1000 where server.requests.count < 3 { try? await Task.sleep(for: .milliseconds(2)) }
@@ -338,7 +334,7 @@ private struct Login: LoginItem {
     @Test func itIsNeverSentOnToAnotherServer() async throws {
         let other = try PretendServer { _ in "HTTP/1.1 204 No Content\r\n\r\n" }
         let server = try PretendServer { _ in "HTTP/1.1 307 Over There\r\nLocation: \(other.url)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
-        #expect(await UsageSender(to: server.url, model: "Mac16,1", version: "0.1.0")!.send(isFirst: true))
+        #expect(await UsageSender(to: server.url, version: "0.1.0")!.send(isFirst: true))
         #expect(server.requests.count == 1 && other.requests.isEmpty)
     }
 }

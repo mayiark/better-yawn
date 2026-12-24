@@ -136,12 +136,15 @@ public struct YawnSettings: Codable, Equatable, Sendable {
     public var popsUp = true
     /// Whether the iPhone may wake this Mac. Off means there is no connection at all.
     public var wakesFromPhone = true
-    /// Whether Yawn sends this Mac's model and its own version once a day. See Telemetry.swift.
-    public var sharesModel = true
+    /// Whether Yawn sends its version once a day, so that this Mac is counted. See Telemetry.swift.
+    public var countsThisMac = true
     public init() {}
 }
 
 extension YawnSettings {
+    /// What `countsThisMac` was called before.
+    private enum OldKeys: CodingKey { case sharesModel }
+
     /// Keeps every setting it can read. A missing, broken or impossible one gets its usual value.
     public init(from decoder: any Decoder) throws {
         self.init()
@@ -154,7 +157,10 @@ extension YawnSettings {
         if saved.contains(.enabled) { enabled = (try? saved.decode(Bool.self, forKey: .enabled)) ?? false }
         // Never connect to a server against someone's wish.
         if saved.contains(.wakesFromPhone) { wakesFromPhone = (try? saved.decode(Bool.self, forKey: .wakesFromPhone)) ?? false }
-        if saved.contains(.sharesModel) { sharesModel = (try? saved.decode(Bool.self, forKey: .sharesModel)) ?? false }
+        if saved.contains(.countsThisMac) { countsThisMac = (try? saved.decode(Bool.self, forKey: .countsThisMac)) ?? false }
+        else if let old = try? decoder.container(keyedBy: OldKeys.self), old.contains(.sharesModel) {
+            countsThisMac = (try? old.decode(Bool.self, forKey: .sharesModel)) ?? false
+        }
         if saved.contains(.popsUp) { popsUp = (try? saved.decode(Bool.self, forKey: .popsUp)) ?? false }
         batteryFloor = read(.batteryFloor, 1...100, or: batteryFloor)
         if saved.contains(.stopsAtHot) { stopsAtHot = (try? saved.decode(Bool.self, forKey: .stopsAtHot)) ?? true }
@@ -306,8 +312,8 @@ public enum PhoneTrouble: Sendable {
     var updatesItself: Bool? { get set }
     /// Yawn would install new versions of itself, but this account may not change the app.
     var accountCannotUpdate: Bool { get }
-    /// Whether Yawn sends this Mac's model once a day. Nil if this copy never does.
-    var sharesModel: Bool? { get set }
+    /// Whether Yawn sends its version once a day, so that this Mac is counted. Nil if this copy never does.
+    var countsThisMac: Bool? { get set }
     var steps: [SetupStep: StepState] { get }
     /// Yawn was updated, and its helper needs the password for that too. Until then the old one does the work.
     var helperIsOutdated: Bool { get }
