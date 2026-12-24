@@ -1414,6 +1414,12 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.problem?.contains("can't keep your Mac awake") == true)
         #expect(w.yawn.status.lastSleep == .yawnFailed)
         #expect(await w.phone.ask?(.wake(w.clock.now)).awake == false)
+        // Later it works again, and a press is what tries it.
+        await w.wait(400)
+        w.blocker.failBlock = false
+        await w.wait(60)
+        #expect(w.blocker.calls.last == .sleep)
+        #expect(await w.phone.ask?(.wake(w.clock.now)).awake == true)
     }
 
     @Test(arguments: [true, false]) func holdsAgainAfterTheBlockerWasGone(lidClosed: Bool) async {
