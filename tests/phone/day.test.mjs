@@ -22,6 +22,9 @@ test("reads what macOS writes about sleep, the battery and the connection", () =
     events: [{ at: utc("01:00:02"), what: "sleep", kind: null }, { at: utc("01:10:00"), what: "wake", kind: "network" }, { at: utc("01:10:09"), what: "wake", kind: "person" }],
     battery: [{ at: utc("01:00:00"), percent: 81, charger: false }, { at: utc("02:00:00"), percent: 82, charger: true }], off: [utc("01:00:02")] });
   assert.deepEqual(sleepsOf(power.events), [{ from: utc("01:00:02"), until: utc("01:10:00"), kind: "network" }]);
+  // "Using AC" doesn't mean that the charger woke it.
+  const woke = (why) => readPower(line("03:00:00", `DarkWake from Deep Idle [CDNP] : due to ${why} Using AC (Charge:82%)`)).events[0].kind;
+  assert.deepEqual(["NUB.SPMI0Sw3IRQ nub-spmi0.0x02 rtc/Maintenance", "smc.x wifibt x/", "smc.x lid x/HID Activity", "smc.x USB-C_plug x"].map(woke), ["schedule", "network", "person", "charger"]);
   const ask = (id, time, program = "sh.starlit.yawn") => line(time, `[${id}->Rec0] DNSServiceRegisterRecord START -- name: <private> <dn:${id}==>, type: NULL, client pid: 7 (${program})`);
   const took = (id, time) => line(time, `mDNS_Register_internal: adding to active record list -- name: <private> <dn:${id}==>, type: NULL`);
   assert.deepEqual(readKept([ask("R1", "01:00:00"), took("R1", "01:00:01"), line("01:30:00", "[R1] DNSServiceCreateConnection STOP PID[7](sh.starlit.yawn)"),

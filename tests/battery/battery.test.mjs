@@ -25,6 +25,8 @@ test("reads the sleep log", () => {
   assert.equal(readSleepLog(log)[0].at, Date.UTC(2027, 0, 15, 8, 0, 0));
   assert.equal(wakeKind("smc.sysState.Wake(0x70070000) wifibt SMC.OutboxNotEmpty/"), "network");
   assert.equal(wakeKind("smc.sysState.Wake USB-C_plug SMC.OutboxNotEmpty"), "charger");
+  for (const reason of ["rtc/Maintenance", "rtc/UserActivity Assertion", "rtc/", "rtc"]) assert.equal(wakeKind(`NUB.SPMI0Sw3IRQ nub-spmi0.0x02 ${reason}`), "schedule");
+  for (const reason of ["HID Activity", "UserActivity Assertion", "smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty/HID Activity"]) assert.equal(wakeKind(reason), "person");
 });
 test("reads the battery, in both layouts macOS uses", () => {
   const now = readBattery(`      "ExternalConnected" = No\n      "Voltage" = 11400\n      "BatteryData" = {"FullChargeCapacity"=6000,"RemainingCapacity"=3000,"TrueRemainingCapacity"=0}`);
