@@ -167,7 +167,7 @@ import YawnCore
         let text = MenuWords.sleepIsOff(trouble).text
         #expect(said == [text, text] && flow.page == .sleep)
         #expect(Accessible.elements(SetupView(flow: flow, settled: true) {}).map(\.label).filter { !$0.isEmpty }
-            == ["Sleep is turned off on this Mac", text, "Turn sleep back on", "Leave it"])
+            == ["Step 2 of 4", "Sleep is turned off on this Mac", text, "Turn sleep back on", "Leave it"])
         flow.leaveSleepOff()
         #expect(flow.page == .agents && fake.knowsSleepIsOff)
         flow.close()

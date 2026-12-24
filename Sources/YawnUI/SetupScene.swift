@@ -87,6 +87,11 @@ struct SetupScene: View {
                 Color.clear.frame(width: 190, height: 190).offset(x: 417, y: 198).allowsHitTesting(false)
                     .accessibilityElement().accessibilityLabel("QR code for Wake Mac").accessibilityAddTraits(.isImage)
             }
+            if let step {
+                let stars = Stage.stars(steps)
+                Color.clear.frame(width: stars.width, height: stars.height).offset(x: stars.minX, y: stars.minY).allowsHitTesting(false)
+                    .accessibilityElement().accessibilityLabel("Step \(step + 1) of \(steps)")
+            }
         }
         .frame(width: Stage.size.width, height: Stage.size.height)
         .animation(reduceMotion ? .easeOut(duration: 0.2) : nil, value: moment)
@@ -534,6 +539,9 @@ struct SetupScene: View {
             }
         }
     }
+
+    /// Where the progress stars are.
+    static func stars(_ steps: Int) -> CGRect { .init(x: 43, y: 443, width: 26 + 30 * Double(steps - 1), height: 26) }
 
     /// One star per step. A finished step throws its star down here.
     private func drawProgress(in c: GraphicsContext, _ spark: Color, _ ink: Color) {

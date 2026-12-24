@@ -340,6 +340,17 @@ import YawnCore
         #expect(!Accessible.elements(Shots.setup(.password)).contains { $0.label.contains("QR") })
     }
 
+    /// The progress stars are only drawn, so VoiceOver gets them in words.
+    @Test func theStarsHaveANameToo() throws {
+        func steps(_ view: some View) -> [Accessible.Element] { Accessible.elements(view).filter { $0.label.hasPrefix("Step ") } }
+        let fake = FakeController(steps: [.keepAwake: .done])
+        #expect(steps(SetupView(flow: SetupFlow(controller: fake, page: .password), settled: true) {}).map(\.label) == ["Step 1 of 3"])
+        let second = steps(SetupView(flow: SetupFlow(controller: fake, page: .agents), settled: true) {})
+        #expect(second.map(\.label) == ["Step 2 of 3"] && second.first?.frame == Stage.stars(3))
+        #expect(steps(Shots.setup(.welcome)).isEmpty && steps(Shots.setup(.finish)).isEmpty)
+        #expect(steps(SetupView(flow: SetupFlow(controller: fake, phoneAgain: true), settled: true) {}).isEmpty)
+    }
+
     /// Trying again can't work before Yawn is in the right place. Without a reason there is only the title.
     @Test func aFailureOnlyOffersWhatHelps() throws {
         func labels(_ picture: String) throws -> [String] {
