@@ -146,6 +146,11 @@ import YawnCore
         ]
     }
 
+    /// Lets SwiftUI do all that it still has to do. A set time would be too long on most Macs, and may be too short on a busy one.
+    static func settle() {
+        for _ in 0..<5 { for _ in 0..<1000 where CFRunLoopRunInMode(.defaultMode, 0, true) == .handledSource {} }
+    }
+
     /// Uses a real window that is never put on screen, because ImageRenderer leaves out system controls and some text.
     static func render(_ view: some View, _ scheme: ColorScheme) throws -> CGImage {
         let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme).environment(\.controlActiveState, .key))
@@ -154,7 +159,7 @@ import YawnCore
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: .now + 0.1)
+        settle()
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
         return try #require(rep.cgImage)

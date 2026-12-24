@@ -284,11 +284,11 @@ import YawnCore
             window.isReleasedWhenClosed = false
             window.contentView = host
             host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: .now + 0.1)
+            Shots.settle()
             let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                                     context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
             _ = window.performKeyEquivalent(with: key)
-            RunLoop.main.run(until: .now + 0.05)
+            Shots.settle()
         }
         try press(SetupFlow(controller: fake([.phone: .waiting]), page: .finish))
         #expect(closed == 1)

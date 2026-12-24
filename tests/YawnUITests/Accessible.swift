@@ -42,7 +42,7 @@ import SwiftUI
         window.isReleasedWhenClosed = false
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: .now + 0.1)
+        Shots.settle()
         // SwiftUI's own elements answer these questions without saying that they conform to NSAccessibility.
         func look(_ any: Any) {
             guard let part = any as? NSObject else { return }
