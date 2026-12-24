@@ -3,35 +3,6 @@ import Testing
 import YawnCore
 @testable import Yawn
 
-private struct Quiet: AgentMonitoring, MacSensing {
-    func sessions() -> AsyncStream<[AgentSession]> { AsyncStream { $0.yield([]) } }
-    func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
-    func lidIsClosed() async -> Bool { false }
-}
-
-private struct Helper: RemovableBlocking {
-    func status() -> BlockerStatus { .ready }
-    func prepare() {}
-    func setBlocked(_ blocked: Bool) {}
-    func sleepNow() {}
-    func uninstall() {}
-    var asksBeforeUninstall: Bool { false }
-}
-
-private struct Hooks: HookInstalling {
-    func status(of agent: AgentKind) -> HookStatus { .agentMissing }
-    func install(for agent: AgentKind) {}
-    func uninstall(for agent: AgentKind) {}
-    func refresh() {}
-}
-
-private struct Login: LoginItem {
-    var state: LoginItemState { .off }
-    func turnOn() {}
-    func turnOff() {}
-    func openSystemSettings() {}
-}
-
 private struct Clock: TimeKeeping {
     var now: Date { Date() }
     var steady: Double { ProcessInfo.processInfo.systemUptime }
@@ -81,8 +52,8 @@ private struct Shortcut: ShortcutMaking {
     private let phone = Phone(), folder = FileManager.default.temporaryDirectory.appending(path: "yawn-own-server-\(UUID())")
 
     private func controller(_ servers: (any ServerChoosing)?, _ shortcut: (any ShortcutMaking)? = nil) -> Controller {
-        Controller(Pieces(agents: Quiet(), hooks: Hooks(), installedAgents: { [:] }, sensors: Quiet(), blocker: Helper(),
-                          phone: (phone, URL(filePath: "/")), servers: servers, ownShortcut: shortcut, login: Login(), clock: Clock(), folder: folder,
+        Controller(Pieces(agents: QuietMac(), hooks: PretendHooks(.agentMissing), installedAgents: { [:] }, sensors: QuietMac(), blocker: WorkingHelper(),
+                          phone: (phone, URL(filePath: "/")), servers: servers, ownShortcut: shortcut, login: PretendLogin(), clock: Clock(), folder: folder,
                           sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}))
     }
 

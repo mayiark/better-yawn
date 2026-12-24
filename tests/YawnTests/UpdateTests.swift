@@ -15,20 +15,6 @@ private final class Updates: Updating {
     func forget() { forgotten += 1 }
 }
 
-/// Everything around Yawn: idle, set up, and changed by the tests.
-@MainActor private final class Around: AgentMonitoring, MacSensing {
-    var working: [AgentSession] = [], mac = MacState()
-    nonisolated func sessions() -> AsyncStream<[AgentSession]> { again { await self.working } }
-    nonisolated func states() -> AsyncStream<MacState> { again { await self.mac } }
-    nonisolated func lidIsClosed() async -> Bool { false }
-    private nonisolated func again<Value: Sendable>(_ value: @escaping @Sendable () async -> Value) -> AsyncStream<Value> {
-        AsyncStream { continuation in
-            let task = Task { while !Task.isCancelled { continuation.yield(await value()); try? await Task.sleep(for: .milliseconds(5)) } }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-}
-
 private actor Helper: RemovableBlocking {
     var now = BlockerStatus.ready, hangs = false
     private var asking: CheckedContinuation<Void, Never>?
@@ -59,14 +45,6 @@ private final class PretendWindow: NSWindow {
     }
 }
 
-private final class Hooks: HookInstalling, @unchecked Sendable {
-    var state = HookStatus.installed
-    func status(of agent: AgentKind) -> HookStatus { state }
-    func install(for agent: AgentKind) {}
-    func uninstall(for agent: AgentKind) {}
-    func refresh() {}
-}
-
 private struct Phone: PhonePairing {
     private let pipe = AsyncStream<PhoneEvent>.makeStream()
     func press(at now: Date) { pipe.continuation.yield(.wake(now)) }
@@ -82,21 +60,14 @@ private struct Phone: PhonePairing {
     func check() {}
 }
 
-private final class Login: LoginItem {
-    var state = LoginItemState.on
-    func turnOn() {}
-    func turnOff() { state = .off }
-    func openSystemSettings() {}
-}
-
 @MainActor private final class World {
-    let around = Around(), helper = Helper(), hooks = Hooks(), phone = Phone(), updates: Updates, clock = PatientClock(step: 5, from: Date())
+    let around = ChangingMac(), helper = Helper(), hooks = PretendHooks(), phone = Phone(), updates: Updates, clock = PatientClock(step: 5, from: Date())
     init() { updates = Updates(clock) }
     let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-update-test-\(UUID())")
     var inUse = false, quits = 0
     lazy var app = Controller(Pieces(
         agents: around, hooks: hooks, installedAgents: { [.claude: .app] }, sensors: around, blocker: helper,
-        phone: (phone, URL(filePath: "/")), login: Login(), updates: updates, isInUse: { self.inUse }, clock: clock, folder: folder,
+        phone: (phone, URL(filePath: "/")), login: PretendLogin(.on), updates: updates, isInUse: { self.inUse }, clock: clock, folder: folder,
         sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: { self.quits += 1 }))
 
     func session(_ state: AgentSession.State, asks: Bool = false) -> AgentSession {
@@ -245,12 +216,12 @@ private final class Login: LoginItem {
         let folder = w.folder
         w.updates.canInstall = false
         let blocked = Controller(Pieces(agents: w.around, hooks: w.hooks, installedAgents: { [:] }, sensors: w.around, blocker: w.helper, phone: nil,
-                                        login: Login(), updates: w.updates, folder: folder, sleepIsOff: { false }, open: { _ in },
+                                        login: PretendLogin(.on), updates: w.updates, folder: folder, sleepIsOff: { false }, open: { _ in },
                                         forgetPreferences: {}, trashYawn: {}, quit: {}))
         blocked.updatesItself = true
         #expect(blocked.updatesItself == nil && blocked.accountCannotUpdate && !w.updates.isOn)
         let without = Controller(Pieces(agents: w.around, hooks: w.hooks, installedAgents: { [:] }, sensors: w.around, blocker: w.helper, phone: nil,
-                                        login: Login(), folder: folder, sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}))
+                                        login: PretendLogin(.on), folder: folder, sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}))
         without.updatesItself = true
         #expect(without.updatesItself == nil && !without.accountCannotUpdate)
     }

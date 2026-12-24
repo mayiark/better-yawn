@@ -5,29 +5,6 @@ import YawnCore
 @testable import YawnAgents
 @testable import YawnLink
 
-/// Nobody works and nothing changes.
-private struct Quiet: AgentMonitoring, MacSensing {
-    func sessions() -> AsyncStream<[AgentSession]> { AsyncStream { $0.yield([]) } }
-    func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
-    func lidIsClosed() async -> Bool { false }
-}
-
-private final class NoHelper: RemovableBlocking, Sendable {
-    let asksBeforeUninstall = false
-    func status() async -> BlockerStatus { .ready }
-    func setBlocked(_ blocked: Bool) async throws {}
-    func sleepNow() async throws {}
-    func prepare() async throws {}
-    func uninstall() async throws {}
-}
-
-@MainActor private final class Login: LoginItem {
-    var state = LoginItemState.off
-    func turnOn() { state = .on }
-    func turnOff() { state = .off }
-    func openSystemSettings() {}
-}
-
 /// Removing takes back everything in the home folder, byte for byte: connected to both agents, with the iPhone, and used.
 /// Everything that writes there is the real thing, except Codex's own program and the helper.
 @MainActor @Test func removingLeavesTheHomeFolderAsItWas() async throws {
@@ -75,8 +52,8 @@ private final class NoHelper: RemovableBlocking, Sendable {
     hooks.claudeCode = { AgentVersion(3, 0, 0) }
     let link = try PhoneLink(relay: URL(string: "http://127.0.0.1:9")!, pairingFolder: shortcuts, supportFolder: paths.yawn)
     var forgot = false, trashed = false, quit = false
-    let app = Controller(Pieces(agents: Quiet(), hooks: hooks, installedAgents: { [.claude: .app, .codex: .app] }, sensors: Quiet(), blocker: NoHelper(),
-                                phone: (link, URL(filePath: "/")), login: Login(), folder: paths.yawn, sleepIsOff: { false }, open: { _ in },
+    let app = Controller(Pieces(agents: QuietMac(), hooks: hooks, installedAgents: { [.claude: .app, .codex: .app] }, sensors: QuietMac(), blocker: WorkingHelper(),
+                                phone: (link, URL(filePath: "/")), login: PretendLogin(), folder: paths.yawn, sleepIsOff: { false }, open: { _ in },
                                 forgetPreferences: { forgot = true }, trashYawn: { trashed = true }, quit: { quit = true }))
     await app.run(.claude)
     try await link.pair()       // through setup, the keys would go again without a press

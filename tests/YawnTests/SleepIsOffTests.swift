@@ -92,20 +92,6 @@ private struct Senses: AgentMonitoring, MacSensing, Surroundings {
     func open(_ app: HostApp) {}
 }
 
-private struct Hooks: HookInstalling {
-    func status(of agent: AgentKind) -> HookStatus { .installed }
-    func refresh() {}
-    func install(for agent: AgentKind) {}
-    func uninstall(for agent: AgentKind) {}
-}
-
-private final class Login: LoginItem {
-    var state = LoginItemState.on
-    func turnOn() {}
-    func turnOff() { state = .off }
-    func openSystemSettings() {}
-}
-
 private struct QuickClock: TimeKeeping {
     var now: Date { Date() }
     var steady: Double { ProcessInfo.processInfo.systemUptime }
@@ -129,7 +115,7 @@ private struct QuickClock: TimeKeeping {
         let real = HelperSleepBlocker(installer: installer, link: helper, keepLink: helper, allowLink: helper)
         nonisolated(unsafe) weak var me: Around?
         app = Controller(Pieces(
-            agents: senses, hooks: Hooks(), installedAgents: { [:] }, sensors: senses, blocker: RealBlocker(helper: real), phone: nil, login: Login(),
+            agents: senses, hooks: PretendHooks(), installedAgents: { [:] }, sensors: senses, blocker: RealBlocker(helper: real), phone: nil, login: PretendLogin(.on),
             clock: popsUp ? time : QuickClock(), folder: folder,
             sleepIsOff: { if let me, !me.says.isEmpty { me.says.count > 1 ? me.says.removeFirst() : me.says[0] } else { mac.disabled } },
             sleepIsOffForYawn: { mac.hasMarker() }, allowSleep: { try await real.allowSleep() },

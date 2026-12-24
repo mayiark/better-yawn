@@ -40,18 +40,11 @@ private final class Parts: RemovableBlocking, HookInstalling, @unchecked Sendabl
     func refresh() { slow?.wait() }
 }
 
-private struct Login: LoginItem {
-    var state: LoginItemState { .off }
-    func turnOn() throws {}
-    func turnOff() throws {}
-    func openSystemSettings() {}
-}
-
 @MainActor @Test func anAgentThatAsksMakesYawnPopUp() async throws {
     let mac = Mac(), clock = PatientClock(step: 0.25), folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
     defer { try? FileManager.default.removeItem(at: folder) }
     let app = Controller(Pieces(agents: mac, hooks: Parts(), installedAgents: { [.claude: .app] }, sensors: mac, blocker: Parts(), phone: nil,
-                                login: Login(), clock: clock, folder: folder, sleepIsOff: { false }, open: { _ in },
+                                login: PretendLogin(), clock: clock, folder: folder, sleepIsOff: { false }, open: { _ in },
                                 forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
     let popUps = try #require(app.popUps)
     /// Sooner than a pop-up goes away by itself.
@@ -98,7 +91,7 @@ private struct Login: LoginItem {
     /// The first thing Yawn shows about itself in this many seconds.
     func popUp(within seconds: Double, setup: Bool? = nil, then: (Controller) async -> Void = { _ in }) async -> PopUp? {
         let app = Controller(Pieces(agents: mac, hooks: parts, installedAgents: { self.agents }, sensors: mac, blocker: blocker,
-                                    phone: nil, login: Login(), clock: clock, folder: folder, sleepIsOff: { false },
+                                    phone: nil, login: PretendLogin(), clock: clock, folder: folder, sleepIsOff: { false },
                                     open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
         await app.start()
         if let setup { #expect(app.opensSetup(quietly: true) == setup) }
@@ -366,7 +359,7 @@ private actor OldHelper: HelperLinking {
     let mac = Laptop(), clock = PatientClock(step: 0.5), folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
     defer { try? FileManager.default.removeItem(at: folder) }
     let app = Controller(Pieces(agents: mac, hooks: Parts(), installedAgents: { [.claude: .app] }, sensors: mac, blocker: Parts(), phone: nil,
-                                login: Login(), clock: clock, folder: folder, sleepIsOff: { false }, open: { _ in },
+                                login: PretendLogin(), clock: clock, folder: folder, sleepIsOff: { false }, open: { _ in },
                                 forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
     app.settings.popsUp = popsUp
     var shown: [PopUp] = []

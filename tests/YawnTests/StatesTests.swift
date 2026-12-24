@@ -116,13 +116,6 @@ private final class Phone: PhonePairing, @unchecked Sendable {
     func check() {}
 }
 
-private final class Login: LoginItem {
-    var state = LoginItemState.off
-    func turnOn() { state = .on }
-    func turnOff() { state = .off }
-    func openSystemSettings() {}
-}
-
 private struct Desk: Surroundings {
     func frontApps() -> AsyncStream<pid_t?> { AsyncStream { $0.yield(77) } }
     func screenVisible() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
@@ -141,7 +134,7 @@ private struct Desk: Surroundings {
     init() {
         app = Controller(Pieces(
             agents: senses, hooks: hooks, installedAgents: { [.claude: .app, .codex: .app] }, sensors: senses, blocker: helper,
-            phone: (phone, URL(filePath: "/")), login: Login(), clock: time, folder: folder, sleepIsOff: { false }, open: { _ in },
+            phone: (phone, URL(filePath: "/")), login: PretendLogin(), clock: time, folder: folder, sleepIsOff: { false }, open: { _ in },
             forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: Desk(),
             keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }))
     }

@@ -5,44 +5,8 @@ import YawnCore
 
 // What Yawn says about its use, and when. The server is a pretend one on this Mac.
 
-@MainActor private final class Around: AgentMonitoring, MacSensing {
-    var working: [AgentSession] = [], mac = MacState()
-    nonisolated func sessions() -> AsyncStream<[AgentSession]> { again { await self.working } }
-    nonisolated func states() -> AsyncStream<MacState> { again { await self.mac } }
-    nonisolated func lidIsClosed() async -> Bool { false }
-    private nonisolated func again<Value: Sendable>(_ value: @escaping @Sendable () async -> Value) -> AsyncStream<Value> {
-        AsyncStream { continuation in
-            let task = Task { while !Task.isCancelled { continuation.yield(await value()); try? await Task.sleep(for: .milliseconds(3)) } }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-}
-
-private struct Helper: RemovableBlocking {
-    func status() -> BlockerStatus { .ready }
-    func prepare() {}
-    func uninstall() {}
-    func setBlocked(_ blocked: Bool) {}
-    func sleepNow() {}
-    var asksBeforeUninstall: Bool { false }
-}
-
-private struct Hooks: HookInstalling {
-    func status(of agent: AgentKind) -> HookStatus { .installed }
-    func install(for agent: AgentKind) {}
-    func uninstall(for agent: AgentKind) {}
-    func refresh() {}
-}
-
-private struct Login: LoginItem {
-    var state: LoginItemState { .on }
-    func turnOn() {}
-    func turnOff() {}
-    func openSystemSettings() {}
-}
-
 @MainActor private final class World {
-    let around = Around()
+    let around = ChangingMac()
     /// From noon in UTC, so there are twelve hours left of the first day.
     let clock = PatientClock(step: 600, from: Date(timeIntervalSince1970: 20_000 * 86_400 + 43_200))
     let folder: URL
@@ -61,7 +25,7 @@ private struct Login: LoginItem {
         self.folder = folder
         let send: (@Sendable (Bool) async -> Bool)? = if counts { { [weak self] in await self?.send(isFirst: $0) ?? true } } else { nil }
         app = Controller(Pieces(
-            agents: around, hooks: Hooks(), installedAgents: { [.claude: .app] }, sensors: around, blocker: Helper(), login: Login(),
+            agents: around, hooks: PretendHooks(), installedAgents: { [.claude: .app] }, sensors: around, blocker: WorkingHelper(), login: PretendLogin(.on),
             sendCount: sender?.send ?? send, clock: clock, folder: folder,
             sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}))
     }
