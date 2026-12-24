@@ -165,6 +165,16 @@ import YawnCore
         new.heatLimit = .serious
         stage.changed(from: old, to: new)
         #expect(stage.prop == .heat(drops: 2))
+        new = old
+        new.graceMinutes = 30
+        stage.changed(from: old, to: new)
+        #expect(stage.prop == .clock(0.5))
+        var without = old
+        without.wakesFromPhone = false
+        stage.changed(from: old, to: without)
+        #expect(stage.prop == nil)
+        stage.changed(from: without, to: old)
+        #expect(stage.prop == .phone)
         stage.mood = .sad
         #expect(stage.prop == nil)
     }
