@@ -135,6 +135,29 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         await mac.end()
     }
 
+    @Test(arguments: [false, true]) func restartingTheMacDuringSetupIsAnEndToo(theyTurnedItOff: Bool) async throws {
+        let mac = try Mac()
+        mac.phone = Phone()
+        await mac.open()
+        let flow = mac.setUp()
+        #expect(await until { flow.page == .phone })
+        if theyTurnedItOff { mac.app.opensAtLogin = true; mac.app.opensAtLogin = false }
+        #expect(mac.login.state == .off)
+        await mac.app.stop(macIsShuttingDown: true)     // the window is still open
+        #expect((mac.login.state == .on) == !theyTurnedItOff)
+        await mac.end()
+    }
+
+    @Test func restartingItBeforeYawnCanDoAnythingIsNot() async throws {
+        let mac = try Mac()
+        await mac.helper.set(.notInstalled)
+        await mac.open()
+        _ = mac.setUp()
+        await mac.app.stop(macIsShuttingDown: true)
+        #expect(mac.login.state == .off)
+        await mac.end()
+    }
+
     @Test func closingItBeforeYawnCanDoAnythingIsNot() async throws {
         let mac = try Mac()
         await mac.helper.set(.notInstalled)

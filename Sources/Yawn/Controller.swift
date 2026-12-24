@@ -443,6 +443,7 @@ struct NoPhone: PhoneLinking {
         stopWatching()
         updating?.cancel()
         popUps?.stop()
+        if macIsShuttingDown, worksAlready { finishSetup() }
         if !macIsShuttingDown { readLoginItem() }       // it may have been switched off meanwhile
         await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
     }
@@ -537,6 +538,12 @@ struct NoPhone: PhoneLinking {
         if removed { return }       // or the deleted folder would come back
         coordinator.setupWasFinished = true
         openAtLoginOnce()
+    }
+
+    /// Restarting the Mac with setup still open ends setup like closing its window. Otherwise Yawn wouldn't open again, and
+    /// the user might count on it.
+    private var worksAlready: Bool {
+        steps[.keepAwake] == .done && [.claude, .codex, .phone].contains { steps[$0] == .done }
     }
 
     /// Turns opening at login on, once ever on each Mac, and only if Yawn can really do something. Setup counts as finished on its
