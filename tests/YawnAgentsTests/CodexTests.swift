@@ -280,7 +280,7 @@ private struct Mac {
     @Test(arguments: [
         ("app-server --listen unix://", AgentProcess.Role.server), ("-c features.x=true app-server --listen ws://127.0.0.1:1", .server),
         ("-c features.x=true app-server --analytics-default-enabled", .worker), ("app-server", .worker),
-        ("exec --json x", .worker), ("--no-daemon resume --last", .worker), ("resume --last", .window), ("", .window),
+        ("-c features.x=true exec-server --remote https://example.com --environment-id x", .hand), ("exec --json x", .worker), ("--no-daemon resume --last", .worker), ("resume --last", .window), ("", .window),
     ]) func tellsThemApart(arguments: String, role: AgentProcess.Role) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())"), run = Process()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -9,12 +9,12 @@ import YawnCore
 
     /// An agent that is busy and runs a command of 20 s every minute, for a number of commands. The Mac started 1000 s before.
     private struct Agent {
-        var pid: pid_t, starts: Double, commands = 5, cpu = 0.02, parent: pid_t = 0, says = false
+        var pid: pid_t, starts: Double, commands = 5, cpu = 0.02, parent: pid_t = 0, says = false, role = AgentProcess.Role.worker
         func at(_ t: Double, _ kind: AgentKind) -> AgentProcess? {
             guard t >= starts else { return nil }
             let since = t - starts, number = Int(since / 60), runs = number >= 1 && number <= commands && since.truncatingRemainder(dividingBy: 60) < 20
             return AgentProcess(agent: kind, pid: pid, parent: parent, started: boot + starts, cpu: min(since, Double(commands + 1) * 60) * cpu,
-                                commands: runs ? [.init(pid: pid * 100 + pid_t(number), started: 1000 + starts + Double(number) * 60, cpu: 0, listens: false)] : [])
+                                commands: runs ? [.init(pid: pid * 100 + pid_t(number), started: 1000 + starts + Double(number) * 60, cpu: 0, listens: false)] : [], role: role)
         }
     }
 
@@ -44,6 +44,12 @@ import YawnCore
         #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40, says: true), kind: .codex, for: 2700))
         #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40), installed: 100, kind: .codex, for: 2700), "it runs an older version")
         #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40), for: 2700), "one Claude Code is one project")
+    }
+
+    /// ChatGPT works in the cloud and runs its commands here. That says nothing about Codex.
+    @Test func whatNeverTellsAnything() {
+        let hands = [Agent(pid: 1, starts: 100, commands: 40, role: .hand), Agent(pid: 2, starts: 300, role: .hand)]
+        #expect(!isUnheard(hands[0], hands[1], kind: .codex, for: 2700))
     }
 
     @Test func noFalseAlarm() {

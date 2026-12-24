@@ -192,7 +192,7 @@ struct SessionTracker {
             let told = processes.contains { $0.agent == agent && $0.role == .server && covered.contains($0.pid) }
             let drawing = unknown.filter { told && $0.role == .window && $0.started > expected[agent] ?? .infinity }.map(\.pid)
             if let guess = guess(agent, unknown, drawing: Set(drawing), clock) { sessions.append(guess) }
-            lookForSilentWork(agent, unknown.filter { one in !processes.contains { $0.pid == one.parent } })
+            lookForSilentWork(agent, unknown.filter { one in one.role != .hand && !processes.contains { $0.pid == one.parent } })
         }
         return (sessions + finished).sorted { $0.id < $1.id }
     }

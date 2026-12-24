@@ -27,7 +27,8 @@ struct AgentProcess: Equatable {
     /// `claude daemon`, which stays there after `claude --bg`, and `claude agents` only shows a list of those chats.
     /// All three keep asking for news, which is enough to look like work. Whatever else stays open without a chat only waits
     /// and stays below `busyAgent`, also on slow cores: MCP servers, signing in, the lists of old chats, Codex's servers.
-    enum Role { case worker, server, window, doorman }
+    /// ChatGPT also works in the cloud, and has a `hand` here that runs its commands. No events come from that.
+    enum Role { case worker, server, window, doorman, hand }
     var role = Role.worker
 }
 
@@ -84,6 +85,7 @@ enum ProcessSnapshot {
         withArguments(of: pid) { block in
             func has(_ text: String) -> Bool { hasArgument(text, in: block) }
             if has("app-server") { return has("--listen") ? .server : .worker }
+            if has("exec-server") { return .hand }
             return ["exec", "review", "mcp-server", "--no-daemon"].contains(where: has) ? .worker : .window
         } ?? .worker
     }
