@@ -139,7 +139,7 @@ enum Reading {
     static func state(lid: Bool?, externalDisplay: Bool, power: (onBattery: Bool, percent: Int), heat: Heat, screenOnSince: Date?,
                       before: MacState?, now: Date) -> MacState {
         MacState(lidClosedSince: lidClosedSince(closed: lid == true, externalDisplay: externalDisplay, before: before?.lidClosedSince, now: now),
-                 lidIsOpen: lid == false, onBattery: power.onBattery, batteryPercent: power.percent, heat: heat, screenOnSince: screenOnSince)
+                 lidIsOpen: lid == false && !externalDisplay, onBattery: power.onBattery, batteryPercent: power.percent, heat: heat, screenOnSince: screenOnSince)
     }
 
     /// With an external display the lid being closed means "used at a desk", and macOS wouldn't sleep either.

@@ -86,7 +86,7 @@ public enum Heat: Int, Codable, Comparable, Sendable {
 public struct MacState: Equatable, Sendable {
     /// Nil too at a desk with an external display, whatever the lid does.
     public var lidClosedSince: Date?
-    /// There is a lid, and it can be closed now.
+    /// There is a lid, and closing it now puts this Mac to sleep as usual. With an external display it goes on.
     public var lidIsOpen: Bool
     public var onBattery: Bool
     public var batteryPercent: Int
