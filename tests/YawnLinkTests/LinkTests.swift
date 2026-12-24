@@ -312,6 +312,11 @@ private final class Setup {
         try await s.logged("not connected: refused", 5)
         #expect(s.relay.refusals == 5)
         try await s.events.expect(states: [false, true, false])
+        // Before the Mac sleeps it tries once more, but doesn't begin to hurry again: the next wait is 32 s.
+        s.link.check()
+        try await s.logged("not connected: refused", 6)
+        try await s.pretendAwake(20)
+        #expect(s.relay.refusals == 6)
     }
 
     @Test func newPairCutsOffTheOldOne() async throws {
