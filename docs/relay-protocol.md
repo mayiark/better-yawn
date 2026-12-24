@@ -120,6 +120,7 @@ It also has `first` (true) in the answer to the first press with the mark since 
 - With only the pass: pose as the Mac and catch a `wake`, use up the limits so that real ones are refused, make the automation say once more, or not at all, that the Mac can't be reached, or briefly disturb the Mac's sleep with junk and by taking over its connection. The limits above and the Mac's own break slow this down, and new secrets end it.
 - As a dishonest relay: the same without limits, and read the answers.
 - Neither can make a `wake` up or change one, because each needs its own proof made with `K`. An old one works again only if somebody also sets the Mac's clock back by more than an hour.
+- Without any secret, but with the same internet address as the iPhone, as in a café, a dormitory or some mobile networks: send so many requests that presses from there are refused with `rate_limited`, or a Mac there can't connect again. A Mac that is connected stays connected. It ends about a minute after they stop, and they can't wake or read anything.
 
 ## Test vector
 
