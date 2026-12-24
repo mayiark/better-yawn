@@ -153,15 +153,20 @@ if event == "Stop", subagent == nil, let planned = hook["session_crons"] as? [[S
     let now = Date().timeIntervalSince1970
     saved["runs"] = planned.prefix(50).compactMap { $0["next_fire_at"] as? Double }.map { $0 / 1000 }.filter { $0 > now && $0 <= now + 7 * 86_400 }
 }
-if let tasks = hook["background_tasks"] as? [[String: Any]] {
+/// What runs in the background. A page that Claude published is watched for the rest of the chat, which is no work.
+let background = (hook["background_tasks"] as? [Any])?.filter {
+    guard let task = $0 as? [String: Any], task["type"] as? String == "monitor", task["command"] == nil, let about = task["description"] as? String else { return true }
+    return !["live updates for artifact ", "presence on artifact "].contains { about.hasPrefix($0) }
+}
+if let tasks = background as? [[String: Any]] {
     let shells = tasks.filter { $0["command"] != nil || $0["type"] as? String == "shell" }.count
     saved["shells"] = shells
     // Cloud sessions run elsewhere, so they don't need this Mac awake. A subagent that ends is still in the list itself.
     let ends = event == "SubagentStop" ? subagent : nil
     saved["tasks"] = tasks.count - shells - tasks.filter { $0["type"] as? String == "cloud session" || ends != nil && clean($0["id"]) == ends }.count
 }
-if event == "Stop", let planned = hook["session_crons"] as? [Any], let tasks = hook["background_tasks"] as? [Any] {
-    saved["goesOn"] = !planned.isEmpty || !tasks.isEmpty
+if event == "Stop", let planned = hook["session_crons"] as? [Any], let background {
+    saved["goesOn"] = !planned.isEmpty || !background.isEmpty
 }
 if event == "StopFailure", subagent == nil, hook["error"] as? String == "rate_limit" {
     saved["limitEnds"] = limitEnds(hook["last_assistant_message"], now: Date(timeIntervalSince1970: time))?.timeIntervalSince1970

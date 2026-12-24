@@ -574,6 +574,32 @@ extension SessionTracker {
         return "resets \((hour + 11) % 12 + 1):\(String(format: "%02d", end.minute!))\(hour < 12 ? "am" : "pm") (UTC)"
     }
 
+    /// Seen with 2.1.346: once Claude published an artifact, it watches the page for the rest of the chat. That entry says "running" after every turn.
+    @Test func aPublishedPageThatClaudeWatchesIsNoWork() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func stop(_ list: String, _ event: String = "Stop") throws -> AgentEvent {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":\#(event == "Stop" ? "null" : #""one""#),"background_tasks":[\#(list)],"session_crons":[]}"#)
+            let (file, saved) = try #require(AgentEvent.read(from: box.paths.events).first { $0.event.event == event })
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains("SECRET"))
+            return saved
+        }
+        func monitor(_ about: String) -> String { #"{"id":"a","type":"monitor","status":"running","description":"\#(about)"}"# }
+        let page = monitor("live updates for artifact https://claude.ai/artifact/SECRET (auto-armed on publish)"), people = monitor("presence on artifact https://claude.ai/artifact/SECRET")
+        let mine = monitor("errors in SECRET.log")
+        for watched in [page, people, "\(page),\(people)"] {
+            let event = try stop(watched)
+            #expect(event.tasks == 0 && event.shells == 0 && event.goesOn == false)
+            #expect(try stop(watched, "SubagentStop").tasks == 0)
+        }
+        // Whatever else runs still counts, also a monitor that Claude was asked for.
+        let both = try stop("\(page),\(mine)")
+        #expect(both.tasks == 1 && both.goesOn == true)
+        #expect(try stop(#"\#(page),{"id":"b","type":"shell","command":"SECRET","description":"live updates for artifact"}"#).shells == 1)
+        // One that runs a command is real, whatever Claude calls it.
+        #expect(try stop(#"{"id":"b","type":"monitor","command":"SECRET","description":"live updates for artifact SECRET"}"#).shells == 1)
+    }
+
     /// Otherwise the last one would count as work until the chat's next turn, and at a used-up limit there is none.
     @Test func aSubagentThatEndsIsNotLeftInItsOwnList() throws {
         let box = try Sandbox(); defer { box.remove() }
