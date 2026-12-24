@@ -30,7 +30,7 @@ import YawnCore
         return try #require(rep.cgImage?.dataProvider?.data)
     }
 
-    @Test(arguments: ["welcome", "password", "none", "phonecode", "readyskipped", "Settings: removing"]) func everyButtonShowsThatItHasTheKeyboard(name: String) throws {
+    @Test(arguments: ["welcome", "password", "none", "phonecode", "readyskipped", "Settings: removing", "Settings: everything"]) func everyButtonShowsThatItHasTheKeyboard(name: String) throws {
         _ = NSApplication.shared
         try Self.withKeyboardNavigation {
             let view = try #require(Shots.moments().first { $0.picture == name }?.view ?? Shots.smallShots.first { $0.name == name }?.view)
