@@ -1930,6 +1930,27 @@ private extension HelperSleepBlocker {
     }
 }
 
+/// `FakeMac` stands in for all of this elsewhere. Without the real note, a crash would leave sleep off for good.
+@Test func theHelpersNoteIsARealFile() throws {
+    let folder = NSTemporaryDirectory() + "yawn-test-" + UUID().uuidString, mac = SystemPower(marker: folder + "/holding")
+    defer { chmod(folder, 0o700); try? FileManager.default.removeItem(atPath: folder) }
+    #expect(!mac.hasMarker() && !mac.setMarker(true), "there is no folder")
+    mkdir(folder, 0o700)
+    for _ in 0..<2 { #expect(mac.setMarker(true) && mac.hasMarker() && isPresent(mac.marker)) }
+    for _ in 0..<2 { #expect(mac.setMarker(false) && !mac.hasMarker() && !isPresent(mac.marker)) }
+    #expect(mac.setMarker(true))
+    chmod(folder, 0)
+    #expect(mac.hasMarker() && !mac.setMarker(false), "it can't look, so it may be there")
+}
+
+/// The helper changes sleep with one of macOS's tools. These have nothing to do with sleep.
+@Test func aToolThatFailsOrHangsIsNoSuccess() {
+    #expect(runTool("/usr/bin/true", [], limit: 60) && !runTool("/usr/bin/false", [], limit: 60) && !runTool("/nothing/here", [], limit: 60))
+    #expect(runTool("/bin/sh", ["-c", "[ \"$0$1\" = ab ] && [ -z \"$HOME\" ]", "a", "b"], limit: 60), "with its arguments, and no environment")
+    let began = ContinuousClock.now
+    #expect(!runTool("/bin/sleep", ["200"], limit: 0.1) && ContinuousClock.now - began < .seconds(60))
+}
+
 /// The helper's note is there the whole time that sleep is off because of it. If it can't be looked for, it may be there.
 @Test func knowsWhetherTheHelperTurnedSleepOff() throws {
     let top = NSTemporaryDirectory() + "yawn-test-" + UUID().uuidString
