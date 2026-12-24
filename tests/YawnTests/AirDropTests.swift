@@ -57,15 +57,15 @@ import YawnCore
         #expect(await early.value == .closed)
     }
 
-    /// The first window is still open and says something once there is a second one.
-    @Test func anOlderWindowSaysNothingAboutTheNewOne() async {
+    /// The first window is still open and says something once there is a second one. Or the user left the page and came right back.
+    @Test(arguments: [false, true]) func anOlderWindowSaysNothingAboutTheNewOne(leaves: Bool) async {
         let first = Task { await airDrop.send(file) }
         #expect(await until { pretend.began == 1 })
         var ended = false
         let second = Task { defer { ended = true }; return await airDrop.send(file) }
+        if leaves { first.cancel() }
         #expect(await until { pretend.began == 2 })
         #expect(await first.value == .closed)
-        first.cancel()
         pretend.says(.sent, 0)
         try? await Task.sleep(for: .milliseconds(30))
         #expect(!ended)
