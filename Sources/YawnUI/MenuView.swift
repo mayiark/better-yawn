@@ -170,10 +170,17 @@ extension YawnControlling {
         if case .failed(let text) = steps[.keepAwake], !text.isEmpty { text } else { nil }
     }
 
+    /// Away from the Mac it would be too late to find out. Only in place of the words that say that nothing is going on, and
+    /// `phoneTrouble` only knows of a VPN that has been on for a while.
+    private var wordsWithoutPhone: MenuWords? {
+        guard phoneIsPaired, phoneTrouble == .vpnOrCable, status.menuWords(settings) == YawnStatus(mac: status.mac).menuWords(settings) else { return nil }
+        return .init(title: "Your iPhone can’t wake this Mac", text: "It’s on a VPN or network cable.")
+    }
+
     /// For the menu and for its icon, so they never disagree.
     var menuLook: (face: MenuBarArt.Face, words: MenuWords) {
         if asksAboutSleep { return (status.face, .sleepIsOff(sleepTrouble)) }
-        guard needsPassword else { return (status.face, wordsWhileSleepIsOff ?? status.menuWords(settings)) }
+        guard needsPassword else { return (status.face, wordsWhileSleepIsOff ?? wordsWithoutPhone ?? status.menuWords(settings)) }
         guard oldHelperWorks else { return (.problem, passwordProblem.map { .init(title: MenuWords.password.title, text: $0.curly) } ?? .password) }
         if let passwordProblem { return (status.face, .init(title: MenuWords.update, text: passwordProblem.curly)) }
         var words = wordsWhileSleepIsOff ?? status.menuWords(settings)
