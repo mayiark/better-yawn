@@ -226,11 +226,17 @@ class Phone:
         return self.server(p)
 
 
+def by_hand(nonce):
+    """What the Mac checks, see docs/relay-protocol.md."""
+    return nonce[16:] == proof(K, "yawn1-by-hand\n" + nonce[:16])[:16]
+
+
 class Relay:
     """Follows docs/relay-protocol.md, with a Mac behind it."""
 
-    def __init__(self, body=AWAKE, error=None, page=None, change=lambda reply: reply, region="(weur)?"):
+    def __init__(self, body=AWAKE, error=None, page=None, change=lambda reply: reply, region="(weur)?", first=False):
         self.body, self.error, self.page, self.change, self.region = body, error, page, change, region
+        self.first = first      # a new Wake Mac was made, and nobody pressed it by hand yet
 
     def __call__(self, p):
         assert re.fullmatch(r"https://relay\.example/send\?region=" + self.region, p["WFURL"])
@@ -244,7 +250,10 @@ class Relay:
             return self.page
         if self.error:
             return {"ok": False, "error": self.error}
-        body = json.dumps(self.body, sort_keys=True, separators=(",", ":"))
+        told = self.body
+        if self.first and by_hand(m["nonce"]):
+            self.first, told = False, {**self.body, "first": True}
+        body = json.dumps(told, sort_keys=True, separators=(",", ":"))
         reply = {"nonce": m["nonce"], "body": body, "proof": proof(K, f"yawn1-reply\n{m['nonce']}\n{body}")}
         return {"ok": True, "reply": self.change(reply), "t": {"received": 1, "forwarded": 2, "replied": 3}}
 
@@ -253,12 +262,9 @@ def press(server=None, name="Wake Mac", **phone):
     return Phone(make.SHORTCUTS[name](name), server or Relay(), **phone).run()
 
 
-OLD = int(NOW.timestamp()) - 5000
-
-
-def own(pairing=PAIRING, made=OLD):
-    """The Wake Mac that Yawn makes, with everything inside. It was made a while ago, unless `made` says otherwise."""
-    return make.wake_mac("Wake Mac", {**{k: pairing[k] for k in ("url", "key", "pass")}, "until": [str(made // 1000 + i) for i in (0, 1)]})
+def own(pairing=PAIRING):
+    """The Wake Mac that Yawn makes, with everything inside."""
+    return make.wake_mac("Wake Mac", {k: pairing[k] for k in ("url", "key", "pass")})
 
 
 class WakeTests(unittest.TestCase):
@@ -286,7 +292,7 @@ class WakeTests(unittest.TestCase):
                          [("alert", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
 
     def test_little_happens_before_the_request(self):
-        for phone, most in ((press(), 30), (press(opened="Claude"), 34), (own_press(), 24), (own_press(opened="Claude"), 27)):
+        for phone, most in ((press(), 30), (press(opened="Claude"), 34), (own_press(), 37), (own_press(opened="Claude"), 26)):
             self.assertLessEqual(phone.steps_before_sending, most)
 
     def test_arabic_digits_still_give_a_valid_proof(self):
@@ -347,9 +353,7 @@ class WakeTests(unittest.TestCase):
 
 
 def is_marked(phone):
-    """What the Mac checks, see docs/relay-protocol.md."""
-    nonce = phone.sent[0]["WFJSONValues"]["nonce"]
-    return nonce[16:] == proof(K, "yawn1-by-hand\n" + nonce[:16])[:16]
+    return by_hand(phone.sent[0]["WFJSONValues"]["nonce"])
 
 
 class AutomationTests(unittest.TestCase):
@@ -385,12 +389,12 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(len(self.press(opened="Claude", device=device).sent), 1)
 
 
-def own_press(server=None, pairing=PAIRING, made=OLD, **phone):
-    return Phone(own(pairing, made), server or Relay(region=""), pairing=None, **phone).run()     # there is no file
+def own_press(server=None, pairing=PAIRING, **phone):
+    return Phone(own(pairing), server or Relay(region=""), pairing=None, **phone).run()     # there is no file
 
 
-def new_press(server=None, **phone):
-    return own_press(server, made=int(NOW.timestamp()), **phone)
+def first_press(body=AWAKE, **phone):
+    return own_press(Relay(body, first=True), **phone)
 
 
 class OwnWakeTests(WakeTests):
@@ -405,95 +409,94 @@ class OwnWakeTests(WakeTests):
         self.assertNotIn("documentpicker", repr(own()))
         self.assertNotIn("yawn-pairing", repr(own()))
 
-    def test_a_new_one_goes_straight_to_the_automations(self):
+    def test_only_the_first_press_opens_the_automations(self):
         for body in (AWAKE, {"awake": True}, {**AWAKE, "lastSleep": "heat"}):
-            phone = new_press(Relay(body))
+            mac = Relay(body, first=True)
+            phone = own_press(mac)
             self.assertEqual((len(phone.sent), phone.shown, phone.pages), (1, [], [(self.PAGE, 0)]))
+            for _ in range(2):
+                phone = own_press(mac)
+                self.assertEqual((phone.pages, phone.shown), ([], own_press(Relay(body)).shown))
+                self.assertEqual(phone.shown[0][1], "Your Mac is awake")
 
     def test_only_a_clearly_older_ios_skips_the_switch(self):
         """What the iPhone does and what it tells the Mac always fit together."""
         for system in (*self.NEWER, *self.OLDER):
-            is_new, phone = system in self.NEWER, new_press(system=system)
+            is_new, phone = system in self.NEWER, first_press(system=system)
             self.assertEqual((phone.pages, is_marked(phone)), ([(self.PAGE, 0)] if is_new else [], is_new), system)
             self.assertEqual(len(phone.shown), 0 if is_new else 1, system)
 
     def test_before_ios_27_there_is_a_pop_up_and_no_list(self):
         """There, the list would be empty. Without a mark, setup on the Mac doesn't ask for the switch either."""
         for system in self.OLDER:
-            phone = new_press(system=system)
-            self.assertEqual((phone.shown, phone.pages), (self.press().shown, []))
-            self.assertFalse(is_marked(phone))
+            mac = Relay(first=True)
+            phone = own_press(mac, system=system)
+            self.assertEqual((phone.shown, phone.pages, mac.first), (self.press().shown, [], True))
             self.assertRegex(phone.sent[0]["WFJSONValues"]["nonce"], "^[0-9a-f]{32}$")
-            self.assertEqual(new_press(system=system, opened="Claude").shown, [])
-            phone = new_press(Relay(error="mac_timeout"), system=system)
+            self.assertEqual(own_press(mac, system=system, opened="Claude").shown, [])
+            phone = own_press(Relay(error="mac_timeout"), system=system)
             self.assertEqual((phone.shown[0][1], phone.pages), ("Couldn't wake your Mac", []))
 
-    def test_a_new_one_still_says_that_the_mac_cannot_stay_awake(self):
-        phone = new_press(Relay({**AWAKE, "awake": False, "battery": 8, "charging": False}))
+    def test_the_first_press_still_says_that_the_mac_cannot_stay_awake(self):
+        phone = first_press({**AWAKE, "awake": False, "battery": 8, "charging": False})
         self.assertEqual(phone.shown, [("alert", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
         self.assertEqual(phone.pages, [(self.PAGE, 1)])       # after OK, because the press arrived
 
-    def test_a_new_one_still_says_what_went_wrong(self):
-        for code, words in make.ERRORS.items():
-            phone = new_press(Relay(error=code))
-            self.assertEqual((phone.shown, phone.pages), ([("alert", "Couldn't wake your Mac", words)], []))
-        for server, words in ((Relay(page=""), make.NO_SERVER), (Relay(change=lambda r: {**r, "proof": "0" * 64}), make.BAD_REPLY)):
-            phone = new_press(server)
-            self.assertEqual((phone.shown, phone.pages), ([("alert", "Couldn't wake your Mac", words)], []))
+    def test_a_press_that_never_arrived_is_not_the_first(self):
+        for error in ("mac_not_connected", "mac_timeout"):
+            mac = Relay(error=error, first=True)
+            phone = own_press(mac)
+            self.assertEqual((phone.shown, phone.pages), ([("alert", "Couldn't wake your Mac", make.ERRORS[error])], []))
+            mac.error = None
+            self.assertEqual(own_press(mac).pages, [(self.PAGE, 0)])
 
-    def test_a_new_one_stays_quiet_when_the_automation_runs_it(self):
+    def test_a_forged_answer_opens_nothing(self):
+        phone = own_press(Relay({**AWAKE, "first": True}, change=lambda r: {**r, "proof": "0" * 64}))
+        self.assertEqual((phone.shown, phone.pages), ([("alert", "Couldn't wake your Mac", make.BAD_REPLY)], []))
+
+    def test_the_automation_never_uses_up_the_first_press(self):
         for start in ({"opened": "Claude"}, {"opened": "ChatGPT"}, {"given": "opened"}):
             for awake in (True, False):
-                phone = new_press(Relay({**AWAKE, "awake": awake}), **start)
-                self.assertEqual((len(phone.sent), phone.shown, phone.pages), (1, [], []))
-            phone = new_press(Relay(error="mac_timeout"), **start)
-            self.assertEqual((phone.shown, phone.pages), ([("note", "Couldn't wake your Mac", make.ERRORS["mac_timeout"])], []))
-            phone = new_press(device="MacBook Pro", **start)
-            self.assertEqual((phone.sent, phone.shown, phone.pages), ([], [], []))
+                mac = Relay({**AWAKE, "awake": awake}, first=True)
+                phone = own_press(mac, **start)
+                self.assertEqual((len(phone.sent), phone.shown, phone.pages, mac.first), (1, [], [], True))
+                self.assertEqual(len(own_press(mac).pages), 1)
 
-    def test_only_a_press_by_hand_on_a_new_one_is_marked(self):
+    def test_only_a_press_by_hand_is_marked(self):
         for digits in ("0123456789", ARABIC):
-            self.assertTrue(is_marked(new_press(digits=digits)))
-        self.assertTrue(is_marked(new_press(Relay(error="mac_timeout"))))
+            self.assertTrue(is_marked(own_press(digits=digits)))
+        self.assertTrue(is_marked(own_press(Relay(error="mac_timeout"))))
         for start in ({"opened": "Claude"}, {"opened": "ChatGPT"}, {"given": "opened"}):
-            self.assertFalse(is_marked(new_press(**start)))
             self.assertFalse(is_marked(own_press(**start)))
-        self.assertFalse(is_marked(own_press()))
         self.assertFalse(is_marked(press()))       # the one for the code
+        self.assertEqual(press(Relay(first=True)).pages, [])
 
     def test_the_nonce_is_always_complete_and_new(self):
         """Whichever way the shortcut went. The pretend iPhone gives a variable without a value as empty text."""
-        for made in (OLD, int(NOW.timestamp())):
-            for start in ({}, {"opened": "Claude"}, {"given": "opened"}):
-                seen = set()
-                for seed in range(20):
-                    phone = Phone(own(made=made), Relay(region=""), pairing=None, **start)
-                    phone.random.seed(seed)
-                    nonce = phone.run().sent[0]["WFJSONValues"]["nonce"]
-                    self.assertRegex(nonce, "^[0-9a-f]{32}$")
-                    seen |= {nonce, nonce[:16]}
-                self.assertEqual(len(seen), 40)
+        for start in ({}, {"system": "26.4"}, {"opened": "Claude"}, {"given": "opened"}):
+            seen = set()
+            for seed in range(20):
+                phone = Phone(own(), Relay(region=""), pairing=None, **start)
+                phone.random.seed(seed)
+                nonce = phone.run().sent[0]["WFJSONValues"]["nonce"]
+                self.assertRegex(nonce, "^[0-9a-f]{32}$")
+                seen |= {nonce, nonce[:16]}
+            self.assertEqual(len(seen), 40)
 
-    def test_later_presses_have_no_steps_for_the_mark(self):
-        was = make.mark_press
-        self.addCleanup(setattr, make, "mark_press", was)
-        old, new = [own_press().steps, own_press(opened="Claude").steps, new_press(opened="Claude").steps], new_press().steps
-        make.mark_press = lambda s, key, nonce: nonce
-        self.assertEqual(old, [own_press().steps, own_press(opened="Claude").steps, new_press(opened="Claude").steps])
-        self.assertGreater(new, new_press().steps)
+    def test_only_the_mac_can_tell_who_ran_it(self):
+        """Somebody who tries the time and every number that the shortcut can choose from doesn't get this nonce without the key."""
+        for start in ({}, {"opened": "Claude"}):
+            nonce = own_press(**start).sent[0]["WFJSONValues"]["nonce"]
+            tried = f"{int(NOW.timestamp())}-{random.Random(1).randint(0, 999999999)}"
+            self.assertNotEqual(nonce[:16], sha(tried)[:16])
+            self.assertEqual(nonce[:16], sha(K + tried)[:16])
 
-    def test_later_there_is_a_pop_up_and_no_page(self):
-        now = int(NOW.timestamp()) // 1000 * 1000
-        for made, is_new in ((now, True), (now - 1, True), (now - 1000, True), (now - 1001, False), (now - 500_000, False)):
-            phone = own_press(made=made)
-            self.assertEqual((len(phone.pages), len(phone.shown)), (1, 0) if is_new else (0, 1))
-        self.assertEqual((press().pages, len(press().shown)), ([], 1))       # the one for the code can't know
-
-    def test_a_press_on_the_mac_says_where_to_press_while_it_is_new(self):
-        phone = new_press(device="MacBook Pro")
-        self.assertEqual((phone.sent, phone.shown, phone.pages), ([], [("alert", "Wake Mac", make.ON_A_MAC)], []))
-        old = own_press(device="MacBook Pro")      # it may wake another Mac
-        self.assertEqual((len(old.sent), old.shown[0][1], old.asked_device), (1, "Your Mac is awake", 0))
+    def test_a_press_on_a_mac_says_where_to_press(self):
+        for system in ("27.0", "26.1", "15.7"):
+            for mac in ("Mac", "MacBook Pro", "iMac"):
+                server = Relay(first=True)
+                phone = own_press(server, device=mac, system=system)
+                self.assertEqual((phone.sent, phone.shown, phone.pages, server.first), ([], [("alert", "Wake Mac", make.ON_A_MAC)], [], True))
 
 
 class OwnAutomationTests(AutomationTests):
@@ -606,16 +609,16 @@ class FileTests(unittest.TestCase):
 
     def test_the_template_only_needs_other_words(self):
         """The app replaces text and knows nothing about shortcuts."""
-        template, until = make.template().decode(), ["1800000", "1800001"]
+        template = make.template().decode()
         self.assertEqual({k: len(make.PLACES[k]) for k in ("key", "pass")}, {"key": 64, "pass": 64})
         for url in ("https://a.example", "https://relay.example", "https://a-very-long-name.for-a-server.of-ones-own.example:8443"):
             text = template
-            for place, real in [(make.PLACES["url"], url), (make.PLACES["key"], K), (make.PLACES["pass"], R), *zip(make.PLACES["until"], until)]:
-                self.assertEqual(text.count(place), {K: 6}.get(real, 1), place)
+            for place, real in [(make.PLACES["url"], url), (make.PLACES["key"], K), (make.PLACES["pass"], R)]:
+                self.assertEqual(text.count(place), {K: 7}.get(real, 1), place)
                 text = text.replace(place, real)
             self.assertNotIn("yawn-", text)
             made = plistlib.loads(text.encode())
-            self.assertEqual(made, make.wake_mac("Wake Mac", {"url": url, "key": K, "pass": R, "until": until}))
+            self.assertEqual(made, make.wake_mac("Wake Mac", {"url": url, "key": K, "pass": R}))
             seen = []
             Phone(made, lambda p: seen.append(p["WFURL"]) or {"ok": False, "error": "stale"}, pairing=None).run()
             self.assertEqual(seen, [url + "/send?region="])

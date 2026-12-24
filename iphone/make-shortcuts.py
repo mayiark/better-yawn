@@ -24,11 +24,10 @@ SLOT = "\ufffc"  # stands for a variable inside a text
 
 # What the app replaces. A text with variables counts where they are, so whatever stands before one, the key and the pass,
 # must be as long as the real thing. The others may have any length.
-PLACES = {"url": "https://yawn-server.invalid", "key": "yawn-key-".ljust(64, "x"), "pass": "yawn-pass-".ljust(64, "x"),
-          "until": ["yawn-time-1", "yawn-time-2"]}
+PLACES = {"url": "https://yawn-server.invalid", "key": "yawn-key-".ljust(64, "x"), "pass": "yawn-pass-".ljust(64, "x")}
 
-# While it is new, Wake Mac opens this list instead of a pop-up. The switch for its automation is there. The address isn't in
-# Apple's guide, but iOS uses it itself, for its notification about automations after a restart.
+# After the first press, Wake Mac opens this list instead of a pop-up. The switch for its automation is there. The address isn't
+# in Apple's guide, but iOS uses it itself, for its notification about automations after a restart.
 AUTOMATIONS = "shortcuts://automations"
 
 # --- What the phone says. One place, so the words are easy to change. ---
@@ -224,13 +223,6 @@ class Condition:
         self.part(2, UUID=self.s.new_id())
 
 
-class Unless(Condition):
-    """Its steps run in the other half of the If."""
-    def __enter__(self):
-        super().__enter__()
-        self.otherwise()
-
-
 # --- The steps ---
 
 def pairing_file(s):
@@ -253,10 +245,11 @@ def read_time(s, now):
         s.set("Time", s.match("Fixed time", fixed, "^[0-9]{10}"))
 
 
-def make_nonce(s):
-    """32 hex characters, new every time. It only has to be unused, not secret, so the time and one number are enough."""
+def make_nonce(s, key):
+    """32 hex characters, new every time. The time and one number are enough for that. With the key in it, only the Mac can tell
+    whether `mark_press` changed it."""
     number = s.make("Random", "number.random", WFRandomNumberMinimum=0, WFRandomNumberMaximum=999999999)
-    return s.match("Nonce", s.sha256("Random hash", named("Time"), "-", number), "^[0-9a-f]{32}")
+    return s.match("Nonce", s.sha256("Random hash", key, named("Time"), "-", number), "^[0-9a-f]{32}")
 
 
 def mark_press(s, key, nonce):
@@ -266,18 +259,9 @@ def mark_press(s, key, nonce):
     return s.match("Marked", s.write("Halves", half, s.proof("By hand", key, "yawn1-by-hand\n", half)), "^[0-9a-f]{32}")
 
 
-def unless_old(s):
-    """An If for the steps that need the automation. Before iOS 27 a shortcut can't bring one along, and the list would be
-    empty. Whatever isn't clearly an older iOS counts as new, because without the switch nobody would hear of the automation.
-    The words in front are there so that the text is never empty."""
-    system = s.make("System", "getdevicedetails", WFDeviceDetail="System Version")
-    return Unless(s, s.make("Old iOS", "text.match", text=text("iOS ", system), WFMatchTextPattern=r"^iOS (9|1[0-9]|2[0-6])(\.|$)",
-                            WFMatchTextCaseSensitive=True), "has value", ())
-
-
-def show_status(s, body, new=None):
-    """`new` has a value while this Wake Mac is new. Then good news needs no pop-up on an iPhone with the automation, because
-    setup on the Mac shows that the press arrived. If the Mac can't stay awake, that is said all the same."""
+def show_status(s, body, first=None):
+    """`first` has a value after the first press. Then good news needs no pop-up, because the list of automations opens, and setup
+    on the Mac shows that the press arrived. If the Mac can't stay awake, that is said all the same."""
     # The defaults after the real reply are only reached when the Mac left something out.
     plain = s.replace("Reply without spaces", body, r"\s+", "")
     full = s.write("Reply with defaults", plain, '"awake":true"battery":?"charging":false"agents":[]"lastSleep":"unknown"')
@@ -291,10 +275,9 @@ def show_status(s, body, new=None):
     charging = say("charging", '"charging":(true|false)')
     s.set("Rest", s.write("Working", say("agents", r'"agents":\[([^\]]*)\]'), say("slept", '"lastSleep":"([A-Za-z]+)"')))
     s.set_text("Pop-up", "yes")
-    if new:
-        with s.when(new, "has value"):
-            with unless_old(s):
-                s.set_text("Pop-up", "no")
+    if first:
+        with s.when(first, "has value"):
+            s.set_text("Pop-up", "no")
     with s.when(awake, "is", STATUS["awake=false"]):
         s.set_text("Rest", CANT_STAY)
         s.set_text("Pop-up", "yes")
@@ -305,8 +288,7 @@ def show_status(s, body, new=None):
 
 def wake_mac(name, inside=None):
     """Whatever can wait comes after the request, because every step before it keeps the Mac asleep a little longer.
-    `inside` holds url, key and pass. With them nothing is read from iCloud Drive. Its `until` holds the first 7 digits of
-    the times, so 1000 s each, at which this Wake Mac still counts as new."""
+    `inside` holds url, key and pass. With them nothing is read from iCloud Drive."""
     s = Shortcut(name)
     s.note("Press it to wake your Mac. If its automation is on, opening Claude or ChatGPT wakes your Mac too.\n\n" +
            ("The key to your Mac is in here, so don't share this shortcut.\n\n" if inside else
@@ -316,27 +298,30 @@ def wake_mac(name, inside=None):
     # Both are empty when someone presses the button. Asking for the app itself then stops the shortcut with an error,
     # because no app was opened. Inside a text it's just empty.
     started = s.write("Started by", "Started by:", OPENED_APP, SHORTCUT_INPUT)
-    on_a_mac = lambda: s.match("On a Mac", s.make("Model", "getdevicedetails", WFDeviceDetail="Device Model"), "Mac")
+    model = lambda: s.make("Model", "getdevicedetails", WFDeviceDetail="Device Model")
     if inside:
         read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
-        new = s.match("Still new", named("Time"), "^(%s)" % "|".join(inside["until"]))
         # Always set, so that it's complete whichever way the next steps go.
-        s.set("Nonce", make_nonce(s))
+        s.set("Nonce", make_nonce(s, inside["key"]))
     with s.when(started, "is not", "Started by:") as automatic:
         # Opening Claude on a Mac starts the automation there too, and must not look like the iPhone.
-        with s.when(on_a_mac(), "has value"):
+        with s.when(s.match("On a Mac", model(), "Mac"), "has value"):
             s.add("exit")
         if inside:
             automatic.otherwise()
-            # Setup waits for the first press from the iPhone, but was just in Shortcuts on the Mac.
-            with s.when(new, "has value"):
-                with s.when(on_a_mac(), "has value"):
+            # Before iOS 27 a shortcut can't bring an automation along, and the list would be empty. Whatever isn't clearly an
+            # older iOS counts as new, because without the switch nobody would hear of the automation.
+            device = model()
+            special = s.make("Mac or old iOS", "text.match", WFMatchTextPattern=r"Mac|^iOS (9|1[0-9]|2[0-6])(\.| )", WFMatchTextCaseSensitive=True,
+                             text=text("iOS ", s.make("System", "getdevicedetails", WFDeviceDetail="System Version"), " ", device))
+            with s.when(special, "has value") as is_special:
+                # Setup waits for the first press from the iPhone, but was just in Shortcuts on the Mac.
+                with s.when(s.match("On a Mac", device, "Mac"), "has value"):
                     s.add("alert", WFAlertActionTitle=name, WFAlertActionMessage=ON_A_MAC, WFAlertActionCancelButtonShown=False)
                     s.add("exit")
-                # Only setup needs this, so later presses don't lose time with it. Without the automation there is no mark, and
-                # setup is done after this press.
-                with unless_old(s):
-                    s.set("Nonce", mark_press(s, inside["key"], named("Nonce")))
+                # Without a mark, setup is done after this press, and the Mac never asks for the list.
+                is_special.otherwise()
+                s.set("Nonce", mark_press(s, inside["key"], named("Nonce")))
 
     if inside:
         send_if_timed(s, inside["url"], inside["key"], inside["pass"], "", "main", named("Nonce"))
@@ -359,12 +344,13 @@ def wake_mac(name, inside=None):
         s.set_text("Quiet", "yes")
     with s.when(named("Problem"), "is", "none") as worked:
         with s.when(named("Quiet"), "is", "no"):
-            show_status(s, named("Reply body"), new if inside else None)
+            # Only the Mac remembers whether this one was pressed before. It never says so to a press without the mark.
+            first = s.match("First press", named("Reply body"), '"first":true') if inside else None
+            show_status(s, named("Reply body"), first)
             if inside:
                 # The very last step, so nothing of this shortcut is left on the screen when the list opens.
-                with s.when(new, "has value"):
-                    with unless_old(s):
-                        s.add("openurl", WFInput=alone(s.make("Automations", "url", WFURLActionURL=AUTOMATIONS)))
+                with s.when(first, "has value"):
+                    s.add("openurl", WFInput=alone(s.make("Automations", "url", WFURLActionURL=AUTOMATIONS)))
         worked.otherwise()
         with s.when(named("Quiet"), "is", "no") as pressed:
             s.add("alert", WFAlertActionTitle="Couldn't wake your Mac", WFAlertActionMessage=text(named("Problem")),
@@ -386,7 +372,7 @@ def send_if_timed(s, *address):
 
 def send_wake(s, url, key, relay_pass, region, lane, nonce=None):
     """Sets Problem to "none" and Reply body to the Mac's answer, or Problem to what went wrong."""
-    time, nonce = named("Time"), nonce or make_nonce(s)
+    time, nonce = named("Time"), nonce or make_nonce(s, key)
     proof = s.proof("Proof", key, "yawn1\nwake\n", time, "\n", nonce, "\n", lane)
     answer = s.make("Answer", "downloadurl", WFURL=text(url, "/send?region=", region), WFHTTPMethod="POST",
                     WFHTTPHeaders=fields(("Authorization", text("Bearer ", relay_pass), TEXT)), ShowHeaders=True,
@@ -423,7 +409,7 @@ def phone_check(name):
     with s.when(test, "is", "f94de39d212a14ab187a54c6024e4ce9b77298f277519ca025c53ba6564b220d"):
         s.set_text("Proof result", "right")
     read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
-    results = [("Time", named("Time"), "right", "WRONG"), ("Random code", make_nonce(s), "right", "WRONG"),
+    results = [("Time", named("Time"), "right", "WRONG"), ("Random code", make_nonce(s, key), "right", "WRONG"),
                ("File from your Mac", pairing_file(s), "found", "not found")]
     lines = ["Proof: ", named("Proof result")]
     for label, value, good, bad in results:

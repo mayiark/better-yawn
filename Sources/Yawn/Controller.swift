@@ -122,6 +122,7 @@ struct NoPhone: PhoneLinking {
     private(set) var phoneLink: URL?
     private(set) var phoneShortcut: PhoneShortcut?
     var lastPhoneAutomation: Date? { coordinator.lastAutomation }
+    var phoneShowsList: Bool { coordinator.lastWasFirst }
     private(set) var ownServer: String?
     private(set) var phoneIsPaired = false
     /// Also before the first press.
@@ -849,7 +850,10 @@ struct NoPhone: PhoneLinking {
                 // The iPhone gets a new key by itself only through the file.
                 hasKeys(areNew: isFirst || newKey && !hasFile)
                 newKey = false
-                if !isAdded { phoneShortcut = .open(mayReplace: try await own.add()) }
+                if !isAdded {
+                    phoneShortcut = .open(mayReplace: try await own.add())
+                    coordinator.madeWakeMac()
+                }
             } catch {
                 try Task.checkCancellation()
                 phoneShortcut = nil         // then the code has to do. What went wrong here helps nobody

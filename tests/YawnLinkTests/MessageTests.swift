@@ -18,7 +18,7 @@ private let now = 1_800_000_000
         #expect(good)
     }
 
-    /// The same nonce as in docs/relay-protocol.md. Anything else, also a later press, counts as not by hand.
+    /// The same nonce as in docs/relay-protocol.md. Anything else counts as not by hand.
     @Test mutating func tellsAPressByHand() throws {
         let marked = "001122334455667719f78713f088aa88"
         for (nonce, byHand) in [(marked, true), ("00112233445566778899aabbccddeeff", false), (newNonce(), false), ("1" + marked.dropFirst(), false)] {
@@ -162,6 +162,9 @@ private let now = 1_800_000_000
         #expect(full == ["t": "reply", "nonce": nonce, "body": body, "proof": Proof.make(key, "yawn1-reply\n\(nonce)\n\(body)")])
         let bare = try made(PhoneReply(battery: 7, charging: false, agents: [], lastSleep: nil))
         #expect(bare["body"] == #"{"agents":[],"awake":true,"battery":7,"charging":false}"#)
+        var first = PhoneReply(battery: 7, charging: false, agents: [], lastSleep: nil)
+        first.first = true
+        #expect(try made(first)["body"]?.contains(#""first":true"#) == true, "the shortcut looks for exactly this")
     }
 }
 

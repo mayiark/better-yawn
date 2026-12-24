@@ -98,6 +98,7 @@ import YawnCore
         default: break
         }
         try await wait { flow.phonePart == part }
+        if part == .code { fake.lastPhoneAutomation = Date() }      // the shared Wake Mac never says that it was pressed
         fake.steps[.phone] = .done
         try await wait { flow.phonePart == (part == .code ? .find : .automate) }
         #expect(flow.stars.contains(.phone))
@@ -115,11 +116,9 @@ import YawnCore
         flow.close()
     }
 
-    /// Wake Mac only opens the automations while it is new. After a long break, or if it was added in an earlier visit, setup says how.
-    @Test(arguments: [true, false]) func aLatePressNeedsTheWayToTheSwitch(isBack: Bool) async throws {
-        var pace = quick
-        if !isBack { pace.isNew = .zero }
-        let (flow, fake) = try await start(pace) { if isBack { $0.phoneShortcut = .added; $0.shortcuts = [.added] } }
+    /// Wake Mac only opens the automations after the first press. The answer to that one may have been lost.
+    @Test func aLaterPressNeedsTheWayToTheSwitch() async throws {
+        let (flow, fake) = try await start { $0.phoneShortcut = .added; $0.shortcuts = [.added]; $0.phoneShowsList = false }
         fake.steps[.phone] = .done
         try await wait { flow.movesOn }
         #expect(words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
@@ -226,6 +225,7 @@ import YawnCore
         #expect(flow.phonePart == .press && fake.sent == 1)
         try await wait { flow.isSlow }
         #expect(words(flow).contains(PhoneWords.nothing) && words(flow).contains(PhoneWords.scanAgain))
+        fake.lastPhoneAutomation = Date()
         fake.steps[.phone] = .done
         try await wait { flow.phonePart == .find }      // this Wake Mac doesn't open the automations
         #expect(words(flow).contains("On your iPhone, tap the arrow at the top left, then Automation"))
@@ -235,18 +235,21 @@ import YawnCore
         try await wait { flow.page == .finish }
     }
 
-    /// The new file is new again, so the iPhone opens its automations after the press.
-    @Test(arguments: [true, false]) func aSentShortcutCountsAsNew(isSent: Bool) async throws {
-        let (flow, fake) = try await start { $0.phoneShortcut = .added; $0.shortcuts = [.added]; $0.sendings = [.sent] }
-        #expect(flow.phonePart == .press)
-        if isSent {
-            flow.sendShortcut()
-            try await wait { flow.phonePart == .press && fake.sent == 1 }
-        }
+    /// The iPhone left its list of automations, and shows a pop-up after another press. The page always says what comes next there.
+    @Test func whoeverMissesTheListIsShownTheWay() async throws {
+        let (flow, fake) = try await start()
         fake.steps[.phone] = .done
-        try await wait { [.automate, .find].contains(flow.phonePart) }
-        #expect(flow.phonePart == (isSent ? .automate : .find))
-        flow.close()
+        try await wait { flow.phonePart == .automate }
+        var said: [String] = []
+        flow.announce = { said.append($0) }
+        fake.phoneShowsList = false
+        try await wait { flow.phonePart == .find }
+        #expect(said == [PhoneWords.all(.find, "Claude")] && flow.hasNext && !flow.movesOn && flow.stars.contains(.phone))
+        flow.next()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(flow.phonePart == .automate && !flow.movesOn)
+        fake.lastPhoneAutomation = Date()
+        try await wait { flow.page == .finish }
     }
 
     /// Signing may not work on some Mac. Nobody has to do anything about it.
@@ -373,7 +376,7 @@ import YawnCore
         #expect(ended() == 1 && fake.phoneStepsClosed == 1)
     }
 
-    /// The Wake Mac with the new key is new too, so the iPhone opens its automations.
+    /// The Wake Mac with the new key was never pressed either, so the iPhone opens its automations.
     @Test func afterANewKeyTheSwitchComesAtOnceToo() async throws {
         let (flow, fake, _) = try await startAgain()
         flow.askAboutNewKey()

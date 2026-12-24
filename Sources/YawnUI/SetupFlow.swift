@@ -23,7 +23,7 @@ import YawnCore
         case press
         /// If iCloud doesn't bring it to the iPhone. The user clicks it in macOS's AirDrop window.
         case send
-        /// Only if the iPhone doesn't open its list of automations by itself.
+        /// Only if the iPhone doesn't open its list of automations by itself, or no longer shows it.
         case find
         case automate
     }
@@ -44,8 +44,6 @@ import YawnCore
         var offer = Duration.seconds(20)
         /// It can take a minute until Wake Mac is on the iPhone.
         var listen = Duration.seconds(60)
-        /// For this long after it was made, Wake Mac opens the iPhone's automations after a press. See `until` in iphone/make-shortcuts.py.
-        var isNew = Duration.seconds(1000)
     }
 
     let controller: any YawnControlling
@@ -64,8 +62,8 @@ import YawnCore
     private(set) var airDrop: PhoneSending?
     /// The user has already opened it a second time.
     private var openedAgain = false
-    /// When this visit made the shortcut that was opened last.
-    @ObservationIgnored private var madeAt: Date?
+    /// The iPhone opened its list of automations after the press on this page.
+    @ObservationIgnored private var showsList = false
     /// Progress stars that were earned.
     private(set) var stars: Set<Page> = []
     /// Only the iPhone page, opened from Settings, and the password before it if that is missing. It shows the code again
@@ -343,11 +341,8 @@ import YawnCore
             // This window gets out of the way first, and there is a moment to read it.
             try? await Task.sleep(for: pace.look)
             guard !Task.isCancelled else { return }
-            let before = self?.madeAt
-            self?.madeAt = Date()
             let end = await controller.sendShortcut()
             guard !Task.isCancelled, let self, phonePart == .send, !movesOn else { return }
-            if end == .closed { madeAt = before }
             cameBack()
             if end == .notPossible { showCode() } else { sent(end) }
         }
@@ -490,7 +485,7 @@ import YawnCore
         entered = .now
         if page == .finish { controller.finishSetup() }
         if page == .phone {
-            (usesCode, phoneBegan, openedAgain, madeAt, airDrop) = (false, false, false, nil, nil)
+            (usesCode, phoneBegan, openedAgain, showsList, airDrop) = (false, false, false, false, nil)
             // Added in an earlier visit, only the press is missing.
             if mayMakeNewKey { phonePart = .again } else { show(controller.phoneShortcut == .added && !isDone(.phone) ? .press : .add) }
         }
@@ -527,7 +522,6 @@ import YawnCore
             if usesCode { controller.useCodeForPhone() }
             phoneBegan = false
             automationBefore = controller.lastPhoneAutomation
-            if phonePart == .add || newKey == .wanted { madeAt = Date() }
             // Shortcuts comes by itself, so there is a moment to read this first.
             let wait = phonePart == .add && sentTo == nil ? pace.look : .zero
             work.append(Task { [weak self, controller] in
@@ -569,7 +563,7 @@ import YawnCore
 
     private func watch() {
         withObservationTracking {
-            _ = (controller.steps, controller.sleepIsOffElsewhere, controller.phoneShortcut, controller.lastPhoneAutomation, controller.removal)
+            _ = (controller.steps, controller.sleepIsOffElsewhere, controller.phoneShortcut, controller.lastPhoneAutomation, controller.phoneShowsList, controller.removal)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.closed else { return }
@@ -597,7 +591,8 @@ import YawnCore
         case .phone where controller.steps[.phone] == .notNeeded: leave()
         case .phone where phonePart == .find || phonePart == .automate:
             if controller.lastPhoneAutomation != automationBefore { finish(PhoneWords.works) }     // pressing the button again isn't enough
-        case .phone where isDone(.phone) && phonePart != .again && isNew && !saidNothing: showSwitch()
+            else if showsList, !controller.phoneShowsList { showsList = false; show(.find) }       // there is a pop-up now instead of the list
+        case .phone where isDone(.phone) && phonePart != .again && controller.phoneShowsList && !saidNothing: showSwitch()
         case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(PhoneWords.works)
         case .phone where newKey == .wanted && phoneBegan && request != nil:
             newKey = .made
@@ -619,11 +614,8 @@ import YawnCore
         }
     }
 
-    /// A new Wake Mac opens the iPhone's automations as soon as it was pressed, without any words of its own.
-    private var isNew: Bool { !usesCode && madeAt.map { Date().timeIntervalSince($0) < pace.isNew / .seconds(1) } ?? false }
-
-    /// The first press on this page didn't say that it was one. From a new Wake Mac that means that the iPhone is older than
-    /// iOS 27 and has no such automation, or that the automation is on already.
+    /// The first press on this page didn't say that it was one. Unless it is the Wake Mac that comes with the code, that means
+    /// that the iPhone is older than iOS 27 and has no such automation, or that the automation is on already.
     private var saidNothing: Bool { controller.lastPhoneAutomation != automationBefore }
 
     /// The star is the answer to the press, and what to do on the iPhone comes at the same moment.
@@ -631,6 +623,7 @@ import YawnCore
         stars.insert(.phone)
         cameBack()
         automationBefore = controller.lastPhoneAutomation
+        showsList = true
         show(.automate, after: PhoneWords.works)
     }
 
@@ -640,7 +633,7 @@ import YawnCore
         sentTo = nil
         if page != .password { cameBack() }     // after macOS's window that already happened, see `AroundPassword`
         announce(words)
-        let page = page, isLast = page != .phone || phonePart == .find || phonePart == .automate || isNew && saidNothing
+        let page = page, isLast = page != .phone || phonePart == .find || phonePart == .automate || !usesCode && saidNothing
         if least == .zero { stars.insert(page) }
         work.append(Task { [weak self, pace, entered] in
             try? await Task.sleep(until: entered + least)

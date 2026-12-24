@@ -36,8 +36,7 @@ private final class Mac: @unchecked Sendable {
     }
 }
 
-private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut.Place.key, OwnShortcut.Place.pass]
-    .joined(separator: "\n") + "\n" + OwnShortcut.Place.times.joined(separator: "|")
+private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut.Place.key, OwnShortcut.Place.pass].joined(separator: "\n")
 
 @Suite final class OwnShortcutTests {
     private let folder: URL, temporary: URL, mac = Mac(), store = MemoryStore(), link: PhoneLink, own: OwnShortcut
@@ -51,7 +50,7 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
         let file = folder.appending(path: "template.xml")
         try Data(template.utf8).write(to: file)
         link = try PhoneLink(relay: URL(string: "https://relay.example")!, pairingFolder: folder, supportFolder: folder, store: store, next: MemoryStore())
-        own = OwnShortcut(link, template: file, parent: temporary, now: { Date(timeIntervalSince1970: 1_800_000_500) },
+        own = OwnShortcut(link, template: file, parent: temporary,
                           run: { [mac] in await mac.run($0, $1) }, open: { [mac] in await mac.open($0) })
     }
     deinit { try? FileManager.default.removeItem(at: folder) }
@@ -60,7 +59,7 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
         try await link.makeKeys()
         let secrets = try #require(store.load())
         #expect(try await !own.add())
-        #expect(mac.unsigned == "https://relay.example/send?region=\n\(secrets.key)\n\(secrets.pass)\n1800000|1800001")
+        #expect(mac.unsigned == "https://relay.example/send?region=\n\(secrets.key)\n\(secrets.pass)")
         #expect(mac.rights == [0o600, 0o700])
         let sign = try #require(mac.calls.first { $0[0] == "sign" })
         #expect(Array(sign[1...2]) == ["--mode", "people-who-know-me"], "anyone would send the key to Apple")
@@ -86,7 +85,7 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
         let file = try await own.file()
         #expect(mac.opened.isEmpty && mac.calls.map { $0[0] } == ["sign"])
         #expect(file.lastPathComponent == "Wake Mac.shortcut", "that is its name on the iPhone")
-        #expect(mac.unsigned.contains(secrets.key) && mac.unsigned.hasSuffix("1800000|1800001"), "as new as the time it was made")
+        #expect(mac.unsigned.contains(secrets.key))
         let rights = { try FileManager.default.attributesOfItem(atPath: $0)[.posixPermissions] as? Int }
         #expect(try rights(file.path) == 0o600 && rights(file.deletingLastPathComponent().path) == 0o700)
         #expect(!mac.calls.joined().contains { $0.contains(secrets.key) || $0.contains(secrets.pass) })
@@ -148,10 +147,10 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
     @Test func onlyAPlainAddressGetsIn() throws {
         let key = String(repeating: "a", count: 64), pass = String(repeating: "b", count: 64)
         func fill(_ address: String, key: String, template text: String = template) throws -> String {
-            try OwnShortcut.fill(text, with: (address, key, pass), at: Date())
+            try OwnShortcut.fill(text, with: (address, key, pass))
         }
         for good in ["https://a.example", "https://a.example:8443", "https://localhost", "https://a-much-longer-name.of-ones-own.server.example"] {
-            #expect(try fill(good, key: key).hasPrefix(good + "/send?region=\n\(key)\n\(pass)\n"))
+            #expect(try fill(good, key: key).hasPrefix(good + "/send?region=\n\(key)\n\(pass)"))
         }
         for bad in ["http://a.example", "https://", "https://a.example/", "https://a.example/x", "https://a.example?x", "https://me@a.example",
                     "https://a..example", "https://a.example</string>", "https://a.example&amp;", "https://a.example\n", " https://a.example",
@@ -161,7 +160,7 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
         for bad in [String(repeating: "a", count: 63), String(repeating: "A", count: 64), String(repeating: "<", count: 64)] {
             #expect(throws: OwnShortcut.Problem.self) { try fill("https://a.example", key: bad) }
         }
-        for place in [OwnShortcut.Place.key, OwnShortcut.Place.pass, OwnShortcut.Place.address] + OwnShortcut.Place.times {
+        for place in [OwnShortcut.Place.key, OwnShortcut.Place.pass, OwnShortcut.Place.address] {
             #expect(throws: OwnShortcut.Problem.self) { try fill("https://a.example", key: key, template: template.replacing(place, with: "")) }
         }
     }
@@ -186,10 +185,10 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
                 spec = importlib.util.spec_from_file_location("make", sys.argv[1])
                 make = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(make)
-                inside = {"url": sys.argv[3], "key": sys.argv[4], "pass": sys.argv[5], "until": ["1800000", "1800001"]}
+                inside = {"url": sys.argv[3], "key": sys.argv[4], "pass": sys.argv[5]}
                 open(sys.argv[2], "wb").write(plistlib.dumps(make.wake_mac("Wake Mac", inside)))
                 """, script.path, wanted.path, address, key, pass])
-            let filled = try OwnShortcut.fill(String(contentsOf: made, encoding: .utf8), with: (address, key, pass), at: Date(timeIntervalSince1970: 1_800_000_500))
+            let filled = try OwnShortcut.fill(String(contentsOf: made, encoding: .utf8), with: (address, key, pass))
             let ours = try PropertyListSerialization.propertyList(from: Data(filled.utf8), format: nil) as? NSDictionary
             let theirs = try PropertyListSerialization.propertyList(from: Data(contentsOf: wanted), format: nil) as? NSDictionary
             #expect(ours != nil && ours == theirs)

@@ -4,7 +4,7 @@ import Foundation
 
 public enum PhoneEvent: Equatable, Sendable {
     /// The iPhone ran "Wake Mac". Only sent after the proof was checked. `byHand` is false for its automation, and for
-    /// every press that doesn't say, because only a new Wake Mac on iOS 27 or newer does.
+    /// every press that doesn't say, because only the one with the key inside does, on iOS 27 or newer.
     case wake(Date, byHand: Bool = false)
     /// Whether the server can reach this Mac right now.
     case connected(Bool)
@@ -17,6 +17,8 @@ public struct PhoneReply: Codable, Equatable, Sendable {
     public var charging: Bool
     public var agents: [AgentKind]
     public var lastSleep: SleepReason?
+    /// Only there when true: this is the first press by hand since Wake Mac was made. The iPhone then opens its list of automations.
+    public var first: Bool?
     public init(battery: Int, charging: Bool, agents: [AgentKind], lastSleep: SleepReason?) {
         self.battery = battery; self.charging = charging; self.agents = agents; self.lastSleep = lastSleep
     }

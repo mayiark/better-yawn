@@ -239,6 +239,46 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.lastAutomation == (byHand ? nil : w.clock.now))
     }
 
+    /// The iPhone opens its list of automations after the first press by hand, and only then.
+    @Test func onlyTheFirstPressByHandIsCalledTheFirst() async throws {
+        let w = await World(), ask = try #require(w.phone.ask)
+        func first(byHand: Bool = true) async -> Bool? {
+            await w.wait(1)
+            return await ask(.wake(w.clock.now, byHand: byHand)).first
+        }
+        #expect(await first() == nil && !w.yawn.lastWasFirst, "no new Wake Mac was made")
+        for _ in 0..<2 {        // setting it up again starts anew
+            w.yawn.madeWakeMac()
+            #expect(await first(byHand: false) == nil, "the automation or an older iPhone")
+            #expect(await first() == true && w.yawn.lastWasFirst)
+            #expect(await first(byHand: false) == nil && w.yawn.lastWasFirst)
+            #expect(await first() == nil && !w.yawn.lastWasFirst)
+        }
+    }
+
+    /// Wake Mac may be pressed days after it was made.
+    @Test func theFirstPressSurvivesARestart() async throws {
+        let w = await World()
+        w.yawn.madeWakeMac()
+        for isFirst in [true, false] {
+            let later = await World(file: w.file, clock: w.clock)
+            await later.wait(1)
+            #expect(await later.phone.ask?(.wake(later.clock.now, byHand: true)).first == (isFirst ? true : nil))
+        }
+    }
+
+    /// The news of a press and the question for its answer come separately, in any order. Two quick presses too.
+    @Test(arguments: [true, false]) func theFirstPressStaysTheFirst(newsComesFirst: Bool) async throws {
+        let w = await World(), ask = try #require(w.phone.ask)
+        w.yawn.madeWakeMac()
+        let one = PhoneEvent.wake(w.clock.now, byHand: true), two = PhoneEvent.wake(w.clock.now + 0.3, byHand: true)
+        if newsComesFirst { w.phone.input.yield(one); w.phone.input.yield(two); await w.settle() }
+        #expect(await ask(one).first == true)
+        #expect(await ask(two).first == nil)
+        if !newsComesFirst { w.phone.input.yield(one); w.phone.input.yield(two); await w.settle() }
+        #expect(!w.yawn.lastWasFirst)
+    }
+
     @Test(arguments: [true, false]) func wakesWithoutTheAgentsSwitch(low: Bool) async {
         let w = await World()
         w.yawn.settings.enabled = false

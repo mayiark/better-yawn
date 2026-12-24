@@ -16,7 +16,7 @@ public final class OwnShortcut: Sendable {
     static let name = "Wake Mac"
     static let prefix = "yawn-wake-mac."
 
-    private let link: PhoneLink, template: URL, parent: URL, now: @Sendable () -> Date, run: Run
+    private let link: PhoneLink, template: URL, parent: URL, run: Run
     private let open: @Sendable (URL) async -> Bool
     /// The Wake Macs that were there before this one was opened. Nil if nobody knows.
     private let before = OSAllocatedUnfairLock<Set<String>?>(initialState: nil)
@@ -26,9 +26,8 @@ public final class OwnShortcut: Sendable {
         self.init(link, template: template, parent: FileManager.default.temporaryDirectory, run: Self.program("/usr/bin/shortcuts"), open: open)
     }
 
-    init(_ link: PhoneLink, template: URL, parent: URL, now: @escaping @Sendable () -> Date = { Date() }, run: @escaping Run,
-         open: @escaping @Sendable (URL) async -> Bool) {
-        (self.link, self.template, self.parent, self.now, self.run, self.open) = (link, template, parent, now, run, open)
+    init(_ link: PhoneLink, template: URL, parent: URL, run: @escaping Run, open: @escaping @Sendable (URL) async -> Bool) {
+        (self.link, self.template, self.parent, self.run, self.open) = (link, template, parent, run, open)
     }
 
     /// Needs the keys, see `PhoneLink.makeKeys`. Answers whether there may be a Wake Mac already. If the new one replaces it,
@@ -44,11 +43,10 @@ public final class OwnShortcut: Sendable {
         return old?.isEmpty != true
     }
 
-    /// Always a new one, because Wake Mac only opens the automations after a press for a while after it was made. Whoever asks
-    /// for it has to `delete` it.
+    /// Whoever asks for it has to `delete` it.
     public func file() async throws -> URL {
         clean()
-        let text = try Self.fill(String(contentsOf: template, encoding: .utf8), with: try await link.inside(), at: now())
+        let text = try Self.fill(String(contentsOf: template, encoding: .utf8), with: try await link.inside())
         let folder = try newFolder()
         do {
             let file = try await sign(text, in: folder)
@@ -118,22 +116,18 @@ public final class OwnShortcut: Sendable {
         static let address = "https://yawn-server.invalid"
         static let key = "yawn-key-".padding(toLength: 64, withPad: "x", startingAt: 0)
         static let pass = "yawn-pass-".padding(toLength: 64, withPad: "x", startingAt: 0)
-        static let times = ["yawn-time-1", "yawn-time-2"]
     }
 
-    /// `date` is when it was made: for the next 17 to 33 minutes it counts as new. Then a press
-    /// opens the iPhone's automations and tells Yawn that it was one, both from iOS 27 on.
-    static func fill(_ template: String, with inside: (address: String, key: String, pass: String), at date: Date) throws -> String {
+    static func fill(_ template: String, with inside: (address: String, key: String, pass: String)) throws -> String {
         // Nothing else may get into the shortcut, whoever chose the server.
         guard inside.address.count <= 200, inside.address.wholeMatch(of: /https:\/\/[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*(:[0-9]{1,5})?/) != nil else {
             throw Problem.address
         }
-        let secret = /[0-9a-f]{64}/, new = Int(date.timeIntervalSince1970) / 1000
+        let secret = /[0-9a-f]{64}/
         guard inside.key.wholeMatch(of: secret) != nil, inside.pass.wholeMatch(of: secret) != nil else { throw Problem.template }
         var text = template
         // The address last, because only that one could hold words like these itself.
-        for (place, real) in [(Place.key, inside.key), (Place.pass, inside.pass), (Place.times[0], "\(new)"), (Place.times[1], "\(new + 1)"),
-                              (Place.address, inside.address)] {
+        for (place, real) in [(Place.key, inside.key), (Place.pass, inside.pass), (Place.address, inside.address)] {
             guard text.contains(place) else { throw Problem.template }
             text = text.replacing(place, with: real)
         }

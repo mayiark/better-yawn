@@ -1125,6 +1125,11 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
         phone.press(byHand: true)
         #expect(await w.until { flow.phonePart == .automate })
+        // Now the iPhone shows a pop-up instead of its automations, so this page says how to get there.
+        phone.press(byHand: true)
+        #expect(await w.until { flow.phonePart == .find })
+        flow.next()
+        #expect(flow.phonePart == .automate)
         for _ in 0..<3 { phone.press(byHand: true) }
         try? await Task.sleep(for: .milliseconds(100))
         #expect(flow.page == .phone && flow.phonePart == .automate && !flow.movesOn)
@@ -1134,7 +1139,29 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
-    /// Its Wake Mac is new, but doesn't say that it was pressed, because there is no automation to turn on.
+    /// iCloud takes its time, so the user closes setup and comes back, maybe days later. The first press still opens the
+    /// iPhone's automations.
+    @Test func comingBackBeforeThePressLeadsToTheSwitchToo() async {
+        let (w, phone, own) = await withOwn()
+        let pace = SetupFlow.Pace(look: .zero, done: .milliseconds(20)), first = SetupFlow(controller: w.app, pace: pace)
+        first.start(at: .phone)
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
+        own.isAdded = true
+        #expect(await w.until { first.phonePart == .press })
+        first.close()
+        let flow = SetupFlow(controller: w.app, pace: pace)
+        flow.start(at: .phone)
+        #expect(flow.phonePart == .press)
+        #expect(await w.until { w.needsYou(.phone) })
+        var parts: Set<SetupFlow.PhonePart> = []
+        phone.press(byHand: true)
+        #expect(await w.until { parts.insert(flow.phonePart); return parts.count == 2 })
+        #expect(parts == [.press, .automate] && own.opened == 1)
+        flow.close()
+        await w.end()
+    }
+
+    /// Its Wake Mac doesn't say that it was pressed, because there is no automation to turn on.
     @Test func beforeIOS27SetupDoesNotAskForTheSwitch() async {
         let (w, phone, own) = await withOwn()
         let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)))

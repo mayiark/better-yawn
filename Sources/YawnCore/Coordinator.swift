@@ -42,6 +42,12 @@ public struct SystemClock: TimeKeeping {
     /// When the iPhone last did that without a press, as far as it says.
     public private(set) var lastAutomation: Date?
 
+    /// A new Wake Mac was made. The next press by hand is its first one, and opens the list of automations on the iPhone.
+    public func madeWakeMac() { saved.awaitsFirstPress = true }
+    @ObservationIgnored private var firstPress: Date?
+    /// Whether the last press by hand was such a first one.
+    public private(set) var lastWasFirst = false
+
     /// Whether setup made the iPhone's first keys. Until a press arrives, they are only good for setting it up.
     public var madePhoneKeys: Bool {
         get { saved.madePhoneKeys }
@@ -324,7 +330,9 @@ public struct SystemClock: TimeKeeping {
         switch event {
         case .wake(let date, let byHand):
             phoneUsed(at: date)
-            if !byHand { lastAutomation = date }
+            if !byHand { lastAutomation = date; return }
+            if saved.awaitsFirstPress { saved.awaitsFirstPress = false; firstPress = date }
+            lastWasFirst = date == firstPress       // the same press may come twice, see `phoneUsed`
         case .connected(let online): connectionChanged(online)
         }
     }
@@ -386,6 +394,7 @@ public struct SystemClock: TimeKeeping {
         // A press may wake an open Mac for a few seconds only. It stays awake by itself if the screen turned on since it slept.
         let inUse = mac != nil && mac?.lidClosedSince == nil && lastSlept.map { (screenOn ?? -.infinity) > $0 } ?? true
         reply.awake = inUse || (decision.isHold && held && failingSince == nil)
+        if case .wake(let date, byHand: true) = event, date == firstPress { reply.first = true }
         return reply
     }
 
@@ -682,6 +691,7 @@ public struct SystemClock: TimeKeeping {
         var asleep = 0.0
         var heardFromPhone = false
         var madePhoneKeys = false
+        var awaitsFirstPress = false
         /// When the iPhone was last used.
         var pressed: Date?
         var loginItemWasSet = false
@@ -703,6 +713,7 @@ public struct SystemClock: TimeKeeping {
             asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false
             madePhoneKeys = (try? saved.decode(Bool.self, forKey: .madePhoneKeys)) ?? false
+            awaitsFirstPress = (try? saved.decode(Bool.self, forKey: .awaitsFirstPress)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
             setupWasBegun = (try? saved.decode(Bool.self, forKey: .setupWasBegun)) ?? false
             if saved.contains(.lastShared) { lastShared = (try? saved.decode(Int.self, forKey: .lastShared)) ?? Self.unknownDay }

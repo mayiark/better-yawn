@@ -64,7 +64,7 @@ same "icon sizes" "$(find "$work/icon.iconset" -name '*.png' 2>/dev/null | wc -l
 shortcut="$contents/Resources/Wake Mac.xml"
 plutil -lint -s "$shortcut" >/dev/null 2>&1 && grep -q WFWorkflowActions "$shortcut" && good "Wake Mac is well formed" || bad "Wake Mac isn't well formed"
 missing=
-for word in https://yawn-server.invalid "$(printf 'yawn-key-%055d' 0 | tr 0 x)" "$(printf 'yawn-pass-%054d' 0 | tr 0 x)" yawn-time-1 yawn-time-2; do
+for word in https://yawn-server.invalid "$(printf 'yawn-key-%055d' 0 | tr 0 x)" "$(printf 'yawn-pass-%054d' 0 | tr 0 x)"; do
     grep -qF -- "$word" "$shortcut" 2>/dev/null || missing="$missing $word"
 done
 [ -z "$missing" ] && good "Wake Mac has every place that Yawn fills in" || bad "Wake Mac has no place for$missing"

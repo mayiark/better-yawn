@@ -29,9 +29,9 @@ import YawnCore
 
     @Test func everyAddressItTakesFitsIntoTheShortcut() throws {
         let place = OwnShortcut.Place.self, secret = String(repeating: "a", count: 64)
-        let template = ([place.address, place.key, place.pass] + place.times).joined(separator: "\n")
+        let template = [place.address, place.key, place.pass].joined(separator: "\n")
         let address = try #require(Server.address("yawn-relay.example.workers.dev/")).absoluteString
-        #expect(try OwnShortcut.fill(template, with: (address, secret, secret), at: Date()).hasPrefix(address + "\n"))
+        #expect(try OwnShortcut.fill(template, with: (address, secret, secret)).hasPrefix(address + "\n"))
     }
 
     @Test func onlyAYawnServerCounts() async throws {

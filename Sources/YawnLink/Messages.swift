@@ -26,7 +26,7 @@ struct Request: Decodable, Equatable {
 
     var text: String { "yawn1\n\(type.rawValue)\n\(ts)\n\(nonce)\n\(lane)" }
 
-    /// Whether a new Wake Mac says that the user pressed it. Then the second half of the nonce follows from the first, but only with the key.
+    /// Whether Wake Mac says that the user pressed it. Then the second half of the nonce follows from the first, but only with the key.
     func isByHand(key: String) -> Bool { Proof.same(String(nonce.suffix(16)), String(Proof.make(key, "yawn1-by-hand\n\(nonce.prefix(16))").prefix(16))) }
 }
 

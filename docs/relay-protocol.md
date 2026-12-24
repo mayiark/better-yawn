@@ -42,7 +42,7 @@ Compare proofs in constant time.
 `ts` is Unix time in whole seconds. `nonce` is 32 lowercase hex characters, new for every message.
 `lane` matches `[a-z0-9-]{1,32}`; the normal lane is `main`.
 
-While a Wake Mac made by the Mac app is new, about 17 to 33 minutes, it marks a press by hand, unless the iPhone's iOS is clearly older than 27: `nonce = h + first 16 characters of proof(K, "yawn1-by-hand\n" + h)`, where `h` is 16 random hex characters. In every other nonce all 32 are random: when the automation ran it, later, and in the shared Wake Mac. So setup doesn't take a press for the automation. Without the mark, a first press on a new one means that the iPhone has no such automation, and setup is done. The mark changes nothing else, and a nonce without it wakes the Mac just the same. The proof covers the nonce, so nobody can change this on the way. Without `K` nobody can make the mark. But the relay could tell the two apart if it tried all random numbers that the shortcut can choose from, because the others all come from one of them. It would only learn whether somebody pressed the button on iOS 27 or newer in that first half hour.
+A Wake Mac made by the Mac app marks every press by hand, unless the iPhone's iOS is clearly older than 27: `nonce = h + first 16 characters of proof(K, "yawn1-by-hand\n" + h)`, where `h` is 16 random hex characters. In every other nonce all 32 are random: when the automation ran it, on an older iOS, and in the shared Wake Mac. So setup doesn't take a press for the automation, and only the first marked press opens the iPhone's list of automations, see "The Mac's answer". Without the mark, a first press during setup means that the iPhone has no such automation, and setup is done. A nonce without the mark wakes the Mac just the same. The proof covers the nonce, so nobody can change this on the way. The random characters come from a hash with `K` in it. So without `K` nobody can make the mark, or tell a nonce with it from one without. On a Mac, this Wake Mac sends nothing.
 
 ## HTTP
 
@@ -95,6 +95,7 @@ Anything that arrives can wake a closed Mac. So after more than 100 useless arri
 
 A `wake` keeps the Mac awake for the usual time, or starts that time again if it was awake already.
 `body` is a JSON string with only: `awake` (bool, false if a limit like a low battery sends the Mac back to sleep), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown). More reasons may be added, so ignore one you don't know.
+It also has `first` (true) in the answer to the first press with the mark since the Mac app made a Wake Mac. The shortcut then opens the iPhone's list of automations, where the switch is, instead of the pop-up. Every later answer leaves it out, except when the relay asks for the same one again. The Mac remembers this, so no time limit is needed. If the first answer gets lost, setup on the Mac says how to get to the list as soon as the next press arrives. The relay can read it, so it learns that somebody has just set up an iPhone with iOS 27 or newer.
 
 ## What the server stores and sees
 
