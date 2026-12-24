@@ -241,6 +241,9 @@ import YawnCore
         return nil
     }
 
+    /// Whether this visit is at the page for these agents, or still comes to it.
+    func connects(_ agents: [AgentKind]) -> Bool { !isPhoneAgain && page != .phone && agents.allSatisfy(wanted.map(\.agent).contains) }
+
     // MARK: - What the buttons do
 
     /// The button on the first screen.

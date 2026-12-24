@@ -64,15 +64,17 @@ public struct YawnKeys: Scene {
     /// For the pretend version. Everybody else gets there through setup.
     public static func showLastPage(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false, lastPage: true) }
 
-    /// The last page may still be open when the user goes to Settings and sets up the iPhone there.
-    static func isInTheWay(_ flow: SetupFlow?, phoneAgain: Bool) -> Bool {
-        flow.map { $0.page == .finish && (phoneAgain || !isUnfinished($0)) } ?? false
+    /// The last page may still be open when the user goes to Settings and sets up the iPhone there. And the iPhone's page when they
+    /// want to connect an agent again.
+    static func isInTheWay(_ flow: SetupFlow?, phoneAgain: Bool, only: [AgentKind]? = nil) -> Bool {
+        guard let flow else { return false }
+        return flow.page == .finish ? phoneAgain || !isUnfinished(flow) : only.map { !flow.connects($0) } ?? false
     }
 
-    /// `phoneAgain` opens only the iPhone's page. One setup window is enough, so the one that is already open stays, except
-    /// for its last page.
+    /// `phoneAgain` opens only the iPhone's page. One setup window is enough, so the one that is already open stays, unless it
+    /// `isInTheWay`.
     static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool, lastPage: Bool = false, only: [AgentKind]? = nil, again: Bool = false) {
-        if isInTheWay(flow, phoneAgain: phoneAgain) { setup?.window.close() }
+        if isInTheWay(flow, phoneAgain: phoneAgain, only: only) { setup?.window.close() }
         if setup == nil {
             let flow = SetupFlow(controller: controller, phoneAgain: phoneAgain, only: only)
             // Coming back to finish: the welcome was already read.

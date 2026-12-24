@@ -313,6 +313,24 @@ import YawnCore
         play.window.close()
     }
 
+    /// Claude Code was reset while the iPhone's page is still open somewhere. That page never comes to the agents, so "Connect again" would
+    /// only bring it to the front.
+    @Test func theIPhonesPageMakesRoomForConnectAgain() async throws {
+        for fromSettings in [true, false] {
+            let fake = atThePhone(), flow = SetupFlow(controller: fake, pace: quick, phoneAgain: fromSettings)
+            flow.start()
+            #expect(flow.page == .phone && YawnWindows.isInTheWay(flow, phoneAgain: false, only: [.claude]))
+            #expect(!YawnWindows.isInTheWay(flow, phoneAgain: false), "the menu leads back to it")
+            flow.close()
+        }
+        // This one is about the agents already, but maybe not about all of them.
+        let flow = SetupFlow(controller: FakeController(steps: [.keepAwake: .done, .codex: .needsYou("Trust all")]), pace: quick, only: [.codex])
+        flow.start()
+        #expect(flow.page == .agents && !YawnWindows.isInTheWay(flow, phoneAgain: false, only: [.codex]))
+        #expect(YawnWindows.isInTheWay(flow, phoneAgain: false, only: [.claude]))
+        flow.close()
+    }
+
     /// "Yawn is ready" is still open, and in Settings the user clicks "Set up" beside the iPhone. A page that isn't done stays.
     @Test func theLastPageMakesRoomForTheIPhone() async throws {
         let play = Play(FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done]), quick)
