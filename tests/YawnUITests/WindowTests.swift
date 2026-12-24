@@ -98,6 +98,7 @@ import YawnCore
             ("airdrop-slow", flow(.airDrop, .phone, [:], isSlow: true)),
             ("chatgpt", flow(.agent, .agents, [.codex: .needsYou("In ChatGPT’s settings, choose Hooks, then Yawn, and click “Trust all”.")])),
             ("terminal", flow(.agent, .agents, [.codex: .needsYou("Run codex in Terminal and choose “Trust all and continue”. If it counts more than 9, some aren’t from Yawn.")])),
+            ("terminal-slow", flow(.agent, .agents, [.codex: .needsYou("Run codex in Terminal and choose “Trust all and continue”. If it counts more than 9, some aren’t from Yawn.")], isSlow: true)),
             ("browser", flow(.browser, .agents, [.claude: .notNeeded, .codex: .notNeeded])),
         ]
     }
@@ -189,6 +190,32 @@ import YawnCore
         #expect(flow.sentTo == nil)
         flow.close()
     }
+
+    /// Whoever signs in to ChatGPT first lands somewhere else, and only the small window is left of Yawn.
+    @Test func theSettingsCanBeOpenedAgain() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .notNeeded])
+        fake.delay = .milliseconds(1)
+        fake.results = [.codex: [.needsYou("Trust all")], .phone: [.needsYou("")]]
+        var pace = quick
+        pace.reopen = .milliseconds(60)
+        let flow = SetupFlow(controller: fake, pace: pace)
+        flow.start()
+        try await wait { flow.request != nil }
+        #expect(!flow.isSlow)
+        flow.openCodex()
+        #expect(!flow.isSlow)
+        try await wait { flow.isSlow }
+        #expect(words(flow).contains(PhoneWords.openAgain) && flow.sentTo == .agent)
+        flow.openCodex()
+        #expect(!flow.isSlow && flow.sentTo == .agent && fake.helped == [.codex, .codex])
+        try await wait { flow.isSlow }
+        fake.steps[.codex] = .done
+        try await wait { flow.page == .phone }
+        flow.close()
+        #expect(!flow.isSlow)
+    }
+
+    private func words(_ flow: SetupFlow) -> [String] { Accessible.elements(SmallSetup(flow: flow, settled: true)).map(\.label) }
 
     @Test func approvingAndInstalling() async throws {
         let fake = FakeController(steps: [.keepAwake: .done, .claude: .done])

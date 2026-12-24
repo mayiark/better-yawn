@@ -256,7 +256,7 @@ struct SmallSetup: View {
             drawing
             HStack(spacing: 14) {
                 if hasNext { Button("Next") { flow.next() }.buttonStyle(FatButton(height: 40, side: 18, size: 15)).fixedSize() }
-                if isAdding, flow.isSlow, !flow.movesOn { Button(PhoneWords.openAgain, action: flow.addShortcut).buttonStyle(QuietButton(size: 14)).fixedSize() }
+                if let openAgain, flow.isSlow, !flow.movesOn { Button(PhoneWords.openAgain, action: openAgain).buttonStyle(QuietButton(size: 14)).fixedSize() }
                 Button(flow.isPhoneAgain ? "Close" : "Not now") { flow.skip() }.buttonStyle(QuietButton(size: 14)).fixedSize()
             }
             .environment(\.textScale, 1)        // three of them have to fit
@@ -271,6 +271,13 @@ struct SmallSetup: View {
         .onAppear { titleFocused = true }
     }
 
+    private var openAgain: (() -> Void)? {
+        switch flow.sentTo {
+        case .shortcuts: flow.addShortcut
+        case .agent: flow.openCodex
+        case .airDrop, .browser, nil: nil
+        }
+    }
     private var isAdding: Bool { flow.sentTo == .shortcuts }
     private var isAirDrop: Bool { flow.sentTo == .airDrop }
     private var hasNext: Bool { flow.phonePart == (isAdding ? .add : .send) && flow.hasNext }

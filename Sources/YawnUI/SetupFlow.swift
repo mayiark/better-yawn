@@ -38,7 +38,7 @@ import YawnCore
         var search = Duration.seconds(3)
         /// How often to try with one that just turned up. A big app may still be on its way to the Applications folder.
         var tries = 6
-        /// Someone who closed the window in Shortcuts can open it again after this.
+        /// Someone who closed the window in Shortcuts, ChatGPT or Terminal can open it again after this.
         var reopen = Duration.seconds(10)
         /// Without a press after this, the button that sends Wake Mac again gets bigger.
         var offer = Duration.seconds(20)
@@ -394,6 +394,14 @@ import YawnCore
     /// The button that opens ChatGPT or Terminal.
     func openCodex() {
         sentTo = .agent
+        isSlow = false
+        listening?.cancel()
+        // Whoever has to sign in there first never sees the settings, and a window is closed quickly.
+        listening = Task { [weak self, pace] in
+            try? await Task.sleep(for: pace.reopen)
+            guard let self, !Task.isCancelled, sentTo == .agent else { return }
+            isSlow = true
+        }
         controller.openHelp(for: .codex)
     }
 
