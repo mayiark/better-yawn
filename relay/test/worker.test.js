@@ -270,9 +270,9 @@ test("the object learns nothing about the sender", async () => {
     export class MacObject extends DurableObject { fetch(r) { return Response.json([[...r.headers], r.cf ?? null]); } }`;
   const { url } = await start("public", { spy });
   const press = { v: 1, type: "wake", ts: 1, nonce: "a".repeat(32), lane: "main", proof: "b".repeat(64) };
-  const response = await fetch(new URL("/send", url), { method: "POST", body: JSON.stringify({ ...press, name: "someone" }),
-    headers: { authorization: pass(1), "CF-Connecting-IP": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Forwarded-For": "192.0.2.1", "CF-IPCountry": "XX", "User-Agent": "someone" } });
-  const [headers, cf] = await response.json();
-  assert.deepEqual(headers, [["upgrade", "websocket"], ["yawn-press", JSON.stringify(press)]]);
-  assert.equal(cf, null);
+  const sender = { authorization: pass(1), "CF-Connecting-IP": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Forwarded-For": "192.0.2.1", "CF-IPCountry": "XX", "User-Agent": "someone" };
+  const response = await fetch(new URL("/send", url), { method: "POST", body: JSON.stringify({ ...press, name: "someone" }), headers: sender });
+  assert.deepEqual(await response.json(), [[["upgrade", "websocket"], ["yawn-press", JSON.stringify(press)]], null]);
+  // The Mac's own line goes another way.
+  assert.deepEqual(await (await fetch(new URL("/mac", url), { headers: sender })).json(), [[], null]);
 });
