@@ -1592,6 +1592,8 @@ private final class FakeApp: @unchecked Sendable {
     /// Only looks the call up, and never makes it.
     @Test func aMacOSWithoutTheCallOnlyMeansNo() {
         #expect(SleepKeepalive.find("DNSServiceSomethingThatIsGone") == nil)
+        let ends = ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001)
+        #expect(SleepKeepalive.request(ends, on: .main, gone: {}, call: nil) == nil)
         #expect(SleepKeepalive.find() != nil, "this macOS has it")
         #expect(180...240 ~= SleepKeepalive.seconds)
     }
