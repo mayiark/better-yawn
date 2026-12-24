@@ -41,7 +41,7 @@ import SwiftUI
         let e = eased(clamp(t)), open = clamp(t * 5)
         return Pillow(x: mix(start.x, end.x, e), y: mix(start.y, end.y, e) + 180 * sin(clamp(t) * .pi) * (1 - clamp(t)),
                       size: mix(first.size, 22, e), tilt: mix(first.tilt, 360, e), left: mix(first.left, 1, open), right: mix(first.right, 1, open),
-                      star: first.star, look: .init(x: first.look.x * (1 - e), y: first.look.y * (1 - e)))
+                      squash: first.squash * (1 - e), star: first.star, starTurn: first.starTurn * (1 - e), look: .init(x: first.look.x * (1 - e), y: first.look.y * (1 - e)))
     }
 
     private struct Pictures: View {

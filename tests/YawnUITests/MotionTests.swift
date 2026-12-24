@@ -45,6 +45,17 @@ import YawnCore
         }
     }
 
+    /// Its eyes follow the pointer to the button that ends setup, and nothing of that may jump as the window goes.
+    @Test func theFlightBeginsWithThePillowInTheWindow() {
+        let stage = Stage()
+        stage.show(.ready(phone: true), atOnce: true)
+        for i in 0..<200 { stage.advance(to: Date(timeIntervalSince1970: Double(i) / 60), mouse: CGPoint(x: 90, y: 440)) }
+        let pillow = stage.pillow, start = CGPoint(x: pillow.x, y: pillow.y), first = Flight.pillow(pillow, at: 0, from: start, to: .zero)
+        #expect(pillow.look.x < -1.3 && pillow.starTurn != 0 && pillow.squash != 0)
+        #expect(first.placement == pillow.placement && first.look == pillow.look && first.starTurn == pillow.starTurn && first.star == pillow.star)
+        #expect(Flight.pillow(pillow, at: 1, from: start, to: .zero).starTurn == 0)
+    }
+
     /// The window it flies in has to be big enough, also for a short way straight up. Nothing may be cut off.
     @Test(arguments: [CGPoint(x: 700, y: 1000), .init(x: 1500, y: 900), .init(x: 100, y: 700)]) func theFlightHasRoom(end: CGPoint) {
         for scene in [SetupPicture.ready(phone: true), .notConnected] {

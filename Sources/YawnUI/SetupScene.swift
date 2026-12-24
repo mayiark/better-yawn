@@ -96,7 +96,10 @@ struct SetupScene: View {
         .frame(width: Stage.size.width, height: Stage.size.height)
         .animation(reduceMotion ? .easeOut(duration: 0.2) : nil, value: moment)
         // The last page comes up from below even if it is the first one.
-        .onAppear { fill(stage, at: picture, atOnce: !picture.isReady) }
+        .onAppear {
+            fill(stage, at: picture, atOnce: !picture.isReady)
+            Stage.inWindow = stage
+        }
         .onChange(of: scheme) { stage.dark = scheme == .dark }
         .onChange(of: peek) { stage.peek(peek) }
         .onChange(of: moment) { old, new in
@@ -254,7 +257,17 @@ struct SetupScene: View {
          .macLine: 1, .phoneLine: 1, .menuBarLine: 1, .smallLid: 0.55]
     }
 
-    /// The pillow as it is once `scene` has settled. From there it flies to the menu bar.
+    /// The one on the screen.
+    static weak var inWindow: Stage?
+
+    /// The pillow as it is now. It flies to the menu bar from there, still looking at the button that was pressed.
+    var pillow: Pillow {
+        Pillow(x: self[.x], y: self[.y], size: self[.size], tilt: self[.tilt], left: eyes.left, right: eyes.right,
+               squash: self[.squash] - breath * 0.012, star: dark ? Brand.yellow : Brand.pink, starTurn: breath * 4,
+               look: .init(x: self[.lookX] + self[.followX], y: self[.lookY] + self[.followY]), shut: self[.shut], away: self[.away])
+    }
+
+    /// The pillow as it is once `scene` has settled.
     static func pillow(in scene: SetupPicture, textScale: Double, dark: Bool) -> Pillow {
         let places = places(scene, textScale)
         func place(_ part: Part) -> Double { places[part] ?? 0 }
@@ -387,9 +400,6 @@ struct SetupScene: View {
         return (self[.left] * blink, self[.right] * blink)
     }
 
-    /// Where the pillow is now.
-    var pillow: (x: Double, y: Double, size: Double) { (self[.x], self[.y], self[.size]) }
-
     /// How far the pillow and the password box still have to go, in points.
     var wayLeft: Double {
         [Part.x, .y, .size, .boxX, .boxY, .boxWidth].map { abs(self[$0] - target($0)) }.max() ?? 0
@@ -451,7 +461,7 @@ struct SetupScene: View {
 
     func draw(in c: GraphicsContext) {
         let spark = dark ? Brand.yellow : Brand.pink, ink = dark ? Color.white : .black
-        let t = still ? 0 : now, breath = breath, eyes = eyes
+        let t = still ? 0 : now, breath = breath
 
         let x = self[.x], y = self[.y], size = self[.size]
         let since = (now - burst) / 0.75, bursts = !still && since > 0 && since < 1
@@ -459,10 +469,12 @@ struct SetupScene: View {
         drawPasswordBox(in: c, t)
         drawCords(in: c, x, y, t, ink)
 
-        Pillow(x: x, y: y, size: size, tilt: self[.tilt], left: eyes.left, right: eyes.right,
-               squash: self[.squash] - breath * 0.012, star: spark,
-               starScale: bursts ? 1 + 0.22 * sin(since * .pi) : 1, starTurn: breath * 4 + (bursts ? since * 72 : 0),
-               look: .init(x: self[.lookX] + self[.followX], y: self[.lookY] + self[.followY]), shut: self[.shut], away: self[.away]).draw(in: c)
+        var pillow = pillow
+        if bursts {
+            pillow.starScale = 1 + 0.22 * sin(since * .pi)
+            pillow.starTurn += since * 72
+        }
+        pillow.draw(in: c)
         // Yawn looks over it.
         if self[.laptop] < 770 {
             Laptop(x: self[.laptopX], y: self[.laptop], open: self[.lid]).draw(in: c, code: link == nil && scene == .phone ? nil : code, codeScale: self[.code])
