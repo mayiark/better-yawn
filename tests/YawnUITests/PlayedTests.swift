@@ -239,4 +239,21 @@ import YawnCore
         #expect(play.window.level == (isSmall ? .floating : .normal))
         play.window.close()
     }
+
+    // MARK: - Going somewhere else
+
+    /// Yawn came to the front, and the user goes right back to the other app. Yawn only hears of that a little after the click,
+    /// and later on a busy Mac. The time is pretended, so a busy Mac can't change what happens here.
+    @Test(arguments: [false, true], [0.12, 0.7]) func aClickElsewhereIsRespected(isElsewhere: Bool, heardAfter: Double) async throws {
+        let window = Pretend(), front = InFront(window), clicked = 0.25
+        var time = 0.0
+        front.now = { time }
+        front.pause = { time += $0; await Task.yield() }
+        front.pressed = { _ in time >= clicked }
+        front.isActive = { !isElsewhere || time < clicked + heardAfter }
+        front.screen = { [ScreenWindow(number: 7, pid: 1, frame: .init(x: 0, y: 0, width: 900, height: 700))] }
+        front.bring()
+        try await wait("settled") { window.level == .normal }
+        #expect(window.isBehind == isElsewhere && window.came == (isElsewhere ? 1 : 2))
+    }
 }

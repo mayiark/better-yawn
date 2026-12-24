@@ -25,10 +25,14 @@ enum Pressed {
     init(_ window: NSWindow) { self.window = window }
 
     static let moment = 1.2
+    /// Where the user is. Tests have their own.
+    var pressed: (Double) -> Bool = { Pressed.since($0) }
+    var isActive = { NSApp.isActive }, screen = { ScreenWindow.all() }
+    var now = { ProcessInfo.processInfo.systemUptime }, pause: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
 
     func bring() {
         settling?.cancel()
-        let start = ProcessInfo.processInfo.systemUptime
+        let start = now()
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.level = .floating
         window.orderFrontRegardless()
@@ -36,12 +40,20 @@ enum Pressed {
         window.makeKey()        // without ordering, which could put it behind the active app's window
         settling = Task { [weak self] in
             var asked = 0
-            while ProcessInfo.processInfo.systemUptime - start < Self.moment {
-                try? await Task.sleep(for: .seconds(0.1))
-                guard !Task.isCancelled, let self else { return }
-                if Pressed.since(start) { break }
+            while let self, now() - start < Self.moment {
+                await pause(0.1)
+                guard !Task.isCancelled else { return }
+                if pressed(start) {
+                    // Yawn hears a little later than the click that another app is in front now, or that Yawn is. On a busy
+                    // Mac that takes longer. If the click was in Yawn, it stays where it is meanwhile.
+                    await pause(0.2)
+                    let heard = now() + 0.8
+                    while isActive(), now() < heard, !Task.isCancelled { await pause(0.1) }
+                    guard !Task.isCancelled else { return }
+                    break
+                }
                 asked += 1
-                if !NSApp.isActive, asked % 3 == 0 { NSApp.activate() } else if NSApp.isActive, !window.isKeyWindow, NSApp.keyWindow == nil { window.makeKey() }
+                if !isActive(), asked % 3 == 0 { NSApp.activate() } else if isActive(), !window.isKeyWindow, NSApp.keyWindow == nil { window.makeKey() }
             }
             self?.settle(start)
         }
@@ -59,11 +71,11 @@ enum Pressed {
 
     private func settle(_ start: Double) {
         guard window.isVisible else { return window.level = level }
-        let other = ScreenWindow.all().first { $0.level == 0 && $0.pid != getpid() }
+        let other = screen().first { $0.level == 0 && $0.pid != getpid() }
         window.level = level
         guard level == .normal else { return }
         // Someone who went to another app in this moment wants to see that one.
-        if Pressed.since(start), !NSApp.isActive, let other { window.order(.below, relativeTo: other.number) } else { window.orderFrontRegardless() }
+        if pressed(start), !isActive(), let other { window.order(.below, relativeTo: other.number) } else { window.orderFrontRegardless() }
     }
 }
 
