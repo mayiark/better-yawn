@@ -65,6 +65,20 @@ test("the font has every letter the page shows in it", async () => {
   const missing = [...new Set(shown + later)].filter((letter) => letter !== "\n" && !has.has(letter));
   assert.deepEqual(missing, [], "add these to website/make-font.sh and run it");
 });
+// Safari enlarges letters sized by the window twice. Chrome gives both the same number.
+test("an enlarged page stays inside the window, in Safari too", async () => {
+  const html = await (await fetch(url + "/")).text();
+  const code = /function findZoom\(\) \{[^]*?\n\}/.exec(html)[0];
+  for (const [width, fontSize, zoom] of [["1440px", "1440px", 1], ["1152px", "1440px", 1.25], ["822.857px", "1440px", 1.75], ["720px", "1440px", 2]]) {
+    let set;
+    const body = { appendChild: (e) => e, style: { setProperty: (name, value) => { set = [name, value]; } } };
+    Function("document", "getComputedStyle", `${code}; findZoom()`)({ body, createElement: () => ({ style: {}, remove() {} }) }, () => ({ width, fontSize }));
+    assert.deepEqual(set, ["--zoom", zoom]);
+  }
+  for (const [size] of html.matchAll(/font(?:-size)?: [^;}]*(?:v[wh]\b|--u\)|--word\))[^;}]*/g)) {
+    if (size !== "font-size: 100vw") assert.match(size, /--zoom/, size);
+  }
+});
 test("the install line keeps away from its button", async () => {
   const html = await (await fetch(url + "/")).text();
   assert.match(html, /\ncode \{\n  flex: 1;\n  padding-right: \.9em;/);
