@@ -54,6 +54,7 @@ extension ServerProblem {
         case .offline: "Your Mac isn’t connected to the internet."
         case .setupIsOpen: "Close the window “Set up Yawn” first."
         case .notSaved: "macOS didn’t let Yawn save this. Restart your Mac, then try again."
+        case .diskFull: DiskIsFull.text
         }
     }
 }

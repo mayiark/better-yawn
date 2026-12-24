@@ -86,6 +86,17 @@ import Testing
         #expect(files.areIntact())
     }
 
+    /// Downloading Yawn again wouldn't help then. No file may get longer here, which is what a full disk looks like to the script.
+    @Test func aFullDiskIsNotTheHelpersFault() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        try "old".write(toFile: files.helper, atomically: false, encoding: .utf8)
+        #expect(try run("trap '' XFSZ; ulimit -f 0; " + #require(script.install(hash: hash))) == 14)
+        #expect(try String(contentsOfFile: files.helper, encoding: .utf8) == "old", "the one that works stays")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: files.toolsFolder) == [HelperWire.installedLabel])
+        #expect(calls.last == "bootstrap", "it isn't stopped")
+    }
+
     @Test(arguments: ["changed", "link", "missing"])
     func anyOtherHelperIsRefused(how: String) throws {
         defer { clean() }

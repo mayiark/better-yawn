@@ -388,7 +388,7 @@ import YawnCore
         #expect(read(fake, Self.mine).contains(SettingsView.addAgain))
     }
 
-    @Test(arguments: [ServerProblem.notAnAddress, .noAnswer, .offline, .setupIsOpen, .notSaved]) func saysWhyNot(problem: ServerProblem) {
+    @Test(arguments: [ServerProblem.notAnAddress, .noAnswer, .offline, .setupIsOpen, .notSaved, .diskFull]) func saysWhyNot(problem: ServerProblem) {
         let fake = FakeController(steps: [.phone: .done])
         fake.ownServer = ""
         fake.phoneIsPaired = true

@@ -94,6 +94,26 @@ import YawnCore
         #expect(try link().ownServer == nil)
     }
 
+    /// Restarting the Mac wouldn't help then.
+    @Test func saysThatTheDiskIsFull() async throws {
+        struct Full: SecretStore {
+            let error: any Error
+            func load() throws -> Secrets? { nil }
+            func save(_ secrets: Secrets) throws { throw error }
+            func delete() throws { throw error }
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-server-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for error in [PhoneLinkError.cannotSave(ENOSPC), PhoneLinkError.cannotSave(EDQUOT), CocoaError(.fileWriteOutOfSpace), POSIXError(.ENOSPC)] as [any Error] {
+            let mac = try PhoneLink(relay: URL(string: "https://relay.invalid")!, pairingFolder: folder, supportFolder: folder, store: Full(error: error), next: Full(error: error))
+            await #expect(throws: DiskIsFull()) { try await mac.makeKeys() }
+            await #expect(throws: DiskIsFull()) { try await mac.use(Server.address("yawn.example.invalid")) }
+        }
+        let mac = try PhoneLink(relay: URL(string: "https://relay.invalid")!, pairingFolder: folder, supportFolder: folder,
+                                store: Full(error: PhoneLinkError.cannotSave(EIO)), next: Full(error: PhoneLinkError.cannotSave(EIO)))
+        await #expect(throws: PhoneLinkError.cannotSave(EIO)) { try await mac.makeKeys() }
+    }
+
     /// The disk is full, or something is in the way.
     @Test func keepsServerAndKeysIfItCannotBeSaved() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-server-\(UUID())")

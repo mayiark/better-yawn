@@ -945,11 +945,13 @@ struct NoPhone: PhoneLinking {
         guard running[.phone, default: 0] == 0, !phoneStepIsOpen, forgetting == nil else { return .setupIsOpen }
         phoneCheck?.cancel()
         phoneCheck = nil
-        let moving = Task { do { try await servers.use(server); return true } catch { return false } }
+        let moving = Task { () -> ServerProblem? in
+            do { try await servers.use(server); return nil } catch { return DiskIsFull.caused(error) ? .diskFull : .notSaved }
+        }
         forgetting = Task { _ = await moving.value }        // the iPhone step waits for this
-        let worked = await moving.value
+        let problem = await moving.value
         forgetting = nil
-        if worked {
+        if problem == nil {
             coordinator.forgetPhone()
             coordinator.madePhoneKeys = false
             (phoneShortcut, phoneIsTaken, keyIsMissing) = (nil, false, false)
@@ -957,7 +959,7 @@ struct NoPhone: PhoneLinking {
         }
         readPairing()
         await checkSteps()
-        return worked ? nil : .notSaved
+        return problem
     }
 
     /// Wake Mac was added in an earlier visit, and never pressed.

@@ -51,7 +51,7 @@ private struct Shortcut: ShortcutMaking {
 
 /// An iPhone link with two servers to choose from. Every other address is wrong.
 @MainActor private final class Phone: PhonePairing, ServerChoosing, @unchecked Sendable {
-    nonisolated(unsafe) var isPaired = false, ownServer: URL?, fails = false
+    nonisolated(unsafe) var isPaired = false, ownServer: URL?, failure: (any Error)?
     nonisolated static let own = URL(string: "https://yawn.example.invalid")!
     private nonisolated let feed = AsyncStream<PhoneEvent>.makeStream()
     nonisolated func press() { feed.continuation.yield(.wake(Date())) }
@@ -62,7 +62,7 @@ private struct Shortcut: ShortcutMaking {
         throw ServerProblem.noAnswer
     }
     nonisolated func use(_ server: URL?) async throws {
-        if fails { throw CocoaError(.fileWriteOutOfSpace) }
+        if let failure { throw failure }
         (ownServer, isPaired) = (server, false)
     }
 
@@ -109,9 +109,11 @@ private struct Shortcut: ShortcutMaking {
         let app = await setUp()
         #expect(await app.useServer("https://typo.example.invalid") == .noAnswer)
         #expect(app.phoneIsPaired && app.steps[.phone] == .done && app.ownServer == "" && phone.isPaired)
-        phone.fails = true
-        #expect(await app.useServer(Phone.own.absoluteString) == .notSaved)
-        #expect(app.phoneIsPaired && app.steps[.phone] == .done && app.ownServer == "" && phone.isPaired)
+        for (failure, problem) in [(CocoaError(.fileWriteUnknown), .notSaved), (DiskIsFull(), .diskFull)] as [(any Error, ServerProblem)] {
+            phone.failure = failure
+            #expect(await app.useServer(Phone.own.absoluteString) == problem)
+            #expect(app.phoneIsPaired && app.steps[.phone] == .done && app.ownServer == "" && phone.isPaired)
+        }
         #expect(await app.useServer("") == nil, "that is the one in use")
         #expect(app.phoneIsPaired && phone.isPaired)
         await end(app)

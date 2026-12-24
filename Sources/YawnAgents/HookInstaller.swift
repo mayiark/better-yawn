@@ -33,7 +33,7 @@ public enum HookError: LocalizedError, Equatable {
         case .hookProgramMissing: "Part of Yawn is missing. Download it again."
         case .codexTooOld: "Codex couldn't add Yawn. Update Codex, then try again."
         case .notAllowed(let path): "Yawn isn't allowed to change \((path as NSString).abbreviatingWithTildeInPath). Give yourself access to it, then try again."
-        case .diskFull: "Your disk is full. Make some space, then try again."
+        case .diskFull: DiskIsFull.text
         }
     }
 
@@ -520,7 +520,7 @@ public struct HookInstaller: HookInstalling {
             let code: CocoaError.Code = switch reason {
             case EACCES, EPERM: .fileWriteNoPermission
             case EROFS: .fileWriteVolumeReadOnly
-            case ENOSPC, EDQUOT: .fileWriteOutOfSpace
+            case _ where DiskIsFull.isReason(reason): .fileWriteOutOfSpace
             default: .fileWriteUnknown
             }
             return CocoaError(code, userInfo: [NSFilePathErrorKey: file.path])

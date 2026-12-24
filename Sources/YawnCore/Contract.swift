@@ -278,6 +278,7 @@ public enum ServerProblem: Error, Sendable {
     case setupIsOpen
     /// macOS didn't let Yawn save it, or take the old keys away.
     case notSaved
+    case diskFull
 }
 
 /// Why sleep is still off after the user turned it back on.

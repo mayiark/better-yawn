@@ -98,6 +98,7 @@ struct PasswordWindow: AdminRunning {
         case 11: .wrongHelper
         case 12: .macOSRefused
         case 13: .sleepStillOff
+        case 14: .diskFull
         default: .failed(code)
         }
     }
@@ -153,15 +154,16 @@ struct AdminScript {
         guard hash.count == 64, hash.allSatisfy({ "0123456789abcdef".contains($0) }) else { return nil }
         return clean("""
             \(start)
-            [ -e "$tools" ] || [ -L "$tools" ] || { mkdir -m 755 "$tools" && chown \(owner) "$tools"; }
+            [ -e "$tools" ] || [ -L "$tools" ] || { mkdir -m 755 "$tools" || exit 14; chown \(owner) "$tools"; }
             only_root "$tools"
             [ -f \(quoted(helperInApp)) ] || exit 11
             \(tidy)
-            work=$(mktemp -d "$tools/.yawn.XXXXXXXX")
+            work=$(mktemp -d "$tools/.yawn.XXXXXXXX") || exit 14
             trap 'rm -rf "$work"' EXIT
-            head -c 33554432 \(quoted(helperInApp)) > "$work/helper" || exit 11
+            head -c 33554432 \(quoted(helperInApp)) > /dev/null || exit 11
+            head -c 33554432 \(quoted(helperInApp)) > "$work/helper" || exit 14
             [ "$(shasum -a 256 < "$work/helper")" = "\(hash)  -" ] || exit 11
-            printf '%s\\n' \(quoted(plist)) > "$work/plist"
+            printf '%s\\n' \(quoted(plist)) > "$work/plist" || exit 14
             chown \(owner) "$work/helper" "$work/plist"
             chmod 755 "$work/helper"
             chmod 644 "$work/plist"

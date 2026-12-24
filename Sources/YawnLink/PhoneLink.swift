@@ -301,7 +301,12 @@ public final class PhoneLink: PhoneLinking {
     /// Runs one change at a time, away from the caller's thread: iCloud Drive can be slow.
     private func inOrder<Answer: Sendable>(_ work: @escaping @Sendable () throws -> Answer) async throws -> Answer {
         try await withCheckedThrowingContinuation { done in
-            queue.async { done.resume(with: Result(catching: work)) }
+            queue.async {
+                done.resume(with: Result(catching: work).mapError { error in
+                    if case PhoneLinkError.cannotSave(let reason) = error, DiskIsFull.isReason(reason) { return DiskIsFull() }
+                    return DiskIsFull.caused(error) ? DiskIsFull() : error
+                })
+            }
         }
     }
 
