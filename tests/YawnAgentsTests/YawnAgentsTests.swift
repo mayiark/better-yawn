@@ -1754,8 +1754,15 @@ extension SessionTracker {
         let box = try Sandbox(); defer { box.remove() }
         try box.installer.install(for: .codex)
         #expect(box.installer.status(of: .codex) == .needsTrust)
-        var proof = event("Stop", 0, .codex)
+        // One of Claude Code says nothing about Codex, nor does one from before.
+        var proof = event("Stop", 0, .claude)
         proof.time = Date().timeIntervalSince1970 + 1
+        try JSONEncoder().encode(proof).write(to: box.paths.events.appending(path: "claude.json"))
+        proof.agent = .codex
+        proof.time -= 1000
+        try JSONEncoder().encode(proof).write(to: box.paths.events.appending(path: "old.json"))
+        #expect(box.installer.status(of: .codex) == .needsTrust)
+        proof.time += 1000
         try JSONEncoder().encode(proof).write(to: box.paths.events.appending(path: "proof.json"))
         #expect(box.installer.status(of: .codex) == .installed)
     }
