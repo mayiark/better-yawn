@@ -101,6 +101,9 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
         #expect(look(asked + [event("PostToolBatch", 20, by: "one")], commandAt: 15).asked == nil, "that one went on, so it isn't")
         #expect(look(asked + [event("PostToolBatch", 20, by: "one")], commandAt: 25).asked == 10)
         #expect(look(asked + [event("SubagentStop", 20, by: "one")], commandAt: 25).asked == nil)
+        let subagent = [event("PostToolBatch", 5), event("PermissionRequest", 10, by: "one")]
+        #expect(look(subagent, commandAt: 15).asked == nil, "the chat only waits for its subagent")
+        #expect(look(subagent + [event("PostToolBatch", 12)], commandAt: 15).asked == 10, "it goes on beside it, so it may be the chat's own")
     }
 
     /// The user's own hook can send it back to work, and nothing says so before its next step. A closed Mac must not sleep until then.
