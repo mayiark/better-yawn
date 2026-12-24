@@ -1340,6 +1340,18 @@ extension SessionTracker {
         #expect(installer.status(of: .codex) == .installed)
     }
 
+    /// Every command of Codex 0.180.0 fails then, also one that only reads. Updating Codex doesn't help.
+    @Test(arguments: [true, false]) func aMistakeInCodexsSettingsIsNoOldCodex(mistake: Bool) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let text = mistake ? "model = gpt\n" : "model = \"gpt\"\n"
+        try Data(text.utf8).write(to: box.config)
+        let installer = HookInstaller(paths: box.paths, program: box.program) { arguments in
+            if mistake || arguments != ["features", "list"] { throw HookError.codexTooOld }
+        }
+        #expect(throws: mistake ? HookError.unreadable("config.toml") : .codexTooOld) { try installer.install(for: .codex) }
+        #expect(try String(contentsOf: box.config, encoding: .utf8) == text)
+    }
+
     @Test func stopsACodexThatHangs() throws {
         let box = try Sandbox(); defer { box.remove() }
         let codex = box.root.appending(path: "codex-hangs")

@@ -208,8 +208,14 @@ struct CodexPlugin: Sendable {
         try? files.removeItem(at: source)
         try writeSource()
         try? codex(["plugin", "marketplace", "remove", "yawn"])     // one from another place would be in the way
-        try codex(["plugin", "marketplace", "add", source.path])
-        try codex(["plugin", "add", Self.id])
+        do {
+            try codex(["plugin", "marketplace", "add", source.path])
+            try codex(["plugin", "add", Self.id])
+        } catch {
+            // Codex does nothing at all with a mistake in its settings, and a newer one wouldn't either.
+            if files.fileExists(atPath: config.path), (try? codex(["features", "list"])) == nil { throw HookError.unreadable(config.lastPathComponent) }
+            throw error
+        }
         guard isInstalled, isCurrent else { throw HookError.codexTooOld }
     }
 
