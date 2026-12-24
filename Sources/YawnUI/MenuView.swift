@@ -279,6 +279,6 @@ extension [AgentKind] {
 }
 
 extension String {
-    /// YawnCore writes plain apostrophes.
+    /// The other parts of Yawn write plain apostrophes.
     var curly: String { replacingOccurrences(of: "'", with: "’") }
 }

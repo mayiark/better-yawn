@@ -197,7 +197,7 @@ import YawnCore
         case .phone: [.phone]
         case .welcome, .sleep: []
         }
-        for step in steps { if case .failed(let text) = controller.steps[step] { return text } }
+        for step in steps { if case .failed(let text) = controller.steps[step] { return text.curly } }
         return nil
     }
 

@@ -46,6 +46,14 @@ import YawnCore
         for element in elements { #expect(element.frame.maxX < 335 && element.frame.maxY < 490, "\(element.label)") }
     }
 
+    /// The helper and the agents write plain apostrophes. The menu and Settings already change them.
+    @Test func whatWentWrongLooksLikeTheOtherWords() {
+        for (step, page) in [(SetupStep.keepAwake, SetupFlow.Page.password), (.claude, .agents), (.phone, .phone)] {
+            let flow = SetupFlow(controller: FakeController(steps: [step: .failed("Yawn's helper isn't answering.")]), page: page)
+            #expect(flow.problem == "Yawn’s helper isn’t answering.")
+        }
+    }
+
     /// Nothing may be sent before someone read that and pressed the button.
     @Test func theFirstScreenSaysWhatIsSent() throws {
         let fake = fake(), flow = SetupFlow(controller: fake, pace: quick)
