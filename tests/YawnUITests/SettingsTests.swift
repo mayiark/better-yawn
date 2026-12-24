@@ -118,13 +118,14 @@ import YawnCore
     /// They hold back the iPhone too, so they stay useful without the agents.
     @Test func theLimitsCountForAnyoneWhoKeepsTheMacAwake() {
         let fake = FakeController()
-        #expect(SettingsView(controller: fake).limitsCount)
+        func count() -> Bool? { Accessible.elements(SettingsView(controller: fake)).first { $0.label == "Battery drops to" }?.isOn }
+        #expect(count() == true)
         fake.settings.enabled = false
-        #expect(!SettingsView(controller: fake).limitsCount)
+        #expect(count() == false)
         fake.phoneIsPaired = true
-        #expect(SettingsView(controller: fake).limitsCount)
+        #expect(count() == true)
         fake.settings.wakesFromPhone = false
-        #expect(!SettingsView(controller: fake).limitsCount)
+        #expect(count() == false)
     }
 
     @Test(arguments: [PhoneTrouble.noServer, .network, .vpnOrCable, .helper, .macOS, .noKey]) func saysWhyAnIPhoneCannotWakeTheMac(trouble: PhoneTrouble) throws {
