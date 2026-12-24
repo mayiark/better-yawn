@@ -1914,6 +1914,15 @@ private extension HelperSleepBlocker {
         #expect(installer.calls == ["remove"])
     }
 
+    /// The one somebody most wants to be rid of.
+    @Test func aSilentHelperCanBeRemovedToo() async throws {
+        let installer = FakeInstaller(.ready), wake = FakeLink()
+        await link.set(error: .noAnswer)
+        await wake.set(error: .noAnswer)
+        try await HelperSleepBlocker(installer: installer, link: link, wakeLink: wake).uninstall()
+        #expect(installer.calls == ["remove"])
+    }
+
     @Test func uninstallSaysIfAnythingIsLeft() async {
         let installer = FakeInstaller(.ready)
         installer.removeWorks = false
