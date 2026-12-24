@@ -82,6 +82,8 @@ public protocol SleepBlocking: Sendable {
     /// Call again at least every 10 s while true: that is also the "still here" signal.
     /// Throws `BlockerError.refused` if it won't hold for safety, and `notOnScreen` if another user is on screen.
     func setBlocked(_ blocked: Bool) async throws
+    /// `setBlocked(true)`, but it refuses from this heat on. Only `serious` and `critical` count, and at `critical` it always refuses.
+    func hold(until heat: Heat) async throws
     /// Real Apple sleep, for when the lid is already closed and the block was released.
     func sleepNow() async throws
     /// Wakes the Mac once at this time, or no more. Say it again now and then, because it ends with this Yawn and with the
@@ -90,6 +92,7 @@ public protocol SleepBlocking: Sendable {
 }
 
 extension SleepBlocking {
+    public func hold(until heat: Heat) async throws { try await setBlocked(true) }
     public func setWake(_ date: Date?) async throws {}
 }
 
@@ -119,7 +122,13 @@ public struct YawnSettings: Codable, Equatable, Sendable {
     /// Whether agents keep the Mac awake. The iPhone does either way.
     public var enabled = true
     public var batteryFloor = 20
-    public var heatLimit = Heat.serious
+    /// More careful than usual. At `critical` the Mac is always let go.
+    public var stopsAtHot = false
+    /// `serious` or `critical`.
+    public var heatLimit: Heat {
+        get { stopsAtHot ? .serious : .critical }
+        set { stopsAtHot = newValue < .critical }
+    }
     public var graceMinutes = 5.0
     /// How long a wake from the iPhone keeps the Mac awake by itself.
     public var phoneMinutes = 5.0
@@ -148,7 +157,7 @@ extension YawnSettings {
         if saved.contains(.sharesModel) { sharesModel = (try? saved.decode(Bool.self, forKey: .sharesModel)) ?? false }
         if saved.contains(.popsUp) { popsUp = (try? saved.decode(Bool.self, forKey: .popsUp)) ?? false }
         batteryFloor = read(.batteryFloor, 1...100, or: batteryFloor)
-        heatLimit = read(.heatLimit, .warm ... .critical, or: heatLimit)
+        if saved.contains(.stopsAtHot) { stopsAtHot = (try? saved.decode(Bool.self, forKey: .stopsAtHot)) ?? true }
         graceMinutes = read(.graceMinutes, 0...120, or: graceMinutes)
         phoneMinutes = read(.phoneMinutes, 0...120, or: phoneMinutes)
     }

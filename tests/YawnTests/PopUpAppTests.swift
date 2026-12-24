@@ -12,8 +12,9 @@ private let terminal = HostApp(pid: 10, name: "Terminal", url: URL(fileURLWithPa
 @MainActor private final class Mac: AgentMonitoring, MacSensing, Surroundings {
     let agents = AsyncStream<[AgentSession]>.makeStream()
     var opened: [HostApp] = []
+    nonisolated(unsafe) var state = MacState()
     nonisolated func sessions() -> AsyncStream<[AgentSession]> { agents.stream }
-    nonisolated func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(MacState()) } }
+    nonisolated func states() -> AsyncStream<MacState> { AsyncStream { $0.yield(state) } }
     nonisolated func lidIsClosed() async -> Bool { false }
     nonisolated func frontApps() -> AsyncStream<pid_t?> { AsyncStream { $0.yield(50) } }
     nonisolated func screenVisible() -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
@@ -294,6 +295,26 @@ private actor OldHelper: HelperLinking {
         #expect(sent.contains(.hold) && !sent.drop { $0 != .hold }.contains(.release), "the old helper goes on until then")
     }
     #expect(found == .yawn(.password))
+    mac.end()
+}
+
+/// It knows nothing of "Very hot". Until it is replaced, Yawn doesn't either.
+@MainActor @Test func veryHotWaitsForTheNewHelper() async {
+    let mac = Launches(), old = OldHelper()
+    mac.blocker = RealBlocker(helper: HelperSleepBlocker(installer: Installed(), link: old, keepLink: old))
+    mac.mac.state.heat = .serious
+    mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+    _ = await mac.popUp(within: 2) { app in
+        #expect(await mac.clock.until(within: 600) { app.helperIsOutdated && app.status.decision == .allowSleep(.heat) })
+        #expect(app.settings.heatLimit == .critical)
+        mac.blocker = mac.parts
+    }
+    mac.mac = Mac()
+    mac.mac.state.heat = .serious
+    mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+    _ = await mac.popUp(within: 2) { app in
+        #expect(await mac.clock.until(within: 600) { app.status.decision == .hold(.agentsWorking) })
+    }
     mac.end()
 }
 

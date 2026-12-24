@@ -258,6 +258,7 @@ struct RealBlocker<Helper: SleepBlocking>: RemovableBlocking {
 
     func status() async -> BlockerStatus { await helper.status() }
     func setBlocked(_ blocked: Bool) async throws { try await helper.setBlocked(blocked) }
+    func hold(until heat: Heat) async throws { try await helper.hold(until: heat) }
     func sleepNow() async throws { try await helper.sleepNow() }
     func setWake(_ date: Date?) async throws { try await helper.setWake(date) }
     func prepare() async throws { try await minding { try await helper.prepare() } }

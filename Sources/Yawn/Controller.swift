@@ -743,6 +743,7 @@ struct NoPhone: PhoneLinking {
         let found = await pieces.blocker.status()
         helperIsGone = found == .notInstalled
         if helperIsOutdated != (found == .outdated) { helperIsOutdated.toggle() }
+        coordinator.helperStopsAtHot = helperIsOutdated
         return found
     }
 

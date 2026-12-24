@@ -32,17 +32,6 @@ func minutes(_ value: Double) -> String {
     value == 1 ? "1 minute" : "\(value.formatted(.number.precision(.fractionLength(0...1)))) minutes"
 }
 
-extension Heat {
-    var name: String {
-        switch self {
-        case .normal: "Normal"
-        case .warm: "Warm"
-        case .serious: "Hot"
-        case .critical: "Very hot"
-        }
-    }
-}
-
 extension PhoneTrouble {
     /// Shown above the button "Set up again", which asks for the password if the helper is missing.
     var text: String {

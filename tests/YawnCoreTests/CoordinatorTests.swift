@@ -20,6 +20,9 @@ private struct Broken: Error {}
     var looks: [BlockerStatus] = []
     func status() async -> BlockerStatus { looks.append(state); return state }
     func prepare() async throws {}
+    /// What the last hold allowed.
+    var heatLimit: Heat?
+    func hold(until heat: Heat) async throws { heatLimit = heat; try await setBlocked(true) }
     func setBlocked(_ blocked: Bool) async throws { try await run(blocked ? .block : .release, fails: blocked ? failBlock : failRelease) }
     func sleepNow() async throws { try await run(.sleep, fails: failSleep) }
     private func run(_ call: Call, fails: Bool) async throws {
@@ -850,27 +853,47 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.calls == [.sleep])
     }
 
-    @Test func aShortHeatJumpIsIgnored() async {
+    /// The blocker refuses from the same moment on.
+    @Test(arguments: [Heat.serious, .critical], [Heat.serious, .critical]) func heatActsAtOnce(limit: Heat, heat: Heat) async {
         let w = await World()
+        w.yawn.settings.heatLimit = limit
         await w.workWithLidClosed()
-        w.change { $0.heat = .serious }
-        await w.wait(50)
         w.change { $0.heat = .warm }
-        await w.wait(20)
-        #expect(w.blocker.count(.sleep) == 0)
-        w.change { $0.heat = .serious }
-        await w.wait(50)
-        #expect(w.blocker.count(.sleep) == 0)
-        await w.wait(20)
-        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.lastSleep == .heat)
+        await w.wait(600)
+        #expect(w.blocker.count(.sleep) == 0 && w.blocker.heatLimit == limit, "warm is normal for a busy Mac")
+        w.change { $0.heat = heat }
+        await w.settle()
+        guard heat >= limit else { return #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.blocker.count(.sleep) == 0) }
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .heat)
+        #expect(w.yawn.status.decision == .allowSleep(.heat) && w.yawn.status.problem == nil)
     }
 
-    @Test func criticalHeatActsAtOnce() async {
+    @Test func anOldHelperStopsAtHotAndYawnSaysSo() async {
         let w = await World()
+        w.yawn.helperStopsAtHot = true
         await w.workWithLidClosed()
-        w.change { $0.heat = .critical }
+        #expect(w.blocker.heatLimit == .serious)
+        w.change { $0.heat = .serious }
         await w.settle()
-        #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .heat)
+        #expect(w.yawn.status.decision == .allowSleep(.heat) && w.yawn.status.lastSleep == .heat && w.yawn.status.problem == nil)
+        await w.lid(closed: false)
+        w.yawn.helperStopsAtHot = false
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.blocker.heatLimit == .critical)
+        #expect(w.yawn.settings.heatLimit == .critical, "what the user chose stays")
+    }
+
+    /// With the lid open nothing sleeps, so the work is held again as soon as the heat is over, or more of it is fine.
+    @Test(arguments: [true, false]) func anOpenMacIsHeldAgain(coolsDown: Bool) async {
+        let w = await World()
+        w.yawn.settings.heatLimit = .serious
+        await w.agent(.working)
+        w.change { $0.heat = .serious }
+        await w.settle()
+        #expect(w.blocker.calls.last == .release && w.yawn.status.decision == .allowSleep(.heat))
+        if coolsDown { w.change { $0.heat = .warm } } else { w.yawn.settings.heatLimit = .critical }
+        await w.settle()
+        #expect(w.blocker.calls.last == .block && w.yawn.status.decision == .hold(.agentsWorking))
     }
 
     /// An agent that really works is never cut off.
@@ -1674,18 +1697,21 @@ private struct FakeSensors: MacSensing {
         let w = await World(file: file)
         var expected = YawnSettings()
         expected.enabled = false; expected.batteryFloor = 35
-        if !text.hasSuffix("}") { (expected.sharesModel, expected.wakesFromPhone, expected.popsUp) = (false, false, false) }     // they may have been off
+        if !text.hasSuffix("}") {   // they may have been off, and the heat may have been "Hot"
+            (expected.sharesModel, expected.wakesFromPhone, expected.popsUp, expected.stopsAtHot) = (false, false, false, true)
+        }
         #expect(YawnSettings().popsUp && YawnSettings().wakesFromPhone && YawnSettings().sharesModel, "on unless turned off")
         #expect(w.yawn.settings == expected)
     }
 
-    /// Wherever the file is cut off, or one of its bytes got lost, nothing is on that was off.
+    /// Wherever the file is cut off, or one of its bytes got lost, nothing is on that was off, and "Hot" stays "Hot".
     @Test(arguments: [nil, 0, 0xFF] as [UInt8?]) func aDamagedFileTurnsNothingOn(byte: UInt8?) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())"), file = folder.appending(path: "state.json")
         defer { try? FileManager.default.removeItem(at: folder) }
         func open() -> Coordinator { Coordinator(agents: FakeAgents(), phone: FakePhone(), sensors: FakeSensors(), blocker: FakeBlocker(), clock: FakeClock(), file: file) }
         let first = open()
         first.settings.enabled = false; first.settings.wakesFromPhone = false; first.settings.popsUp = false; first.settings.sharesModel = false
+        first.settings.heatLimit = .serious
         first.stepsThatWorked = ["claude"]; first.setupWasFinished = true
         let whole = try Data(contentsOf: file)
         #expect(open().settings == first.settings && whole.count > 200)
@@ -1694,7 +1720,7 @@ private struct FakeSensors: MacSensing {
             if let byte { data[i] = byte } else { data = data.prefix(i) }
             try data.write(to: file)
             let settings = open().settings
-            #expect(!settings.enabled && !settings.wakesFromPhone && !settings.popsUp && !settings.sharesModel, "\(String(decoding: data, as: UTF8.self))")
+            #expect(!settings.enabled && !settings.wakesFromPhone && !settings.popsUp && !settings.sharesModel && settings.heatLimit == .serious, "\(String(decoding: data, as: UTF8.self))")
         }
     }
 

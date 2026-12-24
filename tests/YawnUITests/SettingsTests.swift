@@ -107,6 +107,22 @@ import YawnCore
         #expect(trouble.text.hasPrefix(trouble == .noKey ? "Your iPhone might not wake " : "Your iPhone can’t wake "))
     }
 
+    /// Both do something, and there is nothing else to choose.
+    @Test func theHeatIsHotOrVeryHot() {
+        let fake = FakeController()
+        func row() -> [String] { Accessible.elements(SettingsView(controller: fake)).filter { $0.label == "The Mac gets" }.compactMap(\.value) }
+        #expect(row() == ["Very hot"])
+        fake.settings.heatLimit = .serious
+        #expect(row() == ["Hot"])
+        #expect(SettingsView.limits.contains("as soon as it gets this hot"))
+        func says() -> Bool { Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.oldHelper } }
+        #expect(!says())
+        fake.helperIsOutdated = true
+        #expect(!says(), "that is what the old one does")
+        fake.settings.heatLimit = .critical
+        #expect(says())
+    }
+
     @Test func thePillowShowsWhatChanged() {
         let stage = SettingsStage(), old = YawnSettings()
         var new = old
@@ -114,9 +130,9 @@ import YawnCore
         stage.changed(from: old, to: new)
         #expect(stage.prop == .battery(0.4))
         new = old
-        new.heatLimit = .critical
+        new.heatLimit = .serious
         stage.changed(from: old, to: new)
-        #expect(stage.prop == .heat(drops: 3))
+        #expect(stage.prop == .heat(drops: 2))
         stage.mood = .sad
         #expect(stage.prop == nil)
     }

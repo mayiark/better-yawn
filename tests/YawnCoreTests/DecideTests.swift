@@ -44,7 +44,7 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
     let busy = [session(.claude, .working, 1), session(.codex, .working, 1)]
     #expect(run(busy, phone: now, mac: .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.batteryFloor))
     #expect(run(busy, mac: .init(onBattery: false, batteryPercent: 5)) == .hold(.agentsWorking))
-    #expect(run(busy, phone: now, mac: .init(heat: .serious)) == .allowSleep(.heat))
+    #expect(run(busy, phone: now, mac: .init(heat: .critical)) == .allowSleep(.heat))
     #expect(run(busy, mac: .init(heat: .warm)) == .hold(.agentsWorking))
     #expect(run(busy, mac: .init(lidClosedSince: ago(30 * 60), onBattery: true)) == .hold(.agentsWorking), "work has no time limit")
 }
@@ -57,7 +57,7 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
     #expect(off(ago(4)) == .hold(.phoneInUse))
     #expect(off(ago(6)) == .allowSleep(.turnedOff))
     #expect(off(ago(4), .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.batteryFloor))
-    #expect(off(ago(4), .init(heat: .serious)) == .allowSleep(.heat))
+    #expect(off(ago(4), .init(heat: .critical)) == .allowSleep(.heat))
     #expect(off(nil, .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.turnedOff))
 }
 
@@ -70,4 +70,16 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
     var expected = YawnSettings()
     expected.batteryFloor = 30; expected.graceMinutes = 10; expected.popsUp = false
     #expect(try JSONDecoder().decode(YawnSettings.self, from: Data(old.utf8)) == expected)
+}
+
+/// "heatLimit" was saved with every other setting, so it doesn't say that anybody chose it. What can't be read counts as careful.
+@Test(arguments: [("\"heatLimit\":1", Heat.critical), ("\"heatLimit\":2", .critical), ("\"enabled\":true", .critical), ("\"stopsAtHot\":false", .critical),
+                  ("\"stopsAtHot\":true", .serious), ("\"stopsAtHot\":\"?\"", .serious)]) func veryHotIsTheUsualLimit(saved: String, limit: Heat) throws {
+    let settings = try JSONDecoder().decode(YawnSettings.self, from: Data("{\"batteryFloor\":30,\(saved)}".utf8))
+    #expect(settings.heatLimit == limit && settings.batteryFloor == 30)
+    #expect(try JSONDecoder().decode(YawnSettings.self, from: JSONEncoder().encode(settings)) == settings)
+    for heat in [Heat.normal, .warm, .serious, .critical] {
+        let decision = decide(sessions: [session(.claude, .working, 1)], phoneSeen: nil, mac: .init(heat: heat), settings: settings, now: now)
+        #expect(decision == (heat >= limit ? .allowSleep(.heat) : .hold(.agentsWorking)))
+    }
 }

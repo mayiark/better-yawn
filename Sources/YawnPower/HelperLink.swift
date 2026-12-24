@@ -27,12 +27,15 @@ public enum HelperError: LocalizedError, Equatable {
 /// Sends one request to the helper. Throws unless the helper says it worked. Returns the helper's version.
 protocol HelperLinking: Sendable {
     @discardableResult func send(_ op: HelperOp, _ connection: ConnectionEnds?) async throws -> UInt64
+    /// `hold`, up to this heat.
+    func hold(until heat: HeatLimit) async throws -> UInt64
     /// `setWake`, with seconds since 1970 or without a wake.
     func setWake(at time: UInt64?) async throws
 }
 
 extension HelperLinking {
     @discardableResult func send(_ op: HelperOp) async throws -> UInt64 { try await send(op, nil) }
+    func hold(until heat: HeatLimit) async throws -> UInt64 { try await send(.hold) }
 }
 
 /// The helper releases the Mac soon after this connection closes, which macOS does for us if Yawn dies.
@@ -64,17 +67,24 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
 
     @discardableResult func send(_ op: HelperOp, _ ends: ConnectionEnds?) async throws -> UInt64 {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async { self.send(op, ends, nil, continuation) }
+            queue.async { self.send(op, ends, nil, nil, continuation) }
+        }
+    }
+
+    func hold(until heat: HeatLimit) async throws -> UInt64 {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { self.send(.hold, nil, nil, heat, continuation) }
         }
     }
 
     func setWake(at time: UInt64?) async throws {
         _ = try await withCheckedThrowingContinuation { continuation in
-            queue.async { self.send(.setWake, nil, time, continuation) }
+            queue.async { self.send(.setWake, nil, time, nil, continuation) }
         }
     }
 
-    private func send(_ op: HelperOp, _ ends: ConnectionEnds?, _ time: UInt64?, _ continuation: CheckedContinuation<UInt64, any Error>) {
+    private func send(_ op: HelperOp, _ ends: ConnectionEnds?, _ time: UInt64?, _ heat: HeatLimit?,
+                      _ continuation: CheckedContinuation<UInt64, any Error>) {
         let connection = openConnection()
         let message = xpc_dictionary_create_empty()
         xpc_dictionary_set_uint64(message, HelperWire.request, op.rawValue)
@@ -84,6 +94,7 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
             xpc_dictionary_set_uint64(message, HelperWire.server, UInt64(ends.server))
         }
         if let time { xpc_dictionary_set_uint64(message, HelperWire.time, time) }
+        if let heat { xpc_dictionary_set_uint64(message, HelperWire.heat, heat.rawValue) }
         // Both callbacks run on `queue`, and only the first one counts.
         let once = Once()
         let finish: @Sendable (Result<UInt64, HelperError>) -> Void = { [weak self] result in

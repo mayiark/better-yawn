@@ -90,10 +90,14 @@ public actor HelperSleepBlocker: SleepBlocking {
     }
 
     /// Throws `BlockerError.refused` if the helper's own limits forbid it: battery at 10% or less, even on
-    /// the charger, critical heat, or battery or heat unreadable for 10 s. The app should then release, and sleep if the
+    /// the charger, `heat`, or battery or heat unreadable for 10 s. The app should then release, and sleep if the
     /// lid is closed.
     /// Throws `BlockerError.notOnScreen` if another user is on screen now.
-    public func setBlocked(_ blocked: Bool) async throws {
+    public func hold(until heat: Heat) async throws { try await setBlocked(true, heat >= .critical ? .veryHot : .hot) }
+
+    public func setBlocked(_ blocked: Bool) async throws { try await setBlocked(blocked, .hot) }
+
+    private func setBlocked(_ blocked: Bool, _ heat: HeatLimit) async throws {
         wantsHold = blocked
         request += 1
         guard blocked else {
@@ -102,7 +106,7 @@ public actor HelperSleepBlocker: SleepBlocking {
             return
         }
         do {
-            try await hold(request)
+            try await hold(request, heat)
             helperAnswered = true
         } catch HelperError.refused {
             helperAnswered = true
@@ -119,10 +123,10 @@ public actor HelperSleepBlocker: SleepBlocking {
     /// Every try gets a new connection, and the helper keeps a lost connection's hold for a few seconds. So a try that
     /// worked but answered too late is simply taken over by the next one. Release and sleep are never tried twice:
     /// a late sleep could undo a wake.
-    private func hold(_ mine: Int) async throws {
+    private func hold(_ mine: Int, _ heat: HeatLimit) async throws {
         for left in (0..<Self.holdTries).reversed() {
             do {
-                helperIsOld = try await link.send(.hold) < HelperWire.version
+                helperIsOld = try await link.hold(until: heat) < HelperWire.version
                 return
             } catch HelperError.noAnswer where left > 0 && request == mine {}
         }

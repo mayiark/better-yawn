@@ -20,11 +20,15 @@ struct Danger {
     enum Battery: Equatable { case percent(Int), unreadable, none }
     /// The same on the charger, because a weak one can still lose to a busy Mac.
     var battery: Battery
+    enum Heat: Int, Comparable {
+        case fine, hot, veryHot
+        static func < (a: Heat, b: Heat) -> Bool { a.rawValue < b.rawValue }
+    }
     /// Nil if it can't be read.
-    var criticalHeat: Bool?
+    var heat: Heat?
 }
 
-/// Fixed limits the app can't change. While sleep is off, macOS also ignores its own low battery and overheating
+/// Fixed limits. The app can't change them, except that the user may choose one of two levels of heat. While sleep is off, macOS also ignores its own low battery and overheating
 /// sleep (checkSystemSleepAllowed in Apple's IOPMrootDomain.cpp), so these must hold even if Yawn's checks fail.
 enum SafetyLimit {
     static let batteryPercent = 10
@@ -54,6 +58,8 @@ final class Lease<Holder: Equatable> {
     /// Nil during `reconnect`.
     private var holder: Holder?
     private var sleepAt: Double?
+    /// Belongs to the hold and ends with it.
+    private var heatLimit = Danger.Heat.hot
     /// Yawn's own block may be on. True from before the setting is turned on until it is known to be off again.
     private var isOurs: Bool
     private var unreadableSince: Double?
@@ -74,8 +80,8 @@ final class Lease<Holder: Equatable> {
         tick()
     }
 
-    func hold(_ new: Holder) -> Bool {
-        guard isSafe() else {
+    func hold(_ new: Holder, until heat: Danger.Heat = .hot) -> Bool {
+        guard isSafe(until: heat) else {
             if end != nil { endWithoutYawn() }
             _ = restoreIfUnused()
             return false
@@ -92,6 +98,7 @@ final class Lease<Holder: Equatable> {
         }
         holder = new
         end = now() + Self.seconds
+        heatLimit = heat
         sleepAt = nil
         return true
     }
@@ -142,7 +149,7 @@ final class Lease<Holder: Equatable> {
 
     /// Ends a hold that ran out or became unsafe, and tries again if an earlier restore failed.
     func tick() {
-        if let end, now() >= end || !isSafe() { endWithoutYawn() }
+        if let end, now() >= end || !isSafe(until: heatLimit) { endWithoutYawn() }
         let isRestored = restoreIfUnused()
         guard let sleepAt, now() >= sleepAt else { return }
         // If the Mac slept or something else stops it for this long, the moment has passed.
@@ -153,6 +160,7 @@ final class Lease<Holder: Equatable> {
     private func forget() {
         end = nil
         holder = nil
+        heatLimit = .hot
     }
 
     private func endWithoutYawn() {
@@ -160,10 +168,10 @@ final class Lease<Holder: Equatable> {
         sleepAt = now() + Self.beforeSleep
     }
 
-    private func isSafe() -> Bool {
+    private func isSafe(until limit: Danger.Heat) -> Bool {
         let danger = power.danger()
-        if danger.criticalHeat == true { return false }
-        var unreadable = danger.criticalHeat == nil
+        if let heat = danger.heat, heat >= limit { return false }
+        var unreadable = danger.heat == nil
         switch danger.battery {
         case .percent(let percent): if percent <= SafetyLimit.batteryPercent { return false }
         case .unreadable: unreadable = true

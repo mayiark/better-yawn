@@ -106,7 +106,7 @@ final class HelperServer: @unchecked Sendable {
             if !isAtTheMac, op != .keepConnection { lease.lost(holder) }
             switch op {
             case .release: answer(lease.release(holder), true)
-            case .hold: answer(mayAsk && lease.hold(holder), mayAsk)
+            case .hold: answer(mayAsk && lease.hold(holder, until: Self.heatLimit(in: event)), mayAsk)
             case .sleepNow: answer(mayAsk && lease.sleepNow(holder), mayAsk)
             case .allowSleep: answer(mayAsk && lease.allowSleep(), mayAsk)
             // Letting go is always fine.
@@ -128,6 +128,11 @@ final class HelperServer: @unchecked Sendable {
         guard numbers.count == 3, let mac = UInt32(exactly: numbers[0]), let port = UInt16(exactly: numbers[1]),
               let server = UInt32(exactly: numbers[2]) else { return nil }
         return ConnectionEnds(mac: mac, macPort: port, server: server)
+    }
+
+    private static func heatLimit(in message: xpc_object_t) -> Danger.Heat {
+        guard let value = xpc_dictionary_get_value(message, HelperWire.heat), xpc_get_type(value) == XPC_TYPE_UINT64 else { return .hot }
+        return HeatLimit(rawValue: xpc_uint64_get_value(value)) == .veryHot ? .veryHot : .hot
     }
 
     /// `.some(nil)` if the message names no time, nil if it isn't a number.

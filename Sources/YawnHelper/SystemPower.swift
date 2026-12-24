@@ -25,7 +25,7 @@ struct SystemPower: PowerControl {
         return fcntl(file, F_FULLFSYNC) == 0   // must survive a power cut, like the setting itself
     }
 
-    func danger() -> Danger { Danger(battery: Self.battery(), criticalHeat: Self.criticalHeat()) }
+    func danger() -> Danger { Danger(battery: Self.battery(), heat: Self.heat()) }
 
     private static func battery() -> Danger.Battery {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -51,14 +51,15 @@ struct SystemPower: PowerControl {
         return notify_register_check("com.apple.system.thermalpressurelevel", &token) == NOTIFY_STATUS_OK ? token : nil
     }()
 
-    private static func criticalHeat() -> Bool? {
+    private static func heat() -> Danger.Heat? {
         var level: UInt64 = 0
         guard let heatNotice, notify_get_state(heatNotice, &level) == NOTIFY_STATUS_OK else { return nil }
-        return criticalHeat(level: level)
+        return heat(level: level)
     }
 
     /// Levels from Apple's OSThermalNotification.h: 0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping.
-    static func criticalHeat(level: UInt64) -> Bool { level >= 3 }
+    /// The app sees 3 as `serious` and 4 as `critical`.
+    static func heat(level: UInt64) -> Danger.Heat { level >= 4 ? .veryHot : level == 3 ? .hot : .fine }
 
     func isSleepDisabled() -> Bool? { Self.rootDomain("SleepDisabled") as? Bool }
 

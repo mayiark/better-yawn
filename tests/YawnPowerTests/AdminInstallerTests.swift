@@ -351,6 +351,11 @@ private final class FakeRunner: AdminRunning, @unchecked Sendable {
     }
 }
 
+/// From 6 on every helper knows both levels of heat, so an older one than the next version no longer has to mean "stops at hot".
+@Test func onlyTheFirstHelpersStopAtHot() {
+    #expect(HelperWire.version == 6, "Take out Coordinator.helperStopsAtHot and SettingsView.oldHelper.")
+}
+
 /// People only get asked for their password again when the version goes up, so a changed helper must raise it.
 @Test func helperChangesNeedANewVersion() throws {
     let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/YawnHelper")
@@ -360,5 +365,5 @@ private final class FakeRunner: AdminRunning, @unchecked Sendable {
         where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") { hash.update(data: Data(line.utf8)) }
     }
     let now = hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
-    #expect(HelperWire.version == 5 && now == "c717bfcc2a2b2495", "The helper changed. After a release, raise HelperWire.version. Then update this line.")
+    #expect(HelperWire.version == 6 && now == "8448333e54058005", "The helper changed. After a release, raise HelperWire.version. Then update this line.")
 }

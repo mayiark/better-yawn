@@ -29,7 +29,7 @@ private final class FakeMac: PowerControl, @unchecked Sendable {
     var markerFails: Bool { get { locked { _markerFails } } set { locked { _markerFails = newValue } } }
     func hasMarker() -> Bool { marker }
     func setMarker(_ present: Bool) -> Bool { locked { if !_markerFails { _marker = present }; return !_markerFails } }
-    private var _danger = Danger(battery: .none, criticalHeat: false)
+    private var _danger = Danger(battery: .none, heat: .fine)
     var now: Danger { get { locked { _danger } } set { locked { _danger = newValue } } }
     func danger() -> Danger { now }
     func isSleepDisabled() -> Bool? { disabled }
@@ -374,7 +374,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         mac.lid = true
         let lease = mac.lease(Int.self)
         #expect(lease.hold(1))
-        mac.now = Danger(battery: .percent(5), criticalHeat: false)
+        mac.now = Danger(battery: .percent(5), heat: .fine)
         lease.tick()
         #expect(!lease.hold(1) && lease.release(1))             // Yawn hears it, tidies up, and may then crash
         #expect(secondsUntilSleep(lease) == 10)
@@ -454,23 +454,64 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(!SystemPower.shouldSleep(lidIsClosed: nil, lidCausesSleep: true) && !SystemPower.shouldSleep(lidIsClosed: true, lidCausesSleep: nil))
     }
 
-    @Test(arguments: [Danger(battery: .percent(10), criticalHeat: false), Danger(battery: .percent(0), criticalHeat: false),
-                      Danger(battery: .percent(80), criticalHeat: true)])
+    @Test(arguments: [Danger(battery: .percent(10), heat: .fine), Danger(battery: .percent(0), heat: .fine),
+                      Danger(battery: .percent(80), heat: .hot)])
     func dangerDropsAndRefusesTheHoldHoweverOftenItIsRenewed(danger: Danger) {
         let lease = mac.lease(Int.self)
         lease.recover()
-        mac.now = Danger(battery: .percent(11), criticalHeat: false)
+        mac.now = Danger(battery: .percent(11), heat: .fine)
         #expect(lease.hold(1))
         mac.now = danger
         lease.tick()                       // the next second, with a fresh lease
         #expect(!mac.disabled)
         #expect(!lease.hold(1))
         #expect(!mac.disabled)
-        mac.now = Danger(battery: .none, criticalHeat: false)
+        mac.now = Danger(battery: .none, heat: .fine)
         #expect(lease.hold(1))
     }
 
-    @Test(arguments: [Danger(battery: .unreadable, criticalHeat: false), Danger(battery: .percent(80), criticalHeat: nil)])
+    @Test func theUsersChoiceOfHeatEndsWithTheHold() {
+        let lease = mac.lease(Int.self), hot = Danger(battery: .none, heat: .hot), fine = mac.now
+        #expect(lease.hold(1, until: .veryHot))
+        mac.now = hot
+        lease.tick()
+        #expect(mac.disabled && lease.hold(1, until: .veryHot))
+        #expect(!lease.hold(1) && !mac.disabled, "changed back in Settings")
+        // Nobody inherits it, not even the same Yawn.
+        for end in [{ _ = lease.release(1) }, { self.mac.time += Lease<Int>.seconds; lease.tick() }, { _ = lease.dropAll() }] {
+            #expect(lease.hold(1, until: .veryHot))
+            end()
+            #expect(!mac.disabled && !lease.hold(1))
+            mac.now = fine
+            #expect(lease.hold(1))
+            mac.now = hot
+            lease.tick()
+            #expect(!mac.disabled)
+        }
+    }
+
+    /// While Yawn connects again its hold goes on as it was, but never longer than that.
+    @Test func aLostConnectionKeepsItsChoiceOfHeatForAMoment() {
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1, until: .veryHot))
+        mac.now = Danger(battery: .none, heat: .hot)
+        lease.lost(1)
+        lease.tick()
+        #expect(mac.disabled)
+        #expect(!lease.hold(2) && !mac.disabled, "the next one says for itself")
+    }
+
+    @Test(arguments: [Danger.Heat.hot, .veryHot]) func veryHotAlwaysEndsTheHold(limit: Danger.Heat) {
+        let lease = mac.lease(Int.self)
+        #expect(lease.hold(1, until: limit))
+        mac.now = Danger(battery: .percent(80), heat: .veryHot)
+        lease.tick()
+        #expect(!mac.disabled && !lease.hold(1, until: limit) && !mac.disabled)
+        mac.now = Danger(battery: .percent(10), heat: .fine)
+        #expect(!lease.hold(1, until: limit), "the battery counts as before")
+    }
+
+    @Test(arguments: [Danger(battery: .unreadable, heat: .fine), Danger(battery: .percent(80), heat: nil)])
     func missingReadingsBecomeDangerAfterAShortTime(missing: Danger) {
         let lease = mac.lease(Int.self)
         #expect(lease.hold(1))
@@ -478,7 +519,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         lease.tick()
         #expect(lease.hold(1) && mac.disabled)      // a short gap is fine
         mac.time += 5
-        mac.now = Danger(battery: .percent(80), criticalHeat: false)
+        mac.now = Danger(battery: .percent(80), heat: .fine)
         lease.tick()                                // one good reading starts the count again
         mac.now = missing
         lease.tick()
@@ -500,7 +541,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(SystemPower.battery(in: [], hasLid: true) == .unreadable)
         #expect(SystemPower.battery(in: [[:]], hasLid: false) == .unreadable)
         #expect(SystemPower.battery(in: [], hasLid: false) == .none)
-        #expect([0, 1, 2, 3, 4].map(SystemPower.criticalHeat(level:)) == [false, false, false, true, true])
+        #expect([0, 1, 2, 3, 4, 5, .max].map(SystemPower.heat(level:)) == [.fine, .fine, .fine, .hot, .veryHot, .veryHot, .veryHot])
     }
 
     /// macOS lists one that is connected with a USB cable beside the battery, or alone on a desktop Mac.
@@ -538,9 +579,9 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         mac.lid = true
         let lease = mac.lease(Int.self)
         #expect(holds(lease, hours: 80) && mac.changes == 1)        // normal sleep was never back, not even for a moment
-        mac.now = Danger(battery: .percent(10), criticalHeat: false)
+        mac.now = Danger(battery: .percent(10), heat: .fine)
         #expect(!lease.hold(1) && !mac.disabled)
-        mac.now = Danger(battery: .percent(80), criticalHeat: false)
+        mac.now = Danger(battery: .percent(80), heat: .fine)
         #expect(holds(lease, hours: 80))
         mac.time += 16
         lease.tick()
@@ -631,6 +672,62 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(mac.disabled)
         try await link.send(.release)
         #expect(!mac.disabled)
+        withExtendedLifetime(server) {}
+    }
+
+    /// From Settings to the helper and back.
+    @Test func theChoiceOfHeatReachesTheHelper() async throws {
+        let (server, link) = start()
+        let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
+        mac.now = Danger(battery: .none, heat: .hot)
+        for heat in [Heat.normal, .warm, .serious] { await #expect(throws: BlockerError.refused) { try await blocker.hold(until: heat) } }
+        await #expect(throws: BlockerError.refused) { try await blocker.setBlocked(true) }
+        try await blocker.hold(until: .critical)
+        try await pass(1)
+        #expect(mac.disabled)
+        mac.now = Danger(battery: .none, heat: .veryHot)
+        try await pass(1)
+        #expect(!mac.disabled)
+        await #expect(throws: BlockerError.refused) { try await blocker.hold(until: .critical) }
+        withExtendedLifetime(server) {}
+    }
+
+    /// macOS's own sleep for heat is off during a hold, so nothing else would let go. Yawn hangs, or is gone. Until its hold
+    /// runs out anyway, the Mac is watched every second.
+    @Test(arguments: [Heat.serious, .critical], [true, false]) func veryHotEndsTheHoldOfAYawnThatHangsOrIsGone(limit: Heat, isGone: Bool) async throws {
+        mac.lid = true
+        let (server, first) = start()
+        var link: XPCHelperLink? = first
+        _ = try await link?.hold(until: limit == .critical ? .veryHot : .hot)
+        _ = consume first
+        if isGone { link = nil }
+        mac.now = Danger(battery: .none, heat: .veryHot)
+        try await pass(1)
+        #expect(!mac.disabled)
+        try await pass(11)
+        #expect(mac.sleeps == [false], "and then the closed Mac sleeps")
+        withExtendedLifetime((server, link)) {}
+    }
+
+    /// Whatever else a message says, or if it says nothing, the lower limit counts.
+    @Test func anUnknownChoiceOfHeatCountsAsHot() throws {
+        let (server, endpoint) = startServer(user: getuid())
+        mac.now = Danger(battery: .none, heat: .hot)
+        let raw = xpc_connection_create_from_endpoint(endpoint.value)
+        xpc_connection_set_event_handler(raw) { _ in }
+        xpc_connection_activate(raw)
+        func holds(_ fill: (xpc_object_t) -> Void) -> Bool {
+            let message = xpc_dictionary_create_empty()
+            xpc_dictionary_set_uint64(message, "op", 1)
+            fill(message)
+            return xpc_dictionary_get_bool(xpc_connection_send_message_with_reply_sync(raw, message), "ok")
+        }
+        for fill in [{ _ in }, { xpc_dictionary_set_uint64($0, "heat", 0) }, { xpc_dictionary_set_uint64($0, "heat", 2) }, { xpc_dictionary_set_uint64($0, "heat", .max) },
+                     { xpc_dictionary_set_int64($0, "heat", 1) }, { xpc_dictionary_set_bool($0, "heat", true) }, { xpc_dictionary_set_string($0, "heat", "1") }] as [(xpc_object_t) -> Void] {
+            #expect(!holds(fill) && !mac.disabled)
+        }
+        #expect(holds { xpc_dictionary_set_uint64($0, "heat", 1) } && mac.disabled)
+        xpc_connection_cancel(raw)
         withExtendedLifetime(server) {}
     }
 
@@ -936,7 +1033,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     /// The user on screen hears "refused" when a safety limit says no.
     @Test func aSafetyLimitIsNotMistakenForAnotherUser() async {
         let (server, link) = start()
-        mac.now = Danger(battery: .percent(5), criticalHeat: false)
+        mac.now = Danger(battery: .percent(5), heat: .fine)
         await #expect(throws: HelperError.refused) { try await link.send(.hold) }
         withExtendedLifetime(server) {}
     }

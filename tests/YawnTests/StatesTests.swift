@@ -210,7 +210,7 @@ private struct Desk: Surroundings {
     }
 
     private func tell() async {
-        await helper.set(isOtherUser: isOtherUser, isUnsafe: state.heat == .critical || state.batteryPercent <= 10)
+        await helper.set(isOtherUser: isOtherUser, isUnsafe: state.heat >= app.settings.heatLimit || state.batteryPercent <= 10)
         tellMac(); tellAgents()
         await settle()
     }

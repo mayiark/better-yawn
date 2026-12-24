@@ -109,6 +109,14 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
+    /// A helper before version 6 stops at `serious` whatever the user chose.
+    public var helperStopsAtHot = false { didSet { if helperStopsAtHot != oldValue { recheck() } } }
+    private var limits: YawnSettings {
+        var limits = settings
+        if helperStopsAtHot { limits.stopsAtHot = true }
+        return limits
+    }
+
     // Everything it listens to and controls.
     @ObservationIgnored private let agents: any AgentMonitoring
     @ObservationIgnored private let phone: any PhoneLinking
@@ -124,7 +132,6 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var agentsHeard = 0.0       // in `awake` time
     @ObservationIgnored private var clockThen = 0.0         // `clockIs` when the dates in `sessions` were right
     @ObservationIgnored private var mac: MacState?          // nil until the first reading, or if readings stop
-    @ObservationIgnored private var hotSince: Double?       // when the heat became serious
     @ObservationIgnored private var phoneSeen: Double?
     @ObservationIgnored private var wasOnline = false       // stays false if the iPhone part isn't set up
     @ObservationIgnored private var offlineSince: Double?
@@ -204,8 +211,6 @@ public struct SystemClock: TimeKeeping {
     private static let timeToFallAsleep = 40.0
     /// Once macOS has begun to fall asleep, a new hold may come too late to stop it. After this long it usually did.
     private static let timeToBeSure = 5.0
-    /// Heat often jumps for a moment when the lid closes. Only heat that lasts counts, unless it is critical.
-    private static let heatMustLast = 60.0
     /// On battery with the lid closed, there is no point in waiting longer for an iPhone that can't get through.
     private static let longestOffline = 300.0
     /// A dead connection is found after 4 s, and usually repaired in the next one. Not longer, because the last renewal may
@@ -320,11 +325,6 @@ public struct SystemClock: TimeKeeping {
         let old = mac
         if new.screenOnSince != old?.screenOnSince { screenOn = new.screenOnSince.map { clock.steady - clock.now.timeIntervalSince($0) } }
         mac = new
-        switch new.heat {
-        case .normal, .warm: hotSince = nil
-        case .serious: hotSince = hotSince ?? clock.steady
-        case .critical: hotSince = -.infinity
-        }
         // Somebody is back at the Mac, or the limit is over. The next time is news again, also if nobody used the iPhone meanwhile.
         if new.lidClosedSince == nil, old == nil || old?.lidClosedSince != nil { saved.saidNoStay = false }
         if let old, isAtLimit(old), !isAtLimit(new) { saved.saidNoStay = false }
@@ -347,7 +347,7 @@ public struct SystemClock: TimeKeeping {
     /// Whether the iPhone couldn't keep it awake.
     private func isAtLimit(_ mac: MacState) -> Bool {
         let now = clock.now
-        return [.allowSleep(.batteryFloor), .allowSleep(.heat)].contains(decide(sessions: [], phoneSeen: now, mac: mac, settings: settings, now: now))
+        return [.allowSleep(.batteryFloor), .allowSleep(.heat)].contains(decide(sessions: [], phoneSeen: now, mac: mac, settings: limits, now: now))
     }
 
     private func heard(_ event: PhoneEvent) {
@@ -462,9 +462,7 @@ public struct SystemClock: TimeKeeping {
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
 
-            var limited = mac
-            if mac.heat == .serious, let hotSince, steady - hotSince < Self.heatMustLast { limited.heat = .warm }
-            decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: limited, settings: settings, runIsNear: plans.needMac(at: now), now: now)
+            decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: mac, settings: limits, runIsNear: plans.needMac(at: now), now: now)
 
             if [.hold(.phoneInUse), .hold(.waitingForYou), .hold(.agentEnded)].contains(decision), mac.lidClosedSince != nil, mac.onBattery,
                let offlineSince, steady - max(offlineSince, waitingSince(now)) >= Self.longestOffline {
@@ -581,7 +579,7 @@ public struct SystemClock: TimeKeeping {
         activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                                      reason: "Keeping the Mac awake")
         do {
-            try await blocker.setBlocked(true)
+            try await blocker.hold(until: limits.heatLimit)
             if let asked = askedToSleep, clock.steady - asked.at < Self.timeToFallAsleep, clock.timeAsleep - asked.asleep < 1 {
                 sureAt = clock.steady + Self.timeToBeSure
             }
@@ -661,7 +659,7 @@ public struct SystemClock: TimeKeeping {
     private func whySleep(_ reason: SleepReason, at time: Date) -> SleepReason {
         guard reason == .batteryFloor || reason == .heat else { return reason }
         let busy = sessions.filter { $0.state == .working || $0.runningCommands > 0 || $0.question != nil }
-        return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: settings, now: time).isHold ? reason : .agentsDone
+        return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: limits, now: time).isHold ? reason : .agentsDone
     }
 
     /// Since when an agent has been waiting, in `steady` time. Without internet it still gets its time after a command has
@@ -674,9 +672,9 @@ public struct SystemClock: TimeKeeping {
     /// The blocker only says no, so this works out which of its limits it was, if any. It reads the Mac itself and may
     /// have been first to see a change, so at first the limit only has to be `near`.
     private func whyHoldingFailed(near: Bool = false) -> SleepReason? {
-        if status.mac.heat == .critical { return .heat }
+        if status.mac.heat >= limits.heatLimit { return .heat }
         if status.mac.batteryPercent <= Self.empty + (near ? 1 : 0) { return .batteryFloor }    // on the charger too
-        return near && status.mac.heat == .serious ? .heat : nil
+        return near && status.mac.heat.rawValue == limits.heatLimit.rawValue - 1 ? .heat : nil
     }
 
     /// A Mac whose lid is already closed stays awake after the release until it is asked to sleep. Asking works even
@@ -811,6 +809,7 @@ public struct SystemClock: TimeKeeping {
             let text = String(decoding: data, as: UTF8.self)
             // A switch that can't be read may have been off.
             var whole = Dictionary(uniqueKeysWithValues: ["enabled", "wakesFromPhone", "popsUp", "sharesModel"].map { ($0, "\"\($0)\":false") })
+            whole["stopsAtHot"] = "\"stopsAtHot\":true"      // the careful choice
             for match in text.matches(of: /"(\w+)"\s*:\s*(true|false|-?[0-9]+(?:\.[0-9]+)?|"\w*")\s*[,}]/) {
                 whole[String(match.1)] = "\"\(match.1)\":\(match.2)"
             }

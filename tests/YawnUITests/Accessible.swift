@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What VoiceOver gets from a view, read in memory. The window is never shown.
 @MainActor enum Accessible {
-    struct Element { var label: String, isSelected: Bool, isOn: Bool, frame: CGRect }
+    struct Element { var label: String, value: String?, isSelected: Bool, isOn: Bool, frame: CGRect }
 
     private final class Key: NSWindow { override var isKeyWindow: Bool { true } }
 
@@ -30,7 +30,7 @@ import SwiftUI
             // From the top left, like in SwiftUI.
             var frame = frame(part)
             frame.origin = .init(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY)
-            found.append(.init(label: name(part), isSelected: flag(part, "isAccessibilitySelected"), isOn: flag(part, "isAccessibilityEnabled"), frame: frame))
+            found.append(.init(label: name(part), value: object(part, "accessibilityValueDescription") as? String, isSelected: flag(part, "isAccessibilitySelected"), isOn: flag(part, "isAccessibilityEnabled"), frame: frame))
         }
         return found
     }

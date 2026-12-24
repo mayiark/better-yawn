@@ -4,7 +4,7 @@
 
 enum HelperWire {
     /// Raise this when the helper changes. The app only asks for the password again if the running one is older.
-    static let version: UInt64 = 5
+    static let version: UInt64 = 6
 
     /// The launchd label, Mach service and file names of the copy that is installed with the user's password.
     static let installedLabel = "sh.starlit.yawn.roothelper"
@@ -21,6 +21,13 @@ enum HelperWire {
     static let mac = "mac", macPort = "port", server = "server"
     /// Only with `setWake`: seconds since 1970.
     static let time = "at"
+    /// Only with `hold`: a `HeatLimit`. Anything else counts as `hot`, and so does a hold without one.
+    static let heat = "heat"
+}
+
+/// How hot the Mac may get while it is held awake. There is nothing above `veryHot`.
+enum HeatLimit: UInt64, Sendable {
+    case hot = 0, veryHot = 1
 }
 
 enum HelperOp: UInt64, Sendable {

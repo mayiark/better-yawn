@@ -18,7 +18,7 @@ private final class PretendMac: PowerControl, @unchecked Sendable {
     /// Turns sleep off again before anybody can look.
     var otherAppIsQuick: Bool { get { state.withLock { $0.otherAppIsQuick } } set { state.withLock { $0.otherAppIsQuick = newValue } } }
 
-    func danger() -> Danger { Danger(battery: .none, criticalHeat: false) }
+    func danger() -> Danger { Danger(battery: .none, heat: .fine) }
     func isSleepDisabled() -> Bool? { disabled }
     func setSleepDisabled(_ value: Bool) -> Bool {
         state.withLock {
