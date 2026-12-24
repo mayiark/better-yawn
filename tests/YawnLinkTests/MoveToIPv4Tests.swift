@@ -75,18 +75,16 @@ private final class Moving: @unchecked Sendable {
 
     /// The Mac falls asleep in the middle of the move. The old connection is still the one that counts after the wake.
     @Test func fallingAsleepEndsTheMove() async throws {
-        let silent = try SilentPort()
+        let silent = try SilentPort(listens: true), mac = try Napping(ipv6: true)
         defer { silent.shut() }
-        let one = try Moving(ipv4: Resolver.ask("127.0.0.1", silent.port))
-        #expect(try await one.isUp())
-        one.connection.check()
-        #expect(try await one.until { one.relay.pings == 1 })
-        one.ipv4.withLock { $0 = [] }
-        one.slept.withLock { $0 += 600 }
-        one.connection.poke()
-        #expect(try await one.until { one.relay.pings == 2 }, "asks again after the wake")
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(one.used.withLock { $0 } == ["::1"] && one.downs.withLock { $0 } == 0)
+        try await mac.isUp()
+        mac.goes(to: silent.port)
+        mac.connection.check()
+        try await mac.pinged(1)
+        try await mac.sleep()
+        try await mac.pinged(2)     // asks again, and no time passes in this wake: the move didn't have to run out first
+        try await mac.time.settle(grace: true, mac.connection.poke)
+        #expect(mac.ups == 1 && mac.downs == 0)
     }
 
     /// The relay takes the attempt, but its answer comes too late. The old connection is replaced then, and not by another
