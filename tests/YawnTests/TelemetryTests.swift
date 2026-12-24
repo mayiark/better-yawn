@@ -320,6 +320,35 @@ private struct Login: LoginItem {
         }
     }
 
+    /// A hotel's sign-in page may answer in the counter's place, or the Mac's clock is years off. The message only leaves the Mac after the
+    /// certificate was accepted.
+    @Test func whoeverHasAWrongCertificateGetsNothing() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-telemetry-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let place = try PretendServer { _ in "" }, port = place.port     // one that is free
+        place.stop()
+        func openssl(_ words: String) throws -> Process {
+            let program = Process()
+            (program.executableURL, program.currentDirectoryURL) = (URL(filePath: "/usr/bin/openssl"), folder)
+            program.arguments = words.components(separatedBy: " ")
+            (program.standardInput, program.standardOutput, program.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+            try program.run()
+            return program
+        }
+        try openssl("req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out certificate.pem -days 2 -subj /CN=localhost").waitUntilExit()
+        let server = try openssl("s_server -accept \(port) -key key.pem -cert certificate.pem -www")
+        defer { server.terminate() }
+        let url = try #require(URL(string: "https://localhost:\(port)/"))
+        var answer: URLError.Code?
+        for _ in 0..<500 where answer != .serverCertificateUntrusted {      // until it listens
+            do { _ = try await URLSession.shared.data(from: url) } catch { answer = (error as? URLError)?.code }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(answer == .serverCertificateUntrusted)
+        #expect(await !UsageSender(to: url, version: "0.1.0")!.send(isFirst: true), "so it goes again in an hour")
+    }
+
     /// Otherwise a new Mac would be missing in the total for good, because it says only once that it is new.
     @Test func aMessageTheCounterRefusedIsTriedAgain() async throws {
         let server = try PretendServer { _ in "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
@@ -345,7 +374,7 @@ private final class PretendServer: @unchecked Sendable {
     var url: URL { URL(string: "http://127.0.0.1:\(port)/")! }
     var requests: [String] { lock.withLock { got } }
     private let lock = NSLock(), listener: Int32
-    private var got: [String] = []
+    private var got: [String] = [], isOpen = true
 
     init(answer: @escaping @Sendable (String) -> String) throws {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -375,6 +404,10 @@ private final class PretendServer: @unchecked Sendable {
             }
         }
     }
-    func stop() { shutdown(listener, SHUT_RDWR); close(listener) }
+    /// Only once. The same number may belong to somebody else by then.
+    func stop() {
+        guard lock.withLock({ defer { isOpen = false }; return isOpen }) else { return }
+        shutdown(listener, SHUT_RDWR); close(listener)
+    }
     deinit { stop() }
 }

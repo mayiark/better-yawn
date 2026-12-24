@@ -52,6 +52,8 @@ final class UsageSender: NSObject, URLSessionTaskDelegate, Sendable {
 
     private static let neverLeft: Set<URLError.Code> = [
         .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .dataNotAllowed, .internationalRoamingOff,
+        // The message only goes to somebody with the right certificate, so not to a hotel's sign-in page.
+        .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
     ]
 
     /// Never on to another server.
