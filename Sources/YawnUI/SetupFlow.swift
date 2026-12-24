@@ -602,6 +602,7 @@ import YawnCore
         case .phone where newKey == .wanted && phoneBegan && request != nil:
             newKey = .made
             show(.add)
+            if case .open = controller.phoneShortcut { sentTo = .shortcuts }
             update()
         case .phone where phonePart == .add && phoneBegan && controller.phoneShortcut == .added:
             cameBack()

@@ -185,4 +185,19 @@ import YawnCore
         }
         play.window.close()
     }
+
+    @Test func smallAfterANewKeyToo() async throws {
+        let fake = atThePhone()
+        fake.steps[.phone] = .done
+        fake.phoneIsPaired = true
+        let play = Play(fake, quick, phoneAgain: true)
+        play.flow.start()
+        play.flow.askAboutNewKey()
+        play.flow.makeNewKey()
+        try await wait("Shortcuts opened", play) { play.flow.newKey == .made && play.flow.phonePart == .add }
+        try await wait("small", play) { play.isSmall }
+        fake.shortcutWasAdded()
+        try await wait("big again", play) { play.isBig && play.flow.phonePart == .press }
+        play.window.close()
+    }
 }
