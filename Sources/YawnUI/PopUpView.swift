@@ -250,7 +250,8 @@ import YawnCore
         }
     }
 
-    func hide() {
+    /// `atOnce` is for when macOS asks for the password in a moment. That takes less than `Motion.lookAway`.
+    func hide(atOnce: Bool = false) {
         guard isOpen else { return }
         let wasMenu = isMenu
         isOpen = false
@@ -258,19 +259,19 @@ import YawnCore
         setPointer(false)
         let end = { [self] in reset(); gone() }
         if isCalm { return after(0.22, end) }
-        if wasMenu {
+        if wasMenu || atOnce {
             // Out of the way at once, straight up.
             springs.pull([\.words], 900, 60)
             springs.words.target = 0
-            springs.pull([\.height, \.width, \.side, \.drop, \.size, \.seat], 420, 38)
+            springs.pull([\.height, \.width, \.side, \.drop, \.size, \.seat], atOnce ? 900 : 420, atOnce ? 60 : 38)
             springs.height.target = 0
             springs.width.target = 90
             springs.side.target = 0
             springs.size.target = 20
             springs.drop.target = -0.7
             springs.seat.target = Self.seat
-            after(0.16) { [self] in springs.icon.speed = 6 }
-            return after(0.42, end)
+            after(atOnce ? 0.1 : 0.16) { [self] in springs.icon.speed = 6 }
+            return after(atOnce ? 0.28 : 0.42, end)
         }
         // It crouches, then jumps back up into the icon.
         springs.pull([\.words], 420, 40)

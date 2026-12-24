@@ -13,7 +13,29 @@ import SwiftUI
         if NSApplication.shared.responds(to: set) { _ = NSApp.perform(set, with: true as NSNumber, with: "AXEnhancedUserInterface" as NSString) }
     }
 
+    /// Presses a button as VoiceOver does. False if there is none.
+    static func press(_ label: String, in view: some View) -> Bool {
+        var pressed = false
+        look(at: view) { part, _ in
+            guard !pressed, name(part) == label, part.responds(to: NSSelectorFromString("accessibilityPerformPress")) else { return }
+            _ = part.perform(NSSelectorFromString("accessibilityPerformPress"))
+            pressed = true
+        }
+        return pressed
+    }
+
     static func elements(_ view: some View) -> [Element] {
+        var found: [Element] = []
+        look(at: view) { part, window in
+            // From the top left, like in SwiftUI.
+            var frame = frame(part)
+            frame.origin = .init(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY)
+            found.append(.init(label: name(part), isSelected: flag(part, "isAccessibilitySelected"), frame: frame))
+        }
+        return found
+    }
+
+    private static func look(at view: some View, _ found: (NSObject, NSWindow) -> Void) {
         let host = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
         turnOn()
         let window = Key(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: true)
@@ -21,20 +43,13 @@ import SwiftUI
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: .now + 0.1)
-        var found: [Element] = []
         // SwiftUI's own elements answer these questions without saying that they conform to NSAccessibility.
         func look(_ any: Any) {
             guard let part = any as? NSObject else { return }
-            if flag(part, "isAccessibilityElement") {
-                // From the top left, like in SwiftUI.
-                var frame = frame(part)
-                frame.origin = .init(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY)
-                found.append(.init(label: name(part), isSelected: flag(part, "isAccessibilitySelected"), frame: frame))
-            }
+            if flag(part, "isAccessibilityElement") { found(part, window) }
             (object(part, "accessibilityChildren") as? [Any])?.forEach(look)
         }
         look(host)
-        return found
     }
 
     /// Plain text is its own value.

@@ -40,6 +40,7 @@ import YawnCore
     /// Why it stays off.
     var sleepEnds: SleepTrouble?
     func turnSleepBackOn() async {
+        if steps[.keepAwake] != .done { await run(.keepAwake) }
         sleepTurnedOn += 1
         sleepTrouble = sleepEnds
         if sleepEnds == nil { sleepIsOffElsewhere = false }
@@ -62,6 +63,7 @@ import YawnCore
 
     func run(_ step: SetupStep) async {
         ran.append(step)
+        if step == .keepAwake { whenAsked() }
         steps[step] = .working
         if delay > .zero { try? await Task.sleep(for: delay) }
         guard !Task.isCancelled else { return }
@@ -86,7 +88,10 @@ import YawnCore
     func openHelp(for step: SetupStep) { helped.append(step) }
     var removal = Removal.no
     var removingNeedsPassword = true
-    func remove() async { removal = .left(["Delete the Wake Mac shortcut on your iPhone."]) }
+    var removalEnds = Removal.left(["Delete the Wake Mac shortcut on your iPhone."])
+    /// Called where macOS would ask for the password.
+    var whenAsked: () -> Void = {}
+    func remove() async { whenAsked(); removal = removalEnds }
     func finishRemoving() {}
     func beginSetup() { begun = true }
     func finishSetup() { finished = true }

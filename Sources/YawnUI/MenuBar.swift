@@ -14,7 +14,7 @@ import YawnCore
 }
 
 @MainActor enum YawnPopUp {
-    fileprivate static let hanger = Hanger()
+    static let hanger = Hanger()
 
     /// The end of setup: only the pillow for a moment, then the menu.
     static func hello() { hanger.hello() }
@@ -24,27 +24,18 @@ import YawnCore
 
     static func openMenu() { hanger.openMenu() }
 
-    /// Asks macOS for the password while Yawn isn't looking.
-    static func askForPassword(_ controller: any YawnControlling) async {
-        await whileLookingAway(worked: { $0 }) {
-            await controller.run(.keepAwake)
-            return controller.steps[.keepAwake] == .done
-        }
-    }
-
     /// Yawn shuts its eyes and turns away, then `work` may open macOS's password window. After that it looks back.
+    /// Only one pillow does that. `inWindow` is for a window that the user can see and whose own pillow looks away meanwhile.
     @discardableResult
-    static func whileLookingAway<Result>(worked: (Result) -> Bool, _ work: () async -> Result) async -> Result {
-        let isFirst = await hanger.lookAway()
-        let result = await work()
-        if isFirst { hanger.lookBack(happy: worked(result)) }
-        return result
+    static func whileLookingAway<Result>(inWindow: Bool, for time: Duration = Motion.lookAway, worked: (Result) -> Bool,
+                                         _ work: () async -> Result) async -> Result {
+        await hanger.whileLookingAway(inWindow: inWindow, for: time, worked: worked, work)
     }
 }
 
 // MARK: - The icon
 
-@MainActor private final class MenuBarItem: NSObject {
+@MainActor final class MenuBarItem: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let pressed: () -> Void
 
@@ -114,16 +105,19 @@ extension PopUpKeeper {
 
 // MARK: - The window
 
-@MainActor private final class Hanger: NSObject {
+@MainActor final class Hanger: NSObject {
     private(set) var icon: MenuBarItem?
-    private var controller: (any YawnControlling)?
-    private var keeper: PopUpKeeper?
+    var controller: (any YawnControlling)?
+    var keeper: PopUpKeeper?
     private var openSetup: () -> Void = {}, openSettings: () -> Void = {}
 
     private final class Panel: NSPanel {
         /// Only the menu needs the keyboard. The pop-up lets typing go on where it was.
         var isMenu = false
         var pressed: (NSEvent) -> Bool = { _ in false }
+        var staysHidden = false
+        override func orderFrontRegardless() { if !staysHidden { super.orderFrontRegardless() } }
+        override func makeKeyAndOrderFront(_ sender: Any?) { if !staysHidden { super.makeKeyAndOrderFront(sender) } }
         override var canBecomeKey: Bool { isMenu }
         override var canBecomeMain: Bool { false }
         /// It may reach over the edge of the screen, where the empty part of the window is.
@@ -137,11 +131,18 @@ extension PopUpKeeper {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
-    private let stage = PopUpStage()
+    let stage = PopUpStage()
+    /// For tests: everything as usual, but nothing comes on the screen.
+    var staysHidden = false
+    var hangs: Bool { panel != nil }
     private var panel: Panel?
     private var link: CADisplayLink?
     private var last = 0.0, nextLook = 0.0
-    private var isAsking = false
+    /// How many times macOS is about to ask for the password, or asks. The pop-ups wait until that is over.
+    private var questions = 0
+    /// The pillow turns back, and is still there for a moment.
+    private var looksBack = false
+    var isAsking: Bool { questions > 0 || looksBack }
     /// What closes the menu from outside, while it is open.
     private var monitors: [Any] = []
     private var closedAt = 0.0
@@ -194,10 +195,10 @@ extension PopUpKeeper {
         }
     }
 
-    private func card(_ controller: any YawnControlling) -> MenuCard {
+    func card(_ controller: any YawnControlling) -> MenuCard {
         MenuCard(controller, enterPassword: { [weak self] in
             self?.letGo()
-            Task { await YawnPopUp.askForPassword(controller) }
+            Task { await self?.askForPassword(controller) }
         }, openSetup: { [weak self] in
             self?.closeMenu()
             self?.openSetup()
@@ -210,9 +211,16 @@ extension PopUpKeeper {
         })
     }
 
+    private func askForPassword(_ controller: any YawnControlling) async {
+        await whileLookingAway(inWindow: false, worked: { $0 }) {
+            await controller.run(.keepAwake)
+            return controller.steps[.keepAwake] == .done
+        }
+    }
+
     private func turnSleepBackOn(_ controller: any YawnControlling) async {
         guard controller.steps[.keepAwake] != .done else { return await controller.turnSleepBackOn() }
-        await YawnPopUp.whileLookingAway(worked: { $0 }) {
+        await whileLookingAway(inWindow: false, worked: { $0 }) {
             await controller.turnSleepBackOn()
             return controller.steps[.keepAwake] == .done
         }
@@ -317,7 +325,7 @@ extension PopUpKeeper {
                        show: { show(.ask(ask($0))) }, hide: { if case .ask = stage.content { stage.hide() } })
     }
 
-    private func ask(_ popUp: PopUp) -> PopUpStage.Ask {
+    func ask(_ popUp: PopUp) -> PopUpStage.Ask {
         switch popUp {
         case .yawn(.connection(let agents)):
             return .init(lost: agents) { [weak self] in self?.keeper?.open() }
@@ -327,7 +335,7 @@ extension PopUpKeeper {
             let isUpdate = controller?.oldHelperWorks == true
             return .init(text: isUpdate ? MenuWords.update : Account.popUp(), buttons: [.init(title: "Enter password") { [weak self] in
                 guard let self, let controller else { return }
-                Task { await YawnPopUp.askForPassword(controller) }
+                Task { await self.askForPassword(controller) }
             }], width: isUpdate ? 318 : Account.isAdmin ? 396 : 424)
         case .yawn(.sleep):
             return .init(turnSleepOn: { [weak self] in
@@ -354,10 +362,31 @@ extension PopUpKeeper {
         }
     }
 
-    /// Returns when everything hangs still, because macOS's window freezes Yawn's. False if it was already looking away.
-    func lookAway() async -> Bool {
-        guard !isAsking else { return false }
-        isAsking = true
+    @discardableResult
+    func whileLookingAway<Result>(inWindow: Bool, for time: Duration = Motion.lookAway, worked: (Result) -> Bool, _ work: () async -> Result) async -> Result {
+        questions += 1
+        var isHere = false
+        if inWindow { await makeRoom(time) } else { isHere = await lookAway() }
+        let result = await work()
+        questions -= 1
+        if isHere, hangs { lookBack(happy: worked(result)) } else if !isAsking, keeper?.popUp != nil { followPopUp() }
+        return result
+    }
+
+    /// The pillow in the window looks away, so whatever hangs here goes, and is gone before macOS's window freezes it.
+    private func makeRoom(_ time: Duration) async {
+        keeper?.close()
+        if stage.isMenu { letGo() }
+        // One that already looks away hangs still, and can only be taken down.
+        if stage.content == .shut { takeDown() } else { stage.hide(atOnce: true) }
+        try? await Task.sleep(for: time)
+        if hangs { takeDown() }
+    }
+
+    /// Returns when everything hangs still, because macOS's window freezes Yawn's. False if a pillow already looks away.
+    private func lookAway() async -> Bool {
+        guard questions == 1 else { return false }
+        looksBack = false
         let wasOpen = stage.isOpen
         if putUp(besideMiddle: true) { stage.lookAway() }
         keeper?.close()
@@ -367,14 +396,14 @@ extension PopUpKeeper {
         return true
     }
 
-    func lookBack(happy: Bool) {
-        guard panel != nil else { isAsking = false; return }
+    private func lookBack(happy: Bool) {
+        looksBack = true
         last = 0
         link?.isPaused = false
         stage.lookBack(happy: happy)
         stage.after(happy ? 1.1 : 0.6) { [weak self] in
             guard let self else { return }
-            isAsking = false
+            looksBack = false
             if keeper?.popUp != nil { followPopUp() } else { stage.hide() }
         }
     }
@@ -398,6 +427,7 @@ extension PopUpKeeper {
         stage.hang(at: place.x, on: screen.frame, besideMiddle: besideMiddle)
         let panel = Panel(contentRect: .init(x: place.x - stage.iconX, y: place.y - size.height, width: size.width, height: size.height),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.staysHidden = staysHidden
         panel.title = "Yawn"
         panel.isReleasedWhenClosed = false
         panel.isOpaque = false
@@ -449,6 +479,7 @@ extension PopUpKeeper {
         link = nil
         panel?.orderOut(nil)
         panel = nil
+        looksBack = false
         stage.reset()
     }
 }

@@ -5,7 +5,7 @@ import YawnCore
 @testable import YawnUI
 
 /// The place in the menu bar without its window.
-@MainActor private final class Place {
+@MainActor final class Place {
     private final class Time: TimeKeeping {
         private let passed = OSAllocatedUnfairLock(initialState: 1000.0)
         var now: Date { Date(timeIntervalSince1970: 1_800_000_000 + steady) }
@@ -23,7 +23,7 @@ import YawnCore
 
     private let time = Time(), need: YawnNeed?
     let keeper: PopUpKeeper
-    var hasScreen = true, isAsking = false, menu: String?
+    var hasScreen = true, isAsking = false, menu: String?, session = "a"
     private(set) var shown: PopUp?, seen: [YawnNeed] = []
 
     /// With a pop-up about this, or about an agent's question.
@@ -37,7 +37,7 @@ import YawnCore
     }
     func pass(_ seconds: Double) {
         time.pass(seconds)
-        keeper.update(questions: need == nil ? [AgentQuestion(session: "a", agent: .claude, asked: 1001)] : [], need: need, lidClosed: false, turnedOn: true)
+        keeper.update(questions: need == nil ? [AgentQuestion(session: session, agent: .claude, asked: 1001)] : [], need: need, lidClosed: false, turnedOn: true)
     }
     func follow() {
         keeper.follow(isAsking: isAsking, menu: menu, waiting: "Claude Code is waiting for you",

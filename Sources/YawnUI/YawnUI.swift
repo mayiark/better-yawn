@@ -64,6 +64,7 @@ public struct YawnKeys: Scene {
             // Steps happen in other windows, macOS's own or ChatGPT's. After each one, setup is in front again.
             window.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             flow.cameBack = { [weak window] in window?.comeBack() }
+            flow.whileLookingAway = { await YawnPopUp.whileLookingAway(inWindow: $0, for: $1, worked: { $0 }, $2) }
             flow.end = { [weak window] in window?.window.close() }
             window.onClose = { flow.close(); setup = nil }
             setup = window

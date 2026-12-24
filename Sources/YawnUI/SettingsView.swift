@@ -12,6 +12,8 @@ struct SettingsView: View {
 
     /// The question before removing Yawn is open. From then on `controller.removal` says how far it is.
     @State var asking = false
+    /// From the click on, so the pillow has looked away before macOS asks for the password.
+    @State private var isRemoving = false
     /// Asked for once, or the sentence would go away in the middle of it.
     @State private var needsPassword = true
     /// The tallest the window can be. Only the largest text on a small screen needs to scroll.
@@ -26,6 +28,7 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.textScale) private var u
+    @Environment(\.moving) private var seen
     @AccessibilityFocusState private var titleFocused: Bool
 
     private static let picture = 344.0
@@ -74,7 +77,7 @@ struct SettingsView: View {
     private enum Page: Equatable { case settings, question, removing, left([String]) }
     private var page: Page {
         switch controller.removal {
-        case .no: asking ? .question : .settings
+        case .no: isRemoving ? .removing : asking ? .question : .settings
         case .running: .removing
         case .left(let left): .left(left)
         }
@@ -254,9 +257,10 @@ struct SettingsView: View {
     }
 
     private func remove() {
+        isRemoving = true
         Task {
-            await YawnPopUp.whileLookingAway(worked: { $0 }) { await controller.remove(); return controller.removal != .no }
-            asking = false
+            await YawnPopUp.whileLookingAway(inWindow: seen, worked: { $0 }) { await controller.remove(); return controller.removal != .no }
+            (asking, isRemoving) = (false, false)
             // The window may have been closed meanwhile.
             if case .left = controller.removal { YawnWindows.showSettings(controller) }
         }

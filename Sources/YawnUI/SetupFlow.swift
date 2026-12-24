@@ -79,6 +79,13 @@ import YawnCore
     @ObservationIgnored var end: () -> Void = {}
     /// Told about changes that VoiceOver should read out.
     @ObservationIgnored var announce: (String) -> Void = { _ in }
+    /// The window is on the screen, so its own pillow is the one that looks away from the password.
+    @ObservationIgnored var isSeen = false
+    /// Gives Yawn time to look away, and then lets macOS ask. `work` returns whether it went well.
+    @ObservationIgnored var whileLookingAway: @MainActor (_ inWindow: Bool, _ time: Duration, _ work: @MainActor () async -> Bool) async -> Void = { _, time, work in
+        try? await Task.sleep(for: time)
+        _ = await work()
+    }
     /// A step is over, and the user may still be in another window.
     @ObservationIgnored var cameBack: () -> Void = {}
 
@@ -228,10 +235,8 @@ import YawnCore
         if page == .finish { isLate = true }
         wasUpdate = isUpdate
         looksAway = true
-        asking = Task { [pace, controller] in
-            try? await Task.sleep(for: pace.lookAway)
-            guard !Task.isCancelled else { return }
-            await controller.run(.keepAwake)
+        asking = Task { [controller] in
+            await lookAway { await controller.run(.keepAwake) }
             guard !Task.isCancelled else { return }
             asking = nil
             looksAway = false
@@ -250,13 +255,23 @@ import YawnCore
         }
     }
 
+    private func lookAway(_ work: () async -> Void) async {
+        await whileLookingAway(isSeen, pace.lookAway) { [controller] in
+            guard !Task.isCancelled else { return false }
+            await work()
+            return controller.steps[.keepAwake] == .done
+        }
+    }
+
     func turnSleepBackOn() {
         guard page == .sleep, asking == nil else { return }
         said = nil      // it may end the same way
-        asking = Task { [controller] in
-            await controller.turnSleepBackOn()
+        looksAway = !isDone(.keepAwake)     // the helper was lost meanwhile, and a new one needs the password
+        asking = Task { [controller, looksAway] in
+            if looksAway { await lookAway { await controller.turnSleepBackOn() } } else { await controller.turnSleepBackOn() }
             guard !Task.isCancelled else { return }
             asking = nil
+            self.looksAway = false
             update()
         }
     }

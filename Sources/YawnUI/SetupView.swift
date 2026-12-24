@@ -16,6 +16,7 @@ struct SetupView: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.textScale) private var textScale
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.moving) private var seen
     @State private var peek = false
     @AccessibilityFocusState private var titleFocused: Bool
 
@@ -45,6 +46,7 @@ struct SetupView: View {
             flow.announce = { AccessibilityNotification.Announcement($0).post() }
             titleFocused = true
         }
+        .onChange(of: seen, initial: true) { flow.isSeen = seen }
         .onChange(of: screen) { peek = false; titleFocused = true }
     }
 
