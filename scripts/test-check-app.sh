@@ -49,6 +49,16 @@ fresh "$1"; perl -pi -e 's/yawn-key-x{55}/"0123456789abcdef" x 4/ge' "$app/Conte
 expect "a Wake Mac with somebody's key is noticed" "Wake Mac has no place for yawn-key-$(printf 'x%.0s' {1..55})
 Wake Mac holds a key or an address"
 
+# Sparkle can replace Yawn, so only its exact file may go in, whatever the server sends or lies there already.
+mkdir -p "$lab/get/scripts" "$lab/get/.build" "$lab/stubs"
+cp "$scripts/get-sparkle.sh" "$lab/get/scripts/"
+(cd "$lab" && echo evil > wrong && zip -q wrong.zip wrong)
+printf '#!/bin/bash\nwhile [ "$1" != --output ]; do shift; done\ncp "%s" "$2"\n' "$lab/wrong.zip" > "$lab/stubs/curl"; chmod +x "$lab/stubs/curl"
+cp "$lab/wrong.zip" "$lab/get/.build/$(sed -n 's/^version=\(.*\)/Sparkle-\1.zip/p' "$scripts/get-sparkle.sh")"
+if PATH=$lab/stubs:$PATH "$lab/get/scripts/get-sparkle.sh" 2>/dev/null || [ -n "$(find "$lab/get/.build" -type f)" ]; then
+    echo "  FAIL  a Sparkle that isn't Sparkle's was taken"; failures=$((failures + 1))
+else echo "  ok    a Sparkle that isn't Sparkle's is refused"; fi
+
 # From here on as a release.
 mode=
 key=; [ -n "$UPDATE_KEY" ] || key="no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"$'\n'
