@@ -38,11 +38,13 @@ private final class Setup {
     let time = TestClock()
     let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
 
-    init(secure: Bool = false, trusted: Bool = true) throws {
+    /// `name` is what the certificate has to be for.
+    init(secure: Bool = false, trusted: Bool = true, name: String = "127.0.0.1") throws {
         relay = try LocalRelay()
         folder = FileManager.default.temporaryDirectory.appending(path: "yawn-pair-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        link = try PhoneLink(relay: secure ? relay.secure : relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: next,
+        let secureOne = URL(string: "https://\(name):\(relay.secure.port!)")!
+        link = try PhoneLink(relay: secure ? secureOne : relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: next,
                              clock: time.clock, anchors: trusted ? [relay.certificate] : nil, readAgain: 0.1, log: { [lines] line in lines.withLock { $0.append(line) } })
         events = Events(link.events())
     }
@@ -219,8 +221,9 @@ private final class Setup {
         #expect(s.relay.answers == 12)
     }
 
-    @Test func untrustedCertificateIsRefused() async throws {
-        let s = try Setup(secure: true, trusted: false)
+    /// Nobody trusts it, or it is a good one, but for another server.
+    @Test(arguments: [(false, "127.0.0.1"), (true, "localhost")]) func untrustedCertificateIsRefused(trusted: Bool, name: String) async throws {
+        let s = try Setup(secure: true, trusted: trusted, name: name)
         try await s.link.pair()
         await s.start()
         try await s.logged("not connected: untrusted", 2)
