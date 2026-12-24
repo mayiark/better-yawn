@@ -18,7 +18,8 @@ struct SetupView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.moving) private var seen
     @State private var peek = false
-    @AccessibilityFocusState private var titleFocused: Bool
+    /// The `screen` whose title VoiceOver goes to. The old one is still there for a moment, and must not get it.
+    @AccessibilityFocusState private var titleFocused: String?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -44,10 +45,10 @@ struct SetupView: View {
         .animation(.easeIn(duration: 0.16), value: screen)
         .onAppear {
             flow.announce = { AccessibilityNotification.Announcement($0).post() }
-            titleFocused = true
+            titleFocused = screen
         }
         .onChange(of: seen, initial: true) { flow.isSeen = seen }
-        .onChange(of: screen) { peek = false; titleFocused = true }
+        .onChange(of: screen) { peek = false; titleFocused = screen }
     }
 
     /// Old words leave to the left. The new ones arrive line by line, see `Arriving`.
@@ -357,7 +358,7 @@ struct SetupView: View {
     private func title(_ words: String, _ size: Double = 34, line: Double = 36.04, tracking: Double = -0.4, width: Double = column) -> some View {
         Lines(words, size, 900, line: line, tracking: tracking, width: width, most: size > 40 ? LastPage.title.most : 1.15)
             .accessibilityAddTraits(.isHeader)
-            .accessibilityFocused($titleFocused)
+            .accessibilityFocused($titleFocused, equals: screen)
             .modifier(Arriving(0))
     }
 
