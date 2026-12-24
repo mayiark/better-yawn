@@ -40,6 +40,7 @@ import YawnCore
     @Test func oneCodexWithManyCommandsIsEnough() {
         #expect(isUnheard(Agent(pid: 1, starts: 100, commands: 40), kind: .codex, for: 2700))
         #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 10), kind: .codex, for: 2700), "a few chats")
+        #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 25), kind: .codex, for: 2700), "less than half an hour")
         #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40, cpu: 0), kind: .codex, for: 2700), "nobody uses it")
         #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40, says: true), kind: .codex, for: 2700))
         #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40), installed: 100, kind: .codex, for: 2700), "it runs an older version")
