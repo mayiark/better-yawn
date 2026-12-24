@@ -590,8 +590,8 @@ public struct SystemClock: TimeKeeping {
             }
             askedToSleep = nil
             if gaveUp { gaveUp = false; changed = true }
-            // Someone is back and the work goes on, so why the Mac slept is old news.
-            if isNew, mac != nil, mac?.lidClosedSince == nil { saved.lastSleep = nil }
+            // Someone is back and the work goes on, so why the Mac slept is old news. It may have gone on before the lid was opened.
+            if isNew || status.decision == .hold(.agentsWorking), mac != nil, mac?.lidClosedSince == nil { saved.lastSleep = nil }
             failingSince = nil; releaseFailures = 0; refusedSince = nil
             problems[.hold] = nil; problems[.release] = nil; problems[.sleep] = nil
         } catch {

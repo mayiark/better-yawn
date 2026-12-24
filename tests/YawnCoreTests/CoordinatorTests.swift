@@ -831,6 +831,22 @@ private struct FakeSensors: MacSensing {
         #expect(v.yawn.status.decision == .hold(.agentsWorking) && v.yawn.status.lastSleep == nil)
     }
 
+    /// The charger is plugged in while the lid is still closed, and the agent goes on. Somebody opens the Mac, and hours later the work is done.
+    @Test func whyItSleptIsOldNewsAlsoIfTheWorkWentOnBeforeTheLidWasOpened() async {
+        let w = await cutOff()
+        w.clock.nap(3600)
+        w.change { $0.onBattery = false }
+        await w.wait(60)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.yawn.status.lastSleep == .batteryFloor, "the iPhone may still ask")
+        await w.lid(closed: false)
+        await w.wait(60)
+        #expect(w.yawn.status.cutOff == .batteryFloor, "the pop-up still says it")
+        w.yawn.cutOffWasSeen()
+        await w.agent(nil)
+        await w.wait(400)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone) && w.yawn.status.lastSleep == nil)
+    }
+
     // MARK: Told by itself, see `YawnNeed.cutOff`
 
     /// The Mac cooled down or is on the charger, and the agent simply goes on. The menu then only says that.
