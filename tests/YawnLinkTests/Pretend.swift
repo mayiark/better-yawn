@@ -67,7 +67,7 @@ final class Napping: Sendable {
     var downs: Int { events.withLock { $0.downs } }
     var messages: Int { events.withLock { $0.messages } }
 
-    init(ipv6: Bool = false, hidesAddress: Bool = false) throws {
+    init(ipv6: Bool = false, hidesAddress: Bool = false, connects: Bool = true) throws {
         relay = try LocalRelay()
         addresses = OSAllocatedUnfairLock(initialState: Resolver.ask(ipv6 ? "::1" : "127.0.0.1", relay.plain.port!))
         let resolver = Resolver { [addresses, lookups, slowLookup] _, _ in
@@ -82,7 +82,7 @@ final class Napping: Sendable {
             events.withLock { if case .up = event { $0.ups += 1 } else if event == .down { $0.downs += 1 } else { $0.messages += 1 } }
             return true
         }
-        connection.start()
+        if connects { connection.start() }
     }
     deinit { connection.stop() }
 

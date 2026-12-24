@@ -31,6 +31,9 @@ final class Connection: @unchecked Sendable {
     static let pingLimit = 4.0
     /// How long a working IPv6 connection waits for an IPv4 one.
     static let ipv4HeadStart = 0.5
+    /// After news of the network, a try that has had no answer for this long probably hangs on the old one. A slow network
+    /// answers sooner, also if its first packet gets lost and is sent again after a second.
+    static let silenceLimit = 1.5
     static let lookUpLimit = 1.0, connectLimit = 8.0, restTime = 300.0
     /// How long a connection over IPv6 looks for a way over IPv4. A message has to wait meanwhile, and after `check` the Mac
     /// may soon sleep.
@@ -60,6 +63,9 @@ final class Connection: @unchecked Sendable {
 
     // Only used on the connection's own thread.
     private var lastAsleep: Double
+    /// When the current try last got an answer, and whether there was news of the network since it began. Nil if another
+    /// connection is up meanwhile.
+    private var attempt: (answered: Double, hasNews: Bool)?
     /// The Mac slept or its network changed, so check the connection, or try again now.
     private var changed = false
     private var sent: [Double] = [], lastSent = 0.0
@@ -180,9 +186,12 @@ final class Connection: @unchecked Sendable {
 
     /// Waits for one step of connecting. A sleep in the middle makes the attempt worthless.
     private func step(_ sockets: [Int32], _ readiness: Waiter.Readiness, until limit: Double) throws -> [Int32] {
-        let left = limit - clock.awake()
+        let silence = attempt.map { $0.hasNews ? $0.answered + Self.silenceLimit : limit } ?? limit
+        let left = min(limit, silence) - clock.awake()
         guard left > 0 else { throw LinkFailure.timeout }
         let result = pause(for: sockets, readiness, seconds: left)
+        if !result.ready.isEmpty { attempt?.answered = clock.awake() }
+        if result.newNetwork || result.asked { attempt?.hasNews = true }
         if isStopped { throw LinkFailure.stopped }
         if result.slept || watched.map(result.ready.contains) == true { throw LinkFailure.interrupted }
         return result.ready
@@ -191,8 +200,10 @@ final class Connection: @unchecked Sendable {
     // MARK: Connecting
 
     private func connected(_ use: (any Channel, Int32, [UInt8]) throws -> Void) throws {
+        attempt = better == nil ? (clock.awake(), false) : nil
         let ready = try better ?? openConnection(until: clock.awake() + Self.connectLimit)
         better = nil
+        attempt = nil
         defer { close(ready.fd) }
         try use(ready.channel, ready.fd, ready.early)
     }

@@ -221,4 +221,45 @@ import Testing
         }
         #expect(mac.relay.pings == 22 && mac.ups == 1)
     }
+
+    // MARK: - News of the network while it connects
+
+    /// Yawn opens before the network works, so its first try hangs. It is given up once the network is there, and not at its end.
+    @Test(arguments: ["no answer", "stuck later"], [0.2, 5]) func theFirstTryDoesNotHangOnTheOldNetwork(kind: String, newsAfter: Double) async throws {
+        let mac = try Napping(connects: false), nowhere = try SilentPort()
+        defer { nowhere.shut() }
+        let good = mac.addresses.withLock { $0 }, silent = Resolver.ask("127.0.0.1", nowhere.port)
+        if kind == "no answer" { mac.addresses.withLock { $0 = silent } } else { mac.relay.holdUp() }
+        mac.connection.start()
+        try await until("a try") { mac.tries == 1 }
+        try await mac.awake(newsAfter)
+        mac.addresses.withLock { $0 = good }
+        if kind == "stuck later" { mac.relay.hurryUp() }
+        mac.connection.check()      // the same as news of the network
+        try await mac.time.settle(grace: true, mac.connection.poke)
+        if newsAfter < Connection.silenceLimit {
+            #expect(mac.tries == 1, "an answer may still come")
+            try await mac.awake(Connection.silenceLimit - newsAfter)
+        }
+        try await mac.isUp()        // no more time passes
+        #expect(mac.tries == 2)
+    }
+
+    /// Joining a network makes a lot of news. A connection that is nearly there is left alone, and nothing is tried in a hurry.
+    @Test func manyNewsDoNotMeanManyTries() async throws {
+        let mac = try Napping(connects: false), nowhere = try SilentPort()
+        defer { nowhere.shut() }
+        let good = mac.addresses.withLock { $0 }, silent = Resolver.ask("127.0.0.1", nowhere.port)
+        mac.addresses.withLock { $0 = silent }
+        mac.connection.start()
+        try await until("a try") { mac.tries == 1 }
+        for _ in 1...20 { mac.connection.check(); try await mac.awake(0.3) }
+        #expect(mac.tries >= 3 && mac.tries <= 5, "\(mac.tries) tries in 6 s")
+        mac.addresses.withLock { $0 = good }
+        try await mac.awake(Connection.silenceLimit)
+        try await mac.isUp()
+        let tries = mac.tries, visits = mac.relay.visits
+        for _ in 1...20 { mac.connection.check(); try await mac.awake(0.3) }
+        #expect(mac.ups == 1 && mac.downs == 0 && mac.tries == tries && mac.relay.visits == visits)
+    }
 }
