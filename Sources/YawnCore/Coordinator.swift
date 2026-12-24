@@ -464,6 +464,7 @@ public struct SystemClock: TimeKeeping {
             if let slept = sleptAnyway, let screenOn, screenOn > slept { sleptAnyway = nil }
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
+            if let told = saved.cutOffTold, isOver(told, for: mac) { saved.cutOffTold = nil }
 
             decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: mac, settings: limits, runIsNear: plans.needMac(at: now), now: now)
 
@@ -673,13 +674,19 @@ public struct SystemClock: TimeKeeping {
         let why = whySleep(reason, at: time)
         saved.lastSleep = why
         let isCutOff = [.batteryFloor, .heat].contains(why) && sessions.contains { $0.state == .working || $0.runningCommands > 0 }
-        saved.cutOff = isCutOff ? .init(reason: why, asleep: asleep ?? clock.timeAsleep) : nil
+        saved.cutOff = isCutOff && why != saved.cutOffTold ? .init(reason: why, asleep: asleep ?? clock.timeAsleep) : nil
     }
 
     /// Somebody has read why the Mac slept in the middle of an agent's work.
     public func cutOffWasSeen() {
+        if let cut = saved.cutOff { saved.cutOffTold = cut.reason }
         saved.cutOff = nil
         refresh()
+    }
+
+    /// Whether the Mac could stay awake again as far as this limit goes.
+    private func isOver(_ limit: SleepReason, for mac: MacState) -> Bool {
+        limit == .heat ? mac.heat < limits.heatLimit : mac.batteryPercent > (mac.onBattery ? limits.batteryFloor : Self.empty)
     }
 
     /// Since when an agent has been waiting, in `steady` time. Without internet it still gets its time after a command has
@@ -791,6 +798,8 @@ public struct SystemClock: TimeKeeping {
         /// A limit cut off an agent that worked, and nobody has read that yet. With how long the Mac had slept until then.
         struct CutOff: Codable, Equatable { var reason: SleepReason, asleep: Double }
         var cutOff: CutOff?
+        /// The limit somebody has read about. The Mac may fall asleep because of it again and again until it is over, and that is no news.
+        var cutOffTold: SleepReason?
         var heardFromPhone = false
         var madePhoneKeys = false
         var awaitsFirstPress = false
@@ -814,6 +823,7 @@ public struct SystemClock: TimeKeeping {
             settings = try saved.decode(YawnSettings.self, forKey: .settings)       // always there, or the file is damaged
             lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
             cutOff = try? saved.decode(CutOff.self, forKey: .cutOff)
+            cutOffTold = try? saved.decode(SleepReason.self, forKey: .cutOffTold)
             knowsSleepIsOff = (try? saved.decode(Bool.self, forKey: .knowsSleepIsOff)) ?? false
             asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false

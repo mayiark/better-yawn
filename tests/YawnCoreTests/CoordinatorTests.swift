@@ -970,6 +970,54 @@ private struct FakeSensors: MacSensing {
         #expect(third.yawn.status.cutOff == nil)
     }
 
+    /// The Mac is opened several times without a charger, and the agent never gets to finish.
+    @Test(arguments: [SleepReason.heat, .batteryFloor], [true, false]) func oneLimitIsOnlyToldOnce(limit: SleepReason, reopens: Bool) async {
+        func reach(_ w: World) { w.change { if limit == .heat { $0.heat = .critical } else { $0.onBattery = true; $0.batteryPercent = 15 } } }
+        func sleepAndOpen(_ w: World) async {
+            await w.lid(closed: true)
+            w.clock.nap(3600)
+            await w.lid(closed: false)
+        }
+        var w = await World()
+        await w.agent(.working)
+        reach(w)
+        await w.settle()
+        await sleepAndOpen(w)
+        #expect(w.yawn.status.cutOff == limit)
+        await sleepAndOpen(w)
+        #expect(w.yawn.status.cutOff == limit, "nobody has read it yet")
+        w.yawn.cutOffWasSeen()
+        if reopens {
+            await w.yawn.stop()
+            w = await World(file: w.file, clock: w.clock, mac: w.mac)
+            await w.agent(.working)
+        }
+        for _ in 0..<3 {
+            await sleepAndOpen(w)
+            #expect(w.yawn.status.cutOff == nil && w.yawn.status.lastSleep == limit, "only the menu still says it")
+        }
+        w.change { $0.heat = .normal; $0.onBattery = false }
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.agentsWorking))
+        reach(w)
+        await w.settle()
+        await sleepAndOpen(w)
+        #expect(w.yawn.status.cutOff == limit, "it went on and had to stop again")
+    }
+
+    /// Somebody read about the battery, and later the Mac slept because of the heat.
+    @Test func anotherLimitIsNews() async {
+        let w = await cutOff()
+        w.clock.nap(3600)
+        await w.lid(closed: false)
+        w.yawn.cutOffWasSeen()
+        w.change { $0.heat = .critical }
+        await w.lid(closed: true)
+        w.clock.nap(3600)
+        await w.lid(closed: false)
+        #expect(w.yawn.status.cutOff == .heat)
+    }
+
     @Test(arguments: [true, false]) func aNormalSleepMakesItOldNews(lidOpen: Bool) async {
         let w = await cutOff()
         await w.agent(nil)
