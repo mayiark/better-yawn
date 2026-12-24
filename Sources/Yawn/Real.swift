@@ -91,13 +91,19 @@ extension Pieces {
     }
 
     @MainActor private static func open(_ agent: AgentKind) {
-        let app = AgentFinder().app(of: agent)
-        if agent == .codex, let app {
-            // Yawn gets approved in ChatGPT's settings. There is no link to the page inside them.
-            NSWorkspace.shared.open([URL(string: "codex://settings")!], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-        } else if let app = app ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
-            NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        let app = AgentFinder().app(of: agent), configuration = NSWorkspace.OpenConfiguration()
+        guard let (app, page) = place(of: agent, app: app, terminal: NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")) else { return }
+        if let page { NSWorkspace.shared.open([page], withApplicationAt: app, configuration: configuration) } else {
+            NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         }
+    }
+
+    /// Where setup sends the user, and what that app opens.
+    static func place(of agent: AgentKind, app: URL?, terminal: URL?) -> (app: URL, page: URL?)? {
+        // Yawn gets approved in ChatGPT's settings. There is no link to the page inside them.
+        if let app { return (app, agent == .codex ? URL(string: "codex://settings") : nil) }
+        // A folder gets a new window. The one that is open may be busy, and a Codex that already runs doesn't ask about Yawn.
+        return terminal.map { ($0, .homeDirectory) }
     }
 }
 

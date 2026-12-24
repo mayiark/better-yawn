@@ -240,6 +240,16 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
 
 // MARK: - Tests
 
+/// Codex only asks about Yawn when it starts, and the Terminal window that is open may have one running.
+@Test func approvingInTerminalGetsANewWindow() throws {
+    let terminal = URL(filePath: "/System/Applications/Utilities/Terminal.app"), chat = URL(filePath: "/Applications/ChatGPT.app")
+    let new = try #require(Pieces.place(of: .codex, app: nil, terminal: terminal))
+    #expect(new.app == terminal && new.page == .homeDirectory)
+    let settings = try #require(Pieces.place(of: .codex, app: chat, terminal: terminal))
+    #expect(settings.app == chat && settings.page?.absoluteString == "codex://settings")
+    #expect(Pieces.place(of: .codex, app: nil, terminal: nil) == nil)
+}
+
 @Test func onlyTheRealAppIsReal() {
     func launch(_ id: String?, _ path: String, _ environment: [String: String] = [:]) -> Launch {
         Launch(environment: environment, bundleID: id, bundlePath: path)
