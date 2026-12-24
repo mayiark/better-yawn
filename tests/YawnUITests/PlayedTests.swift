@@ -345,7 +345,7 @@ import YawnCore
         other.window.close()
     }
 
-    /// On a 13-inch MacBook, the button beside the server's field was under the Dock.
+    /// Or the button beside the server's field would be under the Dock of a 13-inch MacBook.
     @Test func settingsGrowsAboveTheDock() async throws {
         let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done])
         (fake.phoneIsPaired, fake.updatesItself, fake.countsThisMac, fake.ownServer) = (true, true, true, "")

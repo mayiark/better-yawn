@@ -2136,7 +2136,7 @@ private extension World {
     }
 
     /// An old helper, or macOS said no.
-    @Test func ifNoWakeCanBeSetTheMacSleepsAsBefore() async {
+    @Test func ifNoWakeCanBeSetTheMacSleepsAsUsual() async {
         let w = await World()
         w.blocker.failWake = true
         await w.workWithLidClosed()

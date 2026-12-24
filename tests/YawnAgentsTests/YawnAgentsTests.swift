@@ -1673,7 +1673,7 @@ extension SessionTracker {
         #expect(try files.destinationOfSymbolicLink(atPath: folder.path).hasSuffix("away") && !files.fileExists(atPath: box.root.appending(path: "away").path))
     }
 
-    @Test func missingOutdatedAndTurnedOff() throws {
+    @Test func outdatedAndTurnedOff() throws {
         let box = try Sandbox(); defer { box.remove() }
         try box.installer.install(for: .claude)
         try Data("newer program".utf8).write(to: box.program)

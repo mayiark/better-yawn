@@ -155,7 +155,7 @@ private struct Mac {
         #expect(mac.asleep.first == 500)
     }
 
-    /// Without a new turn it is something that went on after the reply, as before. An older Yawn saved no turns.
+    /// Without a new turn it is something that went on after the reply. An older Yawn saved no turns.
     @Test(arguments: ["1", nil]) func theSameTurnStaysOver(turn: String?) {
         var mac = Mac()
         mac.run(until: 1000, before.dropLast() + [event("Stop", 61, turn: turn), event("PreModelRequest", 100, turn: turn), event("ModelRequestDone", 110, turn: turn)])

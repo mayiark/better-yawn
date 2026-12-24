@@ -54,7 +54,7 @@ import Testing
 
         @Test(arguments: [(0, nil), (-128, .cancelled), (-60005, .cancelled), (10, .unsafeFolder), (11, .wrongHelper), (12, .macOSRefused),
                           (13, .sleepStillOff), (14, .diskFull), (1, .failed(1))] as [(Int, HelperError?)])
-        func everyAnswerMeansTheSameAsBefore(number: Int, error: HelperError?) async throws {
+        func everyAnswerHasItsMeaning(number: Int, error: HelperError?) async throws {
             let pretend = try Pretend("echo asking; echo \(number)")
             defer { pretend.clean() }
             var found: HelperError?

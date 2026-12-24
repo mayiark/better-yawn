@@ -7,7 +7,7 @@ import os
 @preconcurrency import XPC
 @testable import YawnPower
 
-// Lease.swift, HelperServer.swift and Wire.swift here are links to the real helper's files, because an executable's
+// The other files here, except the tests, are links to the real helper's files, because an executable's
 // code can't be imported without adding it to Package.swift. No test touches this Mac's sleep.
 
 /// Stands in for macOS. `disabled` outlives any one `Lease`, like the real setting outlives the helper.
@@ -509,7 +509,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         lease.tick()
         #expect(!mac.disabled && !lease.hold(1, until: limit) && !mac.disabled)
         mac.now = Danger(battery: .percent(10), heat: .fine)
-        #expect(!lease.hold(1, until: limit), "the battery counts as before")
+        #expect(!lease.hold(1, until: limit), "the battery always counts")
     }
 
     @Test(arguments: [Danger(battery: .unreadable, heat: .fine), Danger(battery: .percent(80), heat: nil)])
@@ -1556,7 +1556,7 @@ private final class FakeApp: @unchecked Sendable {
         }
     }
 
-    /// Refusals come every minute, and each one left a socket open until the helper couldn't even start pmset any more.
+    /// Refusals come every minute. If each one left a socket open, the helper couldn't even start pmset after a while.
     /// This refusal is pretend, but the socket is real. It goes to macOS's Bonjour service and asks for nothing.
     @Test func aRefusalLeavesNothingOpen() {
         let ends = ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001)

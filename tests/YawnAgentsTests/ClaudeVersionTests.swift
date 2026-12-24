@@ -172,7 +172,7 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentS
         #expect(minutesUntilOver(["UserPromptSubmit"]) == 15)
         #expect(minutesUntilOver(["UserPromptSubmit", "PostToolBatch"]) == 15)
         #expect(minutesUntilOver(["UserPromptSubmit", "IdleReminder"]) == 0, "Claude Code says that it waits")
-        #expect(minutesUntilOver(["UserPromptSubmit"], silent: []) == 60, "as before with a newer Claude Code")
+        #expect(minutesUntilOver(["UserPromptSubmit"], silent: []) == 60, "a Claude Code that has Interrupt")
         #expect(minutesUntilOver(["UserPromptSubmit"], from: 40) == 45, "Yawn was opened later, and 5 minutes show enough")
     }
 

@@ -65,11 +65,11 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
     #expect(run([session(.codex, .waitingForUser, -500)], phone: ago(-500)) == .allowSleep(.agentsDone))
 }
 
-@Test func settingsSavedWithTheOldTimeLimitsStillLoad() throws {
-    let old = #"{"enabled":true,"batteryFloor":30,"heatLimit":2,"maxLidClosedHours":3,"maxLidClosedHoursCharging":12,"graceMinutes":10,"popsUp":false}"#
+@Test func unknownSettingsAreLeftOut() throws {
+    let saved = #"{"enabled":true,"batteryFloor":30,"heatLimit":2,"maxLidClosedHours":3,"maxLidClosedHoursCharging":12,"graceMinutes":10,"popsUp":false}"#
     var expected = YawnSettings()
     expected.batteryFloor = 30; expected.graceMinutes = 10; expected.popsUp = false
-    #expect(try JSONDecoder().decode(YawnSettings.self, from: Data(old.utf8)) == expected)
+    #expect(try JSONDecoder().decode(YawnSettings.self, from: Data(saved.utf8)) == expected)
 }
 
 /// "heatLimit" was saved with every other setting, so it doesn't say that anybody chose it. What can't be read counts as careful.
