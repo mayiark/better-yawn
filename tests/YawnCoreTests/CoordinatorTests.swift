@@ -1188,6 +1188,7 @@ private struct FakeSensors: MacSensing {
 
     @Test func offlineOnBatteryStopsWaitingForTheIPhone() async {
         let w = await World()
+        w.yawn.settings.graceMinutes = 30
         w.change { $0.onBattery = true }
         w.phone.input.yield(.connected(true))
         await w.workWithLidClosed()

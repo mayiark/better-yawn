@@ -1532,7 +1532,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         phone.error = error
         await w.app.run(.phone)
         let text = try #require(error.errorDescription)
-        #expect(w.app.steps[.phone] == .failed(text) && !text.contains("That didn't work"))
+        #expect(w.app.steps[.phone] == .failed(text) && !text.contains("That didn"))
         await w.end()
     }
 
