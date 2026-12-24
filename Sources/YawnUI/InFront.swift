@@ -110,10 +110,14 @@ enum Pressed {
 struct ScreenWindow: Equatable {
     var number: Int, pid: pid_t, frame: CGRect, level: Int
 
+    /// What macOS says about each of them.
+    static func list() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+
     @MainActor static func all() -> [ScreenWindow] {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let height = NSScreen.screens.first?.frame.height ?? 0
-        return list.compactMap { .init($0, mainHeight: height) }
+        return list().compactMap { .init($0, mainHeight: height) }
     }
 
     init?(_ info: [String: Any], mainHeight: Double) {
@@ -231,8 +235,7 @@ final class PasswordWatch: @unchecked Sendable {
 
     /// These two draw macOS's password windows. The names of programs, unlike the titles of windows, need no permission.
     static func window() -> Int? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.first { ["SecurityAgent", "coreautha"].contains($0[kCGWindowOwnerName as String] as? String) }?[kCGWindowNumber as String] as? Int
+        ScreenWindow.list().first { ["SecurityAgent", "coreautha"].contains($0[kCGWindowOwnerName as String] as? String) }?[kCGWindowNumber as String] as? Int
     }
     static let isOnScreen: @Sendable () -> Bool = { window() != nil }
 }

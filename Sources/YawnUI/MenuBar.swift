@@ -85,8 +85,7 @@ extension NSScreen {
 
     /// Nil while there is no menu bar, for example over a full-screen app. Needs no permission.
     fileprivate var menuBarHeight: Double? {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        for window in list where window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)) {
+        for window in ScreenWindow.list() where window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)) {
             guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds),
                   abs(rect.minX - frame.minX) < 1, abs(rect.width - frame.width) < 1 else { continue }
             return rect.height
