@@ -1750,6 +1750,19 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.problem == nil)
     }
 
+    /// The next try by itself would be a minute later, and somebody who just set it up closes the lid before.
+    @Test func aNewHelperIsUsedAtOnce() async {
+        let w = await World()
+        w.blocker.failBlock = true; w.blocker.state = .notInstalled
+        await w.agent(.working)
+        await w.wait(40)
+        #expect(w.yawn.status.decision == .allowSleep(.yawnFailed))
+        w.blocker.failBlock = false; w.blocker.state = .ready
+        w.yawn.recheck(blockerWorks: true)
+        await w.settle()
+        #expect(w.blocker.calls.last == .block && w.yawn.status.decision == .hold(.agentsWorking) && w.yawn.status.problem == nil)
+    }
+
     /// The menu says "in about 15 seconds".
     @Test func aReleaseThatWorksLaterEndsItsProblem() async {
         let w = await World()
