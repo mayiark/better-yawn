@@ -39,6 +39,7 @@ begin() {
     echo true > "$lab/draft"
     touch "$lab/changed"        # what changed in the helper
     echo 3 > "$lab/old-helper"
+    echo v0.0.1 > "$lab/last"   # the newest one on GitHub
     cp "$lab/scripts/app.conf" "$lab/old-conf"      # of the last release
     stub bin/git "case \"\$*\" in
         *' rev-parse --verify --quiet v$VERSION^{commit}') cat '$lab/tag' 2>/dev/null ;;
@@ -47,11 +48,15 @@ begin() {
         *' show v$VERSION:Sources/YawnHelper/Wire.swift') echo '    static let version: UInt64 = 4' ;;
         *' show v0.0.1:scripts/app.conf') cat '$lab/old-conf' ;;
         *' show v0.0.1:Sources/YawnHelper/Wire.swift') echo \"    static let version: UInt64 = \$(cat '$lab/old-helper')\" ;;
+        *' tag --list v* --sort=-version:refname') echo v$VERSION; cat '$lab/taken-back' 2>/dev/null; echo v0.0.1 ;;
+        *' diff --name-only v0.0.2 v$VERSION -- Sources/YawnHelper') echo x.swift ;;
+        *' show v0.0.2:scripts/app.conf') cat '$lab/old-conf' ;;
+        *' show v0.0.2:Sources/YawnHelper/Wire.swift') echo '    static let version: UInt64 = 4' ;;
         *) echo \"unexpected: git \$*\"; exit 9 ;;
     esac"
     stub bin/gh "case \"\$1 \$2\" in
         'release view') cat '$lab/draft' ;;
-        'release list') echo v0.0.1 ;;
+        'release list') cat '$lab/last' ;;
         'release download') cp '$lab/release/$zip' '$lab/release/$zip.sha256' \"\${@: -1}\"
             [[ \"\$*\" != *' --pattern install.sh '* ]] || cp '$lab/release/install.sh' \"\${@: -1}\" ;;
         'attestation verify')
@@ -92,7 +97,10 @@ begin; stub .build/sparkle/bin/generate_keys 'echo another+key'; stops "this Mac
 begin; sed -i '' 's/^UPDATE_KEY=.*/UPDATE_KEY=/' "$lab/scripts/app.conf"; stops "app.conf has no key" "UPDATE_KEY in scripts/app.conf is empty"
 begin; stub scripts/check-app.sh 'echo "  FAIL  pretend"; exit 1'; stops "check-app.sh finds something" "the app isn't right"
 begin; stub scripts/check-app.sh 'echo "  note  no macOS 14 SDK here, so the needs of Yawn weren'"'"'t compared with it"'; stops "nobody compared it with macOS 14" "macOS 14 SDK"
-begin; echo x.swift > "$lab/changed"; echo 4 > "$lab/old-helper"; stops "a changed helper with the same version" "its version is still 4"
+begin; echo x.swift > "$lab/changed"; echo 4 > "$lab/old-helper"; stops "a changed helper with the same version" "which has version 4"
+begin; echo v0.0.2 > "$lab/taken-back"; stops "a release that was taken back had another helper with this version" "the one of v0.0.2"
+begin; : > "$lab/last"; echo x.swift > "$lab/changed"; echo 4 > "$lab/old-helper"; stops "the same, after the only release was taken back" "the one of v0.0.1"
+begin; : > "$lab/last"; sed -i '' 's/^UPDATE_KEY=.*/UPDATE_KEY=older+key/' "$lab/old-conf"; stops "another key, after the only release was taken back" "UPDATE_KEY in app.conf isn't the one of v0.0.1"
 begin; sed -i '' 's/^UPDATE_KEY=.*/UPDATE_KEY=older+key/' "$lab/old-conf"; stops "the last release has another key" "UPDATE_KEY in app.conf isn't the one of v0.0.1"
 begin; sed -i '' 's/^BUNDLE_ID=.*/BUNDLE_ID=sh.starlit.other/' "$lab/old-conf"; stops "the last release was another app" "BUNDLE_ID in app.conf isn't the one of v0.0.1"
 begin; sed -i '' 's/^VERSION=.*/VERSION=0.0.1/; s|^UPDATE_FEED=.*|UPDATE_FEED=https://example.invalid/feed.xml|' "$lab/old-conf"; signs "a release with another version and address for updates"

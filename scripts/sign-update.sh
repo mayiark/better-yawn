@@ -42,6 +42,9 @@ git -C "$root" show "$tag:scripts/install.sh" | sed -e "s/@VERSION@/$VERSION/" -
 
 echo "3. Comparing it with the last release"
 last=$(gh release list --repo "$repo" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')
+earlier=$(git -C "$root" tag --list 'v*' --sort=-version:refname | grep -vxF "$tag" || true)
+# A release that was taken back is gone from GitHub, but the Macs that got it are still out there. Its tag stays on this Mac.
+[ -n "$last" ] || last=$(head -1 <<<"$earlier")
 if [ -n "$last" ]; then
     # Every Yawn out there only takes updates that its own key signed and that are for its own app. With another key here,
     # none of them would ever update again, and nothing would say so.
@@ -49,12 +52,14 @@ if [ -n "$last" ]; then
     for name in UPDATE_KEY BUNDLE_ID; do
         [ "$(was $name)" = "${!name}" ] || stop "$name in app.conf isn't the one of $last, so no installed Yawn would take this update. A new key has to come in an update signed with the old one, see make-feed.sh."
     done
-    # Yawn only replaces the installed helper if the new one has a higher version.
-    helper() { git -C "$root" show "$1:Sources/YawnHelper/Wire.swift" | sed -n 's/.*static let version: UInt64 = //p'; }
-    changed=$(git -C "$root" diff --name-only "$last" "$tag" -- Sources/YawnHelper)
-    new=$(helper "$tag") old=$(helper "$last")
-    [ -z "$changed" ] || [ "$new" -gt "$old" ] || stop "the helper changed since $last, but its version is still $old."
 fi
+# Yawn only replaces the installed helper if the new one has a higher version. So this looks at each version there ever was.
+helper() { git -C "$root" show "$1:Sources/YawnHelper/Wire.swift" | sed -n 's/.*static let version: UInt64 = //p'; }
+new=$(helper "$tag")
+for one in $earlier; do
+    changed=$(git -C "$root" diff --name-only "$one" "$tag" -- Sources/YawnHelper) old=$(helper "$one")
+    [ -z "$changed" ] || [ "$new" -gt "$old" ] || stop "the helper isn't the one of $one, which has version $old. Give it a higher one, or Macs with that one keep it."
+done
 
 echo "4. Signing"
 "$root/scripts/make-feed.sh" "$work/$zip" "https://github.com/$repo/releases/download/$tag/$zip" "$work/appcast.xml" --account "$account"
