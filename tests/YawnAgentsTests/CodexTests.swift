@@ -169,6 +169,33 @@ private struct Mac {
     }
 }
 
+/// Somebody sets Yawn up while Codex works, and closes the lid. Codex tells Yawn about it from the next answer on. It waits 3 s
+/// for Yawn's program, and the first start of that can take longer on a busy Mac. Then the end of the answer is all that comes.
+@Suite struct CodexApprovedInTheMiddleTests {
+    private let first = [event("ModelRequestDone", 10)]
+
+    @Test func theCommandAfterItKeepsTheMacAwake() {
+        var mac = Mac(), shortened = Mac()
+        let test = { YawnAgentsTests.command(from: 11, to: 1800, at: $0) }
+        mac.run(until: 2090, first + [event("PreModelRequest", 1801), event("ModelRequestDone", 1810), event("Stop", 1811)], commands: test)
+        #expect(mac.asleep.isEmpty)
+        shortened.run(until: 1800, first + [event("CompactionDone", 9)], commands: test)
+        #expect(shortened.asleep.isEmpty)
+        var review = Mac()
+        review.run(until: 1800, [event("ReviewRequestDone", 10, turn: "r")], commands: test)
+        #expect(review.asleep.isEmpty)
+    }
+
+    @Test func theMacSleepsIfThatWasTheEnd() {
+        var mac = Mac()
+        mac.run(until: 1000, first + [event("Stop", 11)])
+        #expect(mac.asleep.first == 312)
+        var closed = Mac()
+        closed.run(until: 1000, [event("SessionEnd", 9)] + first)
+        #expect(closed.asleep.contains(20), "the last answer was still being saved when the chat was closed")
+    }
+}
+
 /// Codex asks for approval before another model decides, and doesn't say that nobody else has to.
 @Suite struct CodexApprovalTests {
     private func asked(_ name: String = "PermissionRequest") -> [AgentEvent] {

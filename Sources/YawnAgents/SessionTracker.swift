@@ -256,7 +256,7 @@ struct SessionTracker {
         let last = all.last!, events = all.filter { $0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started) }
         var working: Bool?, turnOver = false, now = State(since: events[0].moment)
         // Whether the chat's own turn goes on, which ends by itself, which one the user started, and which ended last. Only for Codex.
-        var isAnswering = false, prompted: String?, ended: String?
+        var isAnswering = false, hasEnded = false, prompted: String?, ended: String?
         func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells }
         for e in events {
             let by = e.by ?? ""
@@ -310,11 +310,13 @@ struct SessionTracker {
             // In a turn, Codex goes on at once after it shortened the chat. Without one, the user asked for just that.
             case "CompactionDone" where e.by == nil && !isAnswering && e.turn != prompted:
                 set(false, e); turnOver = true; ended = ""      // whatever comes next is new
-            case "ModelRequestDone", "ReviewRequestDone", "CompactionDone":   // only matters for work that went on after the turn
+            case "ModelRequestDone", "ReviewRequestDone", "CompactionDone":   // mostly matters for work that went on after the turn
+                // Codex was at work when Yawn was approved, and the start of this answer got lost. If it was the last one, Stop comes at once.
+                if working == nil, !hasEnded, e.event != "CompactionDone" { set(true, e) }
                 if e.by == nil, e.event == "ModelRequestDone" { isAnswering = true }
                 if turnOver, working == true { set(false, e) }
             case "SessionEnd":
-                set(nil, e); now.later = nil; now.questions = [:]; now.tools = []; now.steps = [:]
+                set(nil, e); hasEnded = true; now.later = nil; now.questions = [:]; now.tools = []; now.steps = [:]
             default: break
             }
         }
