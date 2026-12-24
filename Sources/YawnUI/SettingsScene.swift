@@ -62,7 +62,7 @@ struct SettingsScene: View {
 }
 
 @MainActor @Observable final class SettingsStage {
-    /// `asking` is while macOS asks for the password, and goes on like `crying` as soon as that is over.
+    /// `asking` is while macOS asks for the password, or will in a moment. `crying` is what comes after it.
     enum Mood { case awake, off, sad, crying, asking }
     /// What comes up to show a value.
     enum Prop: Hashable {
@@ -95,8 +95,6 @@ struct SettingsScene: View {
     @ObservationIgnored private var clock = Later()
     @ObservationIgnored private var last: Date?
     @ObservationIgnored private var tears = Tears()
-    /// macOS may ask any moment now, or asks.
-    @ObservationIgnored private(set) var isWaiting = false
     @ObservationIgnored private var springs = Part.allCases.map { part in
         switch part {
         case .left, .right: Spring(0, 320, 24)
@@ -169,28 +167,18 @@ struct SettingsScene: View {
     private func moodChanged(from old: Mood) {
         clock.cancel()
         prop = nil
-        isWaiting = mood == .asking
         if still { tears = isCrying ? .still(mood == .sad ? .drip : isWaiting ? .hold : .pour) : Tears() }
         for part in Self.quick {
-            // This has to be over before macOS asks for the password and freezes the window.
+            // Turned away before macOS asks for the password.
             (springs[part.rawValue].stiffness, springs[part.rawValue].damping) = mood == .asking ? (700, 50) : (150, 17)
         }
         pose()
         guard !still else { return }
-        if isWaiting { clock.after(5) { [weak self] in self?.lookBack() } }     // it never asked
         if [.sad, .crying, .asking].contains(old), !isCrying { relax() } else if old == .off, !isCrying { hop() } else if !isCrying { nudge() }
     }
 
     private var isCrying: Bool { mood != .awake && mood != .off }
-
-    /// The password is in, and it goes on crying.
-    private func lookBack() {
-        guard isWaiting else { return }
-        isWaiting = false
-        clock.cancel()
-        for part in Self.quick { (springs[part.rawValue].stiffness, springs[part.rawValue].damping) = (150, 17) }
-        pose()
-    }
+    private var isWaiting: Bool { mood == .asking }
 
     /// Not removed after all. A deep breath with its eyes shut, and then it's as before.
     private func relax() {
@@ -245,11 +233,7 @@ struct SettingsScene: View {
 
     func advance(to date: Date, mouse: CGPoint? = nil) {
         pointer = mouse
-        if let last {
-            // While macOS asked, this window stood still.
-            if isWaiting, date.timeIntervalSince(last) > 0.7 { lookBack() }
-            advance(by: min(0.05, max(0, date.timeIntervalSince(last))))
-        }
+        if let last { advance(by: min(0.05, max(0, date.timeIntervalSince(last)))) }
         last = date
     }
 

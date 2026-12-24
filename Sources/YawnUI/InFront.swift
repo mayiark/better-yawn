@@ -132,6 +132,12 @@ struct ScreenWindow: Equatable {
     }
 }
 
+/// How often macOS's password window was answered, whatever the answer was.
+@MainActor @Observable final class PasswordAnswers {
+    static let shared = PasswordAnswers()
+    fileprivate(set) var count = 0
+}
+
 /// Around macOS's password window. Whatever of Yawn was in front before is in front again after it, however it ended.
 @MainActor enum AroundPassword {
     /// Windows that were to come to the front meanwhile, for example because Yawn was opened again. Nil if macOS isn't asking.
@@ -157,6 +163,7 @@ struct ScreenWindow: Equatable {
         return {
             let asked = late ?? []
             late = nil
+            PasswordAnswers.shared.count += 1
             windows.forEach { $0.front.goOn() }
             let left = watch.stop()
             // The click may have been on Yawn itself.

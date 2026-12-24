@@ -16,6 +16,8 @@ struct SettingsView: View {
     @State private var isRemoving = false
     /// Asked for once, or the sentence would go away in the middle of it.
     @State private var needsPassword = true
+    /// How many passwords there were before this one.
+    @State private var answersBefore = 0
     /// The tallest the window can be. Only the largest text on a small screen needs to scroll.
     var tallest = (NSScreen.main?.visibleFrame.height ?? 900) - 10
     /// The user asked for the field.
@@ -88,9 +90,14 @@ struct SettingsView: View {
         switch page {
         case .settings: on ? .awake : .off
         case .question: .sad
-        case .removing: needsPassword ? .asking : .crying
+        case .removing: Self.moodWhileRemoving(needsPassword, answersBefore)
         case .over: .crying
         }
+    }
+
+    /// It looks away until macOS has its answer. If macOS never asks, it does until Yawn is removed or isn't after all.
+    static func moodWhileRemoving(_ needsPassword: Bool, _ answersBefore: Int) -> SettingsStage.Mood {
+        needsPassword && PasswordAnswers.shared.count == answersBefore ? .asking : .crying
     }
 
     // MARK: - Settings
@@ -260,6 +267,7 @@ struct SettingsView: View {
 
     private func remove() {
         isRemoving = true
+        answersBefore = PasswordAnswers.shared.count
         Task {
             await YawnPopUp.whileLookingAway(inWindow: seen, worked: { $0 }) { await controller.remove(); return controller.removal != .no }
             (asking, isRemoving) = (false, false)

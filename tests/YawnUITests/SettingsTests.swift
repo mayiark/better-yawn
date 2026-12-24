@@ -109,7 +109,7 @@ import YawnCore
         #expect(stage.prop == nil)
     }
 
-    /// macOS freezes Yawn's windows once it asks for the password.
+    /// Nobody should see it peek while macOS asks for the password.
     @Test func lookingAwayIsOverBeforeMacOSAsks() {
         let stage = SettingsStage()
         stage.mood = .sad
@@ -163,7 +163,7 @@ import YawnCore
         #expect(zip(tops, tops.dropFirst()).allSatisfy { abs($1 - $0) * 60 < 40 })
     }
 
-    /// Whatever the tears are doing, none hangs in the air if macOS freezes the window. The pillow looks away by then.
+    /// Whatever the tears are doing, none hangs in the air when macOS asks. The pillow looks away by then.
     @Test(arguments: 0..<36, [0, 0.9, 1.9, 5]) func nothingHangsInTheAirWhenMacOSAsks(moment: Int, removing: Double) {
         let stage = crying(for: Double(moment) * 0.17, then: removing)
         stage.mood = .asking
@@ -176,7 +176,7 @@ import YawnCore
         stage.mood = .asking
         run(stage, 0.4)
         var fell = false
-        for _ in 0..<40 {
+        for _ in 0..<600 {     // somebody types slowly
             run(stage, 0.1)
             fell = fell || stage.isInTheAir
             #expect(stage.looksAway > 0.97 && !stage.isStreaming)
@@ -188,22 +188,19 @@ import YawnCore
         let stage = crying(for: 2)
         stage.mood = .asking
         run(stage, 0.4)
-        let start = Date()
-        stage.advance(to: start)
-        stage.advance(to: start + 0.1)
-        #expect(stage.isWaiting, "only slow")
-        stage.advance(to: start + 9)
-        #expect(!stage.isWaiting)
+        stage.mood = .crying
         run(stage, 4)
         #expect(stage.looksAway < 0.05 && stage.isStreaming)
     }
 
-    /// Nobody was asked, and the window never stood still.
-    @Test func doesNotLookAwayForEver() {
-        let stage = crying(for: 1)
-        stage.mood = .asking
-        run(stage, 7)
-        #expect(!stage.isWaiting && stage.looksAway < 0.05)
+    /// Removing goes on after the password, and the pillow doesn't look away for that part.
+    @Test func looksBackOnceMacOSHasItsAnswer() {
+        let before = PasswordAnswers.shared.count
+        #expect(SettingsView.moodWhileRemoving(true, before) == .asking && SettingsView.moodWhileRemoving(false, before) == .crying)
+        let after = AroundPassword.begin([])
+        #expect(SettingsView.moodWhileRemoving(true, before) == .asking)
+        after()
+        #expect(SettingsView.moodWhileRemoving(true, before) == .crying && SettingsView.moodWhileRemoving(true, before + 1) == .asking)
     }
 
     /// Cancel at the question, or no password.
