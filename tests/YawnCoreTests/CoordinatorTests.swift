@@ -646,6 +646,23 @@ private struct FakeSensors: MacSensing {
         w.phone.input.yield(.wake(w.clock.now.addingTimeInterval(-3600)))
         await w.settle()
         #expect(w.blocker.calls.isEmpty)
+        // Nor does it end what a newer one began.
+        await w.pressWake()
+        w.phone.input.yield(.wake(w.clock.now.addingTimeInterval(-3600)))
+        await w.settle()
+        #expect(w.blocker.count(.release) == 0 && w.yawn.status.decision == .hold(.phoneInUse))
+    }
+
+    /// The Mac stopped because it was hot. Only somebody who wants it now starts it again.
+    @Test func anOldPressDoesNotStartAHotMacAgain() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.change { $0.heat = .critical }
+        await w.settle()
+        w.change { $0.heat = .normal }
+        w.phone.input.yield(.wake(w.clock.now.addingTimeInterval(-3600)))
+        await w.settle()
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.decision == .allowSleep(.heat))
     }
 
     @Test func anIPhoneClockThatIsAheadStillWorks() async {
