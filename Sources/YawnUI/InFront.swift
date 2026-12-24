@@ -47,6 +47,16 @@ enum Pressed {
         }
     }
 
+    /// Right before macOS asks for the password. Yawn stands still then, and a window that is still on the higher level could lie
+    /// on macOS's until the user has answered.
+    func makeWay() {
+        settling?.cancel()
+        window.level = .normal
+    }
+
+    /// After that, if nothing brings it to the front.
+    func goOn() { window.level = level }
+
     private func settle(_ start: Double) {
         guard window.isVisible else { return window.level = level }
         let other = ScreenWindow.all().first { $0.level == 0 && $0.pid != getpid() }
@@ -107,9 +117,12 @@ struct ScreenWindow: Equatable {
         let all = ScreenWindow.all()
         let inFront = windows.filter { $0.window.isVisible && ScreenWindow.isInFront($0.window.windowNumber, in: all) }
             .sorted { a, b in place(a, all) > place(b, all) }       // the front one comes last, and gets the keyboard
+        windows.forEach { $0.front.makeWay() }
+        CATransaction.flush()       // a new level only counts from here on, and otherwise that would be after the password
         let watch = PasswordWatch()
         watch.start()
         return {
+            windows.forEach { $0.front.goOn() }
             let left = watch.stop()
             // The click may have been on Yawn itself.
             if left, NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() { return }

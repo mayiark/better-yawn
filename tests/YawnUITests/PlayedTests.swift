@@ -219,4 +219,24 @@ import YawnCore
         play.fake.removal = .left(["Something"])
         try await wait("setup is gone", play) { !play.window.isVisible }
     }
+
+    // MARK: - The password
+
+    /// macOS asks a moment after a window came to the front, or while the small one is in front of everything. All of Yawn stands
+    /// still then, so none of its windows may be on a higher level than others.
+    @Test(arguments: [false, true]) func nothingLiesOnMacOSsWindow(isSmall: Bool) async throws {
+        let play = Play(atThePhone(), quick)
+        if isSmall {
+            play.flow.start()
+            try await wait("small", play) { play.isSmall }
+        }
+        #expect(play.window.level == .floating)
+        let after = AroundPassword.begin([play.host])
+        #expect(play.window.level == .normal)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(play.window.level == .normal, "nothing puts it back meanwhile")
+        after()
+        #expect(play.window.level == (isSmall ? .floating : .normal))
+        play.window.close()
+    }
 }
