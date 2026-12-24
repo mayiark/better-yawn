@@ -13,7 +13,10 @@ import YawnCore
         override var isVisible: Bool { isShown && !isSmallInDock }
         override var isMiniaturized: Bool { isSmallInDock }
         override func miniaturize(_ sender: Any?) { isSmallInDock = true }
-        override func deminiaturize(_ sender: Any?) { isSmallInDock = false }
+        override func deminiaturize(_ sender: Any?) {
+            isSmallInDock = false
+            NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: self)
+        }
         override func orderFrontRegardless() { isShown = true; came += 1 }
         override func makeKeyAndOrderFront(_ sender: Any?) { orderFrontRegardless() }
         override func order(_ place: NSWindow.OrderingMode, relativeTo other: Int) { isBehind = place == .below; isShown = true }
@@ -139,6 +142,21 @@ import YawnCore
         fake.results[.claude] = [.needsYou("")]
         try await wait("found it", play) { play.flow.sentTo == nil }
         try await wait("big again", play) { play.isBig && play.window.isVisible }
+        play.window.close()
+    }
+
+    /// Put into the Dock right before setup opens Shortcuts. Whoever takes it out again needs the small one.
+    @Test func minimizedBeforeItGetsSmall() async throws {
+        let play = Play(atThePhone(), quick)
+        play.window.miniaturize(nil)
+        play.flow.start()
+        try await wait("Shortcuts is open", play) { play.flow.sentTo == .shortcuts && play.fake.steps[.phone] == .needsYou("") }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!play.window.isVisible, "the user put it there")
+        play.window.deminiaturize(nil)
+        try await wait("small", play) { play.isSmall }
+        play.fake.shortcutWasAdded()
+        try await wait("big again", play) { play.isBig && play.flow.phonePart == .press }
         play.window.close()
     }
 

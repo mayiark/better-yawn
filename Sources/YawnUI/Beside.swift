@@ -83,6 +83,7 @@ enum Beside {
         self.host = host; self.flow = flow
         super.init()
         watch()
+        NotificationCenter.default.addObserver(self, selector: #selector(outOfTheDock), name: NSWindow.didDeminiaturizeNotification, object: host.window)
     }
 
     /// The window is closing.
@@ -92,7 +93,11 @@ enum Beside {
         link?.invalidate()
         link = nil
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
     }
+
+    /// The step may have gone to another app while the window was in the Dock.
+    @objc private func outOfTheDock() { follow() }
 
     /// The words of the small window changed, and with them its height.
     func fit(_ new: CGSize) {
