@@ -39,6 +39,8 @@ import YawnCore
         try await Server.check(relay.plain)
         await #expect(throws: ServerProblem.noAnswer, "nobody there") { try await Server.check(URL(string: "http://127.0.0.1:9")!) }
         let somewhere = URL(string: "https://server.invalid")!
+        // This Mac's clock is wrong, or the server has had too many questions.
+        for error in ["stale", "rate_limited"] { try await Server.check(somewhere) { _ in Data(#"{"ok":false,"error":"\#(error)"}"#.utf8) } }
         for page in ["<html>Not found</html>", "{}", #"{"ok":true,"error":"mac_not_connected"}"#, #"{"ok":false,"error":"not_found"}"#, ""] {
             await #expect(throws: ServerProblem.noAnswer, "\(page)") { try await Server.check(somewhere) { _ in Data(page.utf8) } }
         }
