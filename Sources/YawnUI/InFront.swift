@@ -60,6 +60,15 @@ enum Pressed {
         }
     }
 
+    /// Shows the window on this level from now on, without the keyboard. While macOS asks for the password, the window stays
+    /// where it is, and gets its level afterwards.
+    func stay(on new: NSWindow.Level) {
+        level = new
+        if AroundPassword.isAsking { return }
+        window.level = new
+        window.orderFrontRegardless()
+    }
+
     /// While macOS asks for the password, its window keeps the front and the keyboard.
     private func showBehind() {
         guard isClosed else { return }
@@ -142,6 +151,7 @@ struct ScreenWindow: Equatable {
 @MainActor enum AroundPassword {
     /// Windows that were to come to the front meanwhile, for example because Yawn was opened again. Nil if macOS isn't asking.
     private static var late: [InFront]?
+    static var isAsking: Bool { late != nil }
 
     /// True if the window has to wait. It comes to the front afterwards.
     static func waits(_ window: InFront) -> Bool {

@@ -127,9 +127,7 @@ enum Beside {
         // AirDrop's window is one of Yawn's too, so no other app gets between them. It opens later, and stays on top.
         let isAirDrop = flow.sentTo == .airDrop
         if isAirDrop { old = Set(ScreenWindow.all().map(\.number)) }
-        host.front.level = isAirDrop ? .normal : .floating
-        window.level = host.front.level
-        window.orderFrontRegardless()
+        host.front.stay(on: isAirDrop ? .normal : .floating)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(opened), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         place()
         looking = Task { [weak self] in

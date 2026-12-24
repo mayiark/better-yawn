@@ -247,6 +247,28 @@ import YawnCore
         play.window.close()
     }
 
+    /// Settings or the menu asks for the password, and the user goes on in setup, which sends them to another app. The window
+    /// gets small at once, but only goes above other apps when macOS's window is gone.
+    @Test func gettingSmallWaitsForThePassword() async {
+        await #expect(processExitsWith: .exitCode(7)) {
+            try await PlayedTests().getsSmallMeanwhile()
+            exit(7)
+        }
+    }
+
+    private func getsSmallMeanwhile() async throws {
+        let play = Play(atThePhone(), quick)
+        let after = AroundPassword.begin([play.host]), came = play.window.came
+        play.flow.start()
+        try await wait("small", play) { play.window.frame.width == SmallSetup.width && play.fake.steps[.phone] == .needsYou("") }
+        #expect(play.window.level == .normal && play.window.came == came, "it could lie on macOS's window")
+        after()
+        #expect(play.isSmall)
+        play.fake.steps[.phone] = .done
+        try await wait("big again", play) { play.isBig }
+        play.window.close()
+    }
+
     // MARK: - Going somewhere else
 
     /// Yawn came to the front, and the user goes right back to the other app. Yawn only hears of that a little after the click,
