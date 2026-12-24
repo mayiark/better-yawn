@@ -1693,7 +1693,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     }
 
     @Test func removingLeavesNothingAndSaysSo() async {
-        let w = World()
+        let w = World(thisMac: "here")      // then there is something to note about opening at login too
         await w.app.start()
         await w.app.run(.keepAwake)
         await w.app.run(.claude)
