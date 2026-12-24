@@ -4,6 +4,7 @@
 //   node run.mjs --url https://<server>            about 45 minutes, 10 wakes
 //   options: --rounds 10  --min 180  --max 300  --region <hint>  --log server-wake.log
 //
+// The server has to be your own, with its test mode on: `npx wrangler deploy --var TEST_MODE:1` in relay/.
 // Nobody has to press anything: the server sends the wakes by itself at uneven times.
 // It changes no settings, never keeps the Mac awake and needs no sudo.
 // At the end it reads the macOS sleep log with `pmset -g log`, which is read-only.

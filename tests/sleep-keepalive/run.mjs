@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Can a message from the server wake a closed, sleeping Mac, even after long silence? And does Yawn need root for that?
+// Can a message from the server wake a closed, sleeping Mac, even after long silence? And does that need root?
 //
 //   node run.mjs check --url https://<server>    under a minute, lid open, charger and Yawn don't matter. Only asks
 //                                                whether macOS accepts both requests.
@@ -11,6 +11,7 @@
 //            --clock 270    seconds between clock wakes (60 to 600). Also the longest a press can wait if only
 //                           the clock wakes the Mac.
 //   Self-test: node --test
+// The server has to be your own, with its test mode on: `npx wrangler deploy --var TEST_MODE:1` in relay/.
 //
 // It holds two connections to the server. macOS is asked to let the Wi-Fi chip keep both alive during sleep, as it
 // does for Apple's own push connection: one is asked for by a root program ("root"), the other by the same program

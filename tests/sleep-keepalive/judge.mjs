@@ -187,7 +187,7 @@ export function verdict(results, lane, handed, mode) {
   return `YES. ${good.length} of ${mine.length} messages woke the Mac in time, ${lasting} of them after ${QUIET} or more quiet minutes.`;
 }
 
-// The question behind the test: does Yawn need root for this? handed: { root, user }
+// The question behind the test: does this need root? handed: { root, user }
 export function compare(results, handed, mode) {
   const [root, user] = ["root", "user"].map((lane) => verdict(results, lane, handed[lane], mode));
   const works = (text) => text.startsWith("YES");

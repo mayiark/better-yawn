@@ -1,10 +1,10 @@
 // Asks macOS to let the Wi-Fi chip keep ONE connection alive while the Mac sleeps, the same way macOS does for
-// Apple's own push connection. The test starts it twice, to see whether that needs root:
+// Apple's own push connection. Yawn's helper does the same as root. The test starts it twice, to see whether that is needed:
 //
 //   sudo -k -- keep-root <seconds>        as root, for the "root" connection. Seconds between the chip's checks, 60 to 900
 //   keep-user <seconds> socket            the same program as the normal user, for the "user" connection. It gets the
 //                                         open connection itself (as file 3) and uses the call in Apple's public
-//                                         header, as Yawn would. It ends when its input closes.
+//                                         header. It ends when its input closes.
 //
 // The rest is about keep-root.
 // It reads lines from the test: "<this Mac's address> <port> <server's address> 443". A new line replaces
