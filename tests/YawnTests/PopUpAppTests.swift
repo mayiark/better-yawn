@@ -231,6 +231,30 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     mac.end()
 }
 
+/// An agent asked and got no answer, and Yawn was opened again since, perhaps after an update. The person knows about it.
+@MainActor @Test func anOldQuestionDoesNotPopUpAgain() async {
+    let mac = Launches()
+    func ask(at asked: Double) {
+        let question = AgentQuestion(session: "a", agent: .claude, asked: asked)
+        mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .waitingForUser, since: Date(), question: question)])
+    }
+    func isAboutTheAgent(_ popUp: PopUp?) -> Bool { if case .agents = popUp { true } else { false } }
+    await mac.clock.pass(5)
+    let asked = mac.clock.steady + 1
+    ask(at: asked)
+    #expect(isAboutTheAgent(await mac.popUp(within: 20)))
+    mac.mac = Mac()     // its list of agents can only be read once
+    ask(at: asked)
+    let old = await mac.popUp(within: 20) { app in
+        #expect(app.status.questions.map(\.asked) == [asked], "the menu still says it")
+        ask(at: mac.clock.steady)
+        _ = await mac.clock.until(within: 20) { app.popUps?.popUp != nil }
+        #expect(isAboutTheAgent(app.popUps?.popUp), "a new one")
+    }
+    #expect(old == nil)
+    mac.end()
+}
+
 private struct Installed: HelperInstalling {
     var error: HelperError?
     func status() -> BlockerStatus { .ready }
