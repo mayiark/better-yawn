@@ -179,6 +179,20 @@ private final class Login: LoginItem {
         await w.end()
     }
 
+    /// The lid is open, so nothing else holds the update up.
+    @Test func itWaitsWhileTheMacOnlyWakesForAMoment() async {
+        let w = World()
+        await w.app.start()
+        for awake in [5.0, 20, 10, 40, 5, 15, 25, 5] {
+            w.clock.nap(600)
+            await w.clock.pass(awake)
+        }
+        #expect(w.updates.installs.isEmpty)
+        w.clock.nap(600)
+        #expect(await w.installs(), "somebody uses the Mac again")
+        await w.end()
+    }
+
     /// Yawn is asked to quit a moment after it said yes, and by then something else may have begun.
     @Test func workThatBeginsInTheLastMomentWins() async {
         let w = World()

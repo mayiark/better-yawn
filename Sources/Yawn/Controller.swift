@@ -589,14 +589,17 @@ struct NoPhone: PhoneLinking {
     // MARK: - Updating
 
     /// Installs a new version once three looks in a row found nothing going on. If Yawn didn't quit, it tries again.
+    /// Looks only count while the Mac stays awake. A sleeping Mac with an open lid wakes for a few seconds now and then, and could
+    /// be asleep again before the new Yawn has its connection. Then the iPhone couldn't wake it.
     private func update(_ install: @escaping () -> Void) {
         updating?.cancel()
         updating = Task {
             var quiet = 0
             while true {
+                let asleep = pieces.clock.timeAsleep
                 do { try await pieces.clock.sleep(20) } catch { return }
                 quitsForUpdate = false
-                quiet = mayUpdate ? quiet + 1 : 0
+                quiet = mayUpdate && pieces.clock.timeAsleep - asleep < 1 ? quiet + 1 : 0
                 guard quiet == 3 else { continue }
                 quiet = 0
                 quitsForUpdate = true
