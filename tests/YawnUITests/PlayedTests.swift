@@ -298,6 +298,22 @@ import YawnCore
         play.window.close()
     }
 
+    // MARK: - From Settings
+
+    /// "Yawn is ready" is still open, and in Settings the user clicks "Set up" beside the iPhone. A page that isn't done stays.
+    @Test func theLastPageMakesRoomForTheIPhone() async throws {
+        let play = Play(FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done]), quick)
+        play.flow.start(at: .finish)
+        #expect(play.flow.ending == .ready)
+        #expect(YawnWindows.isInTheWay(play.flow, phoneAgain: true) && !YawnWindows.isInTheWay(play.flow, phoneAgain: false))
+        play.window.close()
+        #expect(play.fake.finished && play.fake.phoneStepsClosed == 0)
+        let other = Play(atThePhone(), quick)
+        other.flow.start()
+        #expect(other.flow.page == .phone && !YawnWindows.isInTheWay(other.flow, phoneAgain: true) && !YawnWindows.isInTheWay(nil, phoneAgain: true))
+        other.window.close()
+    }
+
     // MARK: - Going somewhere else
 
     /// Yawn came to the front, and the user goes right back to the other app. Yawn only hears of that a little after the click,
