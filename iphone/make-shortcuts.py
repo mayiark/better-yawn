@@ -293,7 +293,7 @@ def wake_mac(name, inside=None):
     s.note("Press it to wake your Mac. If its automation is on, opening Claude or ChatGPT wakes your Mac too.\n\n" +
            ("The key to your Mac is in here, so don't share this shortcut.\n\n" if inside else
             "It reads yawn-pairing.json, which Yawn on your Mac saved in the Shortcuts folder in iCloud Drive.\n\n") +
-           "On iOS 26 and older you can make the automation yourself: have it run Wake Mac with any text as input, "
+           "If it has no automation, you can make one yourself: have it run Wake Mac with any text as input, "
            "and it stays quiet.")
     # Both are empty when someone presses the button. Asking for the app itself then stops the shortcut with an error,
     # because no app was opened. Inside a text it's just empty.
