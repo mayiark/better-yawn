@@ -339,6 +339,7 @@ def wake_mac(name, inside=None):
             has_file.otherwise()
             s.set_text("Problem", NOT_PAIRED)
 
+    s.set_text("Notify", "no")
     s.set_text("Quiet", "no")
     with s.when(started, "is not", "Started by:"):
         s.set_text("Quiet", "yes")
@@ -358,16 +359,22 @@ def wake_mac(name, inside=None):
             pressed.otherwise()
             # Opening the app often is normal, and the Mac was just told to wake, so that one stays quiet.
             with s.when(named("Problem"), "is not", TOO_MANY):
-                s.add("notification", WFNotificationActionTitle="Couldn't wake your Mac", WFNotificationActionSound=False,
-                      WFNotificationActionBody=text(named("Problem")))
+                s.set_text("Title", "Couldn't wake your Mac")
+                s.set_text("News", named("Problem"))
+                s.set_text("Notify", "yes")
     with s.when(named("Quiet"), "is", "yes"):
         with s.when(named("Problem"), "is", "none"):
             # Nothing is said about a Mac that is awake. One that can't stay awake says itself whether that is news.
             news = s.match("Can't stay", named("Reply body"), r'^(?!.*"again":true).*"awake":false')
             with s.when(news, "has value"):
                 battery = s.replace("Battery now", named("Reply body"), r'^.*?"battery":([0-9]+).*$', "$1")
-                s.add("notification", WFNotificationActionTitle=STATUS["awake=false"], WFNotificationActionSound=False,
-                      WFNotificationActionBody=text("Battery ", battery, "%. ", CANT_STAY))
+                s.set_text("Title", STATUS["awake=false"])
+                s.set_text("News", "Battery ", battery, "%. ", CANT_STAY)
+                s.set_text("Notify", "yes")
+    # The only one, because iOS asks for each notification action on its own whether it may show something.
+    with s.when(named("Notify"), "is", "yes"):
+        s.add("notification", WFNotificationActionTitle=text(named("Title")), WFNotificationActionSound=False,
+              WFNotificationActionBody=text(named("News")))
     return s.workflow(opens=APPS)
 
 

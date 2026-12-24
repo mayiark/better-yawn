@@ -389,6 +389,12 @@ class AutomationTests(unittest.TestCase):
             for body in (low, {**low, "again": True}):
                 self.assertEqual(run(Relay(body)).shown, [("alert", *words)])
 
+    def test_ios_asks_only_once_whether_it_may_show_notifications(self):
+        """It asks before the first notification of each action, and remembers the answer for that action only."""
+        for workflow in (make.SHORTCUTS["Wake Mac"]("Wake Mac"), own()):
+            kinds = [a["WFWorkflowActionIdentifier"] for a in workflow["WFWorkflowActions"]]
+            self.assertEqual(kinds.count("is.workflow.actions.notification"), 1)
+
     def test_quiet_failure_is_one_notification(self):
         for code, words in make.ERRORS.items():
             if code != "rate_limited":
