@@ -310,22 +310,16 @@ copy.addEventListener("click", async () => {
 });
 
 // The picture: the button on the iPhone sends a star to Yawn, who wakes up.
-// While Claude Code and Codex work, their stars keep Yawn awake. When no more come, Yawn falls asleep.
+// While Claude Code and Codex work, Yawn stays awake. When both are done, Yawn falls asleep.
 // Everything that moves hangs on a spring, like in the app.
 const spring = (x, stiffness, damping) => ({ x, to: x, speed: 0, stiffness, damping });
 const awake = { stiffness: 320, damping: 24 }, drowsy = { stiffness: 60, damping: 15 };
 let eyes, squash, jump, tilt, lookX, lookY, claude, codex, button, shine, springs;
-let time, scene, round, flight, sender;
+let time, scene, round, flight, breathing, woken;
 
-const senders = {
-  "#button": { fill: "var(--star)", size: [.45, .74], bend: [74, -44], top: 0 },
-  "#claude": { fill: "#ff5d8f", size: [.24, .34], bend: [-70, -75], top: -58 },
-  "#codex": { fill: "#fff", size: [.24, .34], bend: [-64, -26], top: -58 },
-};
-const works = [[2.5, "#claude"], [3.2, "#codex"], [3.9, "#claude"], [4.6, "#codex"], [5.6, "#codex"]];
 const story = [
   [.3, () => { button.speed = -9; }],
-  [.4, () => send("#button")],
+  [.4, () => { flight = 0; }],
   [.9, () => {
     stayAwake();
     tilt.to = squash.to = 0;
@@ -336,16 +330,14 @@ const story = [
   }],
   [1.8, () => { claude.to = 1; look(-.4, .5); }],
   [2, () => { codex.to = 1; }],
-  ...works.flatMap(([at, agent]) => [
-    [at, () => { send(agent); look(agent === "#claude" ? -.7 : .1, .5); }],
-    [at + .5, () => { stayAwake(); shine.speed = 5; }],
-    [at + .7, () => getSleepy(.68)],
-  ]),
+  [2.9, () => look(.1, .5)],
+  [3.9, () => look(-.7, .5)],
   [4.9, () => finish(claude)],
+  [5.3, () => look(.1, .5)],
   [6.4, () => finish(codex)],
   [7.4, () => { claude.to = codex.to = 0; look(0, 0); }],
   [7.7, () => {
-    getSleepy(0);
+    getSleepy();
     tilt.to = -2.5;
     squash.to = .03;
     squash.speed = .5;
@@ -353,11 +345,9 @@ const story = [
 ];
 const length = 10.2, rounds = 4, rest = 2.4;  // The last round stops while both work. Yawn goes on breathing and blinking.
 
-function send(from) { sender = from; flight = 0; }
+function stayAwake() { Object.assign(eyes, awake, { to: 1 }); woken = time; }
 
-function stayAwake() { Object.assign(eyes, awake, { to: 1 }); }
-
-function getSleepy(open) { Object.assign(eyes, drowsy, { to: open }); }
+function getSleepy() { Object.assign(eyes, drowsy, { to: 0 }); }
 
 function look(x, y) { lookX.to = x; lookY.to = y; }
 
@@ -376,14 +366,14 @@ function reset() {
     button = spring(1, 420, 20),
     shine = spring(1, 220, 12),
   ];
-  time = scene = round = 0;
+  time = scene = round = breathing = 0;
   flight = Infinity;
-  sender = "#button";
   claude.done = codex.done = false;
 }
 
 function step(seconds) {
   time += seconds;
+  breathing += seconds * (eyes.to ? 1.7 : 1.25);
   flight += seconds;
   if (round < rounds - 1 || scene < rest) {
     const before = scene;
@@ -398,11 +388,10 @@ function step(seconds) {
 }
 
 function draw() {
-  const isAwake = eyes.to > 0;
-  const breath = Math.sin(time * (isAwake ? 1.7 : 1.25));
-  const blink = (time + 1) % 4.3;  // The first .2 seconds of these close and open the eyes.
-  const open = eyes.x * (isAwake && blink < .2 ? Math.abs(blink - .1) / .1 : 1);
-  const flat = squash.x - breath * (isAwake ? .012 : .018);
+  const breath = Math.sin(breathing);
+  const blink = (time - woken + 2.6) % 4.3;  // The first .2 seconds of these close and open the eyes. None is cut off by falling asleep.
+  const open = eyes.x * (eyes.to && blink < .2 ? Math.abs(blink - .1) / .1 : 1);
+  const flat = squash.x - breath * (.018 - .006 * eyes.x);
   $("#yawn").setAttribute("transform", `translate(0 ${jump.x}) rotate(${tilt.x}) scale(${1 + flat * .7} ${1 - flat})`);
   $("#shine").setAttribute("transform", `rotate(${breath * 4}) scale(${shine.x})`);
   $("#button").setAttribute("transform", `rotate(${breath * 3}) scale(${button.x})`);
@@ -422,22 +411,20 @@ function draw() {
   $("#claude .cursor").style.opacity = Math.sin(time * 7) < -.2 ? 0 : 1;
   $("#codex .cursor").style.opacity = Math.sin(time * 7 + 2) < -.2 ? 0 : 1;
 
-  // A star leaves its sender in an arc and lands on Yawn's own star.
+  // A star leaves the button in an arc and lands on Yawn's own star.
   const way = flight / .5;
   $("#signal").style.display = way < 1 ? "" : "none";
   if (way < 1) {
-    const { fill, size, bend, top } = senders[sender];
     const along = leap(way), arc = Math.sin(along * Math.PI);
-    const from = place($(sender), top), to = place($("#shine"), 0);
-    const x = from.x + (to.x - from.x) * along + bend[0] * arc, y = from.y + (to.y - from.y) * along + bend[1] * arc;
-    $("#signal").style.fill = fill;
-    $("#signal").setAttribute("transform", `translate(${x} ${y}) rotate(${along * 216}) scale(${size[0] + (size[1] - size[0]) * along * along})`);
+    const from = place($("#button")), to = place($("#shine"));
+    const x = from.x + (to.x - from.x) * along + 74 * arc, y = from.y + (to.y - from.y) * along - 44 * arc;
+    $("#signal").setAttribute("transform", `translate(${x} ${y}) rotate(${along * 216}) scale(${.45 + .29 * along * along})`);
   }
 }
 
-// Where a point on an element's middle line is in the picture.
-function place(element, y) {
-  return new DOMPoint(0, y).matrixTransform($("svg").getScreenCTM().inverse().multiply(element.getScreenCTM()));
+// Where the middle of an element is in the picture.
+function place(element) {
+  return new DOMPoint(0, 0).matrixTransform($("svg").getScreenCTM().inverse().multiply(element.getScreenCTM()));
 }
 
 // From 0 to 1: the star pulls back a little, shoots off and lands with speed.
