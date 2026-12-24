@@ -338,6 +338,18 @@ private final class FakeRunner: AdminRunning, @unchecked Sendable {
     }
 }
 
+/// No test can run the helper's own start, because it needs root. Each of these could go missing there without anybody noticing.
+@Test func theHelperStartsWithAllItsSafetyNets() throws {
+    let main = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/YawnHelper/main.swift"), encoding: .utf8)
+    for (net, why) in [("getuid() == 0, isInstalledHelper()", "only the installed copy runs"),
+                       ("alarm(busy ? 10 : 0)", "a helper that hangs is killed, and the next one puts sleep back"),
+                       ("rules: .real", "only Yawn may ask"), ("leaving: .real", "it goes once Yawn is gone"),
+                       ("exit(server.stop() ? 0 : 1)", "sleep comes back when it is stopped"),
+                       ("server.start(listening: RootFiles().areIntact())", "no orders if others can change its files")] {
+        #expect(main.contains(net), "\(why)")
+    }
+}
+
 /// People only get asked for their password again when the version goes up, so a changed helper must raise it.
 @Test func helperChangesNeedANewVersion() throws {
     let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/YawnHelper")
