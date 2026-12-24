@@ -115,6 +115,7 @@ import YawnCore
     /// The keyboard went to this button.
     @ObservationIgnored var chose: (String) -> Void = { _ in }
     @ObservationIgnored private var later = Later()
+    @ObservationIgnored private var blink = Blink(every: 4.1)
 
     func after(_ seconds: Double, _ job: @escaping () -> Void) { later.after(seconds, job) }
 
@@ -367,6 +368,9 @@ import YawnCore
             let target = isOpen ? 1.0 : 0
             if opacity != target { opacity = isOpen ? min(1, opacity + passed / 0.2) : max(0, opacity - passed / 0.2) }
         } else {
+            let open = blink.step(passed, isAwake: card?.face == .work)
+            springs.left.x *= open
+            springs.right.x *= open
             inSteps(passed) { part in for path in Springs.all { springs[keyPath: path].step(part) } }
             follow(mouse, passed)
             IconMotion.shared.set(left: card == nil ? springs.left.x : 0, stretch: springs.icon.x * 0.09)
@@ -399,6 +403,12 @@ import YawnCore
     }
 
     // MARK: Drawing
+
+    /// How open they are.
+    var eyes: (left: Double, right: Double) {
+        let blink = isCalm ? 1 : blink.open
+        return (clamp(springs.left.x) * blink, clamp(springs.right.x) * blink)
+    }
 
     struct Shape { var frame: CGRect, x: Double, sag: Double }
 
@@ -447,10 +457,7 @@ import YawnCore
         let fall = clamp(springs.drop.speed * -0.05, -0.2, 0.16)
         var pillow = Pillow(x: shape.x, y: y, size: size)
         pillow.tilt = springs.side.speed * 2 - 2
-        let blink = card?.face == .work && !isCalm ? time.truncatingRemainder(dividingBy: 4.1) : 4
-        let open = blink < 0.2 ? abs(blink - 0.1) / 0.1 : 1
-        pillow.left = clamp(springs.left.x) * open
-        pillow.right = clamp(springs.right.x) * open
+        (pillow.left, pillow.right) = eyes
         pillow.star = card?.face.star ?? Brand.yellow
         pillow.squash = clamp(springs.squash.x * 0.8 + fall - breath * 0.012, -0.28, 0.28)
         pillow.starTurn = breath * 4 - springs.drop.speed * 5

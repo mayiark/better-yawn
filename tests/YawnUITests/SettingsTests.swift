@@ -137,6 +137,20 @@ import YawnCore
         #expect(stage.prop == nil)
     }
 
+    @Test(arguments: StageTests.moments) func neverJumpsWhenItFallsAsleepOrWakesUp(moment: Int) {
+        for (old, new) in [(SettingsStage.Mood.awake, SettingsStage.Mood.off), (.awake, .sad), (.off, .awake)] {
+            let stage = SettingsStage()
+            stage.mood = old
+            stage.settle()
+            for _ in 0..<moment { stage.advance(by: 1 / 60) }
+            var pillows = [stage.pillow]
+            stage.mood = new
+            for _ in 0..<30 { stage.advance(by: 1 / 60); pillows.append(stage.pillow) }
+            #expect(StageTests.isSmooth(pillows.map { ($0.left, $0.right) }, asleep: new != .awake), "\(old) \(new)")
+            #expect(abs(pillows[1].starTurn - pillows[0].starTurn) < 0.2, "it breathes on from where it was")
+        }
+    }
+
     /// Nobody should see it peek while macOS asks for the password.
     @Test func lookingAwayIsOverBeforeMacOSAsks() {
         let stage = SettingsStage()

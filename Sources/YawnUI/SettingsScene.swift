@@ -94,6 +94,9 @@ struct SettingsScene: View {
 
     @ObservationIgnored private var clock = Later()
     @ObservationIgnored private var last: Date?
+    /// Slower while it's asleep, and it goes on from where it is.
+    @ObservationIgnored private var breathing = 0.0
+    @ObservationIgnored private var blink = Blink(every: 4.3, from: 1)
     @ObservationIgnored private var tears = Tears()
     @ObservationIgnored private var springs = Part.allCases.map { part in
         switch part {
@@ -239,6 +242,9 @@ struct SettingsScene: View {
 
     func advance(by time: Double) {
         guard !still else { return }
+        let open = blink.step(time, isAwake: mood == .awake)
+        for eye in [Part.left, .right] { springs[eye.rawValue].x *= open }
+        breathing += time * (mood == .awake ? 1.7 : 1.1)
         inSteps(time) { step in
             let due = clock.pass(step)
             for i in springs.indices { springs[i].step(step) }
@@ -264,13 +270,11 @@ struct SettingsScene: View {
         if self[.phone] > 0.02 { Phone.draw(in: c.at(112 - Phone.place.x, 126 - 366), y: 366 + 300 * (1 - self[.phone]), star: 34, turn: breath * 10) }
     }
 
-    private var time: Double { still ? 0 : clock.now }
-    private var breath: Double { sin(time * (mood == .awake ? 1.7 : 1.1)) }
+    private var breath: Double { still ? 0 : sin(breathing) }
 
     /// As it is right now.
     var pillow: Pillow {
-        let sobs = self[.sobs], breath = breath * (1 - sobs), blinking = (time + 1).truncatingRemainder(dividingBy: 4.3)
-        let blink = mood == .awake && !still && blinking < 0.2 ? abs(blinking - 0.1) / 0.1 : 1
+        let sobs = self[.sobs], breath = breath * (1 - sobs), blink = still ? 1 : blink.open
         var pillow = Pillow(x: 2 - 14 * self[.phone], y: self[.y] - breath * 1.5, size: 318)
         pillow.tilt = self[.tilt] + 0.7 * sin(Double.pi * tears.time / 3.4) * sobs
         pillow.left = self[.left] * blink

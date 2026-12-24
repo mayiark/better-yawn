@@ -174,6 +174,9 @@ struct SetupScene: View {
     @ObservationIgnored private let usual: [Spring]
     @ObservationIgnored private var clock = Later()
     @ObservationIgnored private var last: Date?
+    /// Slower while it's asleep, and it goes on from where it is.
+    @ObservationIgnored private var breathing = 0.0
+    @ObservationIgnored private var blink = Blink(every: 4.3, from: 1)
     /// When things last happened.
     @ObservationIgnored private var burst = -9.0
     @ObservationIgnored private var sent = -9.0
@@ -371,6 +374,15 @@ struct SetupScene: View {
     /// How far the eyes have turned towards the mouse.
     var follow: CGPoint { .init(x: self[.followX], y: self[.followY]) }
 
+    /// From -1 to 1.
+    var breath: Double { still ? 0 : sin(breathing) }
+
+    /// How open they are.
+    var eyes: (left: Double, right: Double) {
+        let blink = still ? 1 : blink.open
+        return (self[.left] * blink, self[.right] * blink)
+    }
+
     /// Where the pillow is now.
     var pillow: (x: Double, y: Double, size: Double) { (self[.x], self[.y], self[.size]) }
 
@@ -417,6 +429,9 @@ struct SetupScene: View {
         let x = pointer.map { clamp(($0.x - self[.x]) / 500, -1) * 0.7 } ?? 0, y = pointer.map { clamp(($0.y - self[.y]) / 400, -1) * 0.7 } ?? 0
         change(.followX) { $0.target = x }
         change(.followY) { $0.target = y }
+        let awake = target(.left) > 0.5 && target(.right) > 0.5, open = blink.step(time, isAwake: awake)
+        change(.left, .right) { $0.x *= open }
+        breathing += time * (awake ? 1.7 : 1.25)
         inSteps(time) { step in
             let due = clock.pass(step)
             for i in springs.indices { springs[i].step(step) }
@@ -432,10 +447,7 @@ struct SetupScene: View {
 
     func draw(in c: GraphicsContext) {
         let spark = dark ? Brand.yellow : Brand.pink, ink = dark ? Color.white : .black
-        let t = still ? 0 : now, awake = target(.left) > 0.5 && target(.right) > 0.5
-        let breath = sin(t * (awake ? 1.7 : 1.25))
-        let blinking = (t + 1).truncatingRemainder(dividingBy: 4.3)
-        let blink = awake && !still && blinking < 0.2 ? abs(blinking - 0.1) / 0.1 : 1
+        let t = still ? 0 : now, breath = breath, eyes = eyes
 
         let x = self[.x], y = self[.y], size = self[.size]
         let since = (now - burst) / 0.75, bursts = !still && since > 0 && since < 1
@@ -443,7 +455,7 @@ struct SetupScene: View {
         drawPasswordBox(in: c, t)
         drawCords(in: c, x, y, t, ink)
 
-        Pillow(x: x, y: y, size: size, tilt: self[.tilt], left: self[.left] * blink, right: self[.right] * blink,
+        Pillow(x: x, y: y, size: size, tilt: self[.tilt], left: eyes.left, right: eyes.right,
                squash: self[.squash] - breath * 0.012, star: spark,
                starScale: bursts ? 1 + 0.22 * sin(since * .pi) : 1, starTurn: breath * 4 + (bursts ? since * 72 : 0),
                look: .init(x: self[.lookX] + self[.followX], y: self[.lookY] + self[.followY]), shut: self[.shut], away: self[.away]).draw(in: c)

@@ -579,6 +579,23 @@ import YawnCore
         #expect(stage.springs.shut.x == 1 && stage.springs.away.x == 1)
     }
 
+    /// The menu can be open when the agents finish or begin.
+    @Test(arguments: 0..<20) func theEyesNeverJumpWhenTheMenuChanges(moment: Int) {
+        func menu(_ decision: Decision) -> PopUpStage.Content {
+            .menu(MenuCard(FakeController(status: .init(decision: decision)), enterPassword: {}, openSetup: {}, openSettings: {}))
+        }
+        let work = menu(.hold(.agentsWorking)), needs = menu(.hold(.waitingForYou)), sleep = menu(.allowSleep(.agentsDone))
+        for (old, new) in [(work, sleep), (work, needs), (needs, work)] {
+            let stage = PopUpStage()
+            stage.show(old)
+            for _ in 0..<(242 + moment) { stage.tick(1 / 60) }      // it blinks after 4.1 s
+            var eyes = [stage.eyes]
+            stage.show(new)
+            for _ in 0..<30 { stage.tick(1 / 60); eyes.append(stage.eyes) }
+            #expect(StageTests.isSmooth(eyes, asleep: new == sleep), "\(eyes)")
+        }
+    }
+
     @Test func onlyFadesWithReduceMotion() {
         let stage = PopUpStage()
         stage.isCalm = true

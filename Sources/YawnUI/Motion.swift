@@ -40,6 +40,28 @@ func inSteps(_ time: Double, _ step: (Double) -> Void) {
     }
 }
 
+/// The eyes shut for a moment every few seconds, but only while the pillow is awake.
+struct Blink {
+    let every: Double
+    /// The first 0.2 seconds of each round shut and open the eyes.
+    private var time: Double
+    /// It was awake when this one began. None begins in the middle.
+    private var isOn = false
+
+    init(every: Double, from time: Double = 0) { self.every = every; self.time = time }
+
+    /// From 0 to 1.
+    var open: Double { isOn && time < 0.2 ? abs(time - 0.1) / 0.1 : 1 }
+
+    /// Falling asleep ends a blink. Returns how open it had left the eyes, so they shut from there and don't open once more.
+    mutating func step(_ seconds: Double, isAwake: Bool) -> Double {
+        let left = isAwake ? 1 : open
+        if !isAwake || time >= 0.2 { isOn = isAwake }
+        time = (time + seconds).truncatingRemainder(dividingBy: every)
+        return left
+    }
+}
+
 /// Things to do a moment later, on a clock that only runs while something is on screen.
 struct Later {
     private(set) var now = 0.0

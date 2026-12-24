@@ -39,6 +39,40 @@ import Testing
         #expect(try picture() != before && stage.wayLeft < 1)
     }
 
+    /// Around the moment when it blinks, one picture after another.
+    nonisolated static let moments = 190..<216
+
+    /// The eyes shut in one go, and no picture is far from the one before it.
+    static func isSmooth(_ eyes: [(left: Double, right: Double)], asleep: Bool) -> Bool {
+        [eyes.map(\.left), eyes.map(\.right)].allSatisfy { eye in
+            zip(eye, eye.dropFirst()).allSatisfy { abs($1 - $0) < 0.25 && (!asleep || $1 - $0 < 0.05) }
+        }
+    }
+
+    @Test(arguments: moments) func neverJumpsWhenItFallsAsleepOrWakesUp(moment: Int) {
+        for (old, new, asleep) in [(SetupPicture.phoneDone, SetupPicture.addShortcut, true), (.automation, .automated, false),
+                                   (.agents(claude: false, codex: false), .agents(claude: true, codex: true), false)] {
+            let stage = Stage()
+            stage.show(old, atOnce: true)
+            for _ in 0..<moment { stage.advance(by: 1 / 60) }
+            var eyes = [stage.eyes], breaths = [stage.breath]
+            stage.show(new)
+            for _ in 0..<30 { stage.advance(by: 1 / 60); eyes.append(stage.eyes); breaths.append(stage.breath) }
+            #expect(Self.isSmooth(eyes, asleep: asleep), "\(old) \(eyes)")
+            #expect(zip(breaths, breaths.dropFirst()).allSatisfy { abs($1 - $0) < 0.03 }, "\(old)")
+        }
+    }
+
+    @Test func blinksOnlyWhileItIsAwakeAndMayMove() {
+        func lowest(_ scene: SetupPicture, still: Bool = false) -> Double {
+            let stage = Stage()
+            stage.still = still
+            stage.show(scene, atOnce: true)
+            return (0..<300).map { _ in stage.advance(by: 1 / 60); return stage.eyes.right }.min()!
+        }
+        #expect(lowest(.allowed) < 0.2 && lowest(.password) == 1 && lowest(.allowed, still: true) == 1)
+    }
+
     /// Also when it leaves the window or comes back at another place.
     @Test func theEyesNeverJumpAfterTheMouse() {
         let stage = Stage()
