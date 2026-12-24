@@ -87,6 +87,7 @@ h1 {
 .install {
   display: flex;
   align-items: center;
+  min-width: min-content;  /* In a flat window the line grows, so the button stays in it. */
   height: clamp(50px, calc(7.6 * var(--u)), 90px);
   margin: calc(3.9 * var(--u)) var(--outline) 0;
   padding: 0 6px 0 clamp(20px, calc(3 * var(--u)), 34px);
@@ -97,6 +98,7 @@ h1 {
 }
 code {
   flex: 1;
+  padding-right: .9em;  /* Safari lets the line run on a little, under the button. */
   font: 600 clamp(11px, calc(1.78 * var(--u)), 20px)/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: -.02em;
 }

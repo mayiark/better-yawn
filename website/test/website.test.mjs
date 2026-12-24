@@ -65,6 +65,11 @@ test("the font has every letter the page shows in it", async () => {
   const missing = [...new Set(shown + later)].filter((letter) => letter !== "\n" && !has.has(letter));
   assert.deepEqual(missing, [], "add these to website/make-font.sh and run it");
 });
+test("the install line keeps away from its button", async () => {
+  const html = await (await fetch(url + "/")).text();
+  assert.match(html, /\ncode \{\n  flex: 1;\n  padding-right: \.9em;/);
+  assert.match(html, /\n\.install \{[^}]*\n  min-width: min-content;/);   // a wide window less than 450 px high: "Copy" stuck out
+});
 test("the install line gets the whole script, with and without -L", () => {
   for (const flags of ["-fsSL", "-fsS"]) {
     const r = spawnSync("curl", [flags, url + "/install"], { encoding: "utf8" });
