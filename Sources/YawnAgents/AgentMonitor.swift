@@ -137,7 +137,7 @@ private final class Watch: @unchecked Sendable {
             report(current); previous = current; reported = clock.now.awake
         }
 
-        let busy = current.contains { $0.state == .working || $0.runningCommands > 0 || $0.question != nil }
+        let busy = current.contains { $0.isBusy || $0.question != nil }
         // An hour is longer than anyone's grace period.
         let waiting = current.contains { clock.now.time - $0.since.timeIntervalSince1970 < 3600 }
         let next = busy ? pace.working : waiting || tracker.isUnsure ? pace.waiting : pace.idle

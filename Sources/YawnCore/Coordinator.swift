@@ -488,7 +488,7 @@ public struct SystemClock: TimeKeeping {
             }
         }
         let working = AgentKind.allCases.filter { kind in
-            sessions.contains { $0.agent == kind && ($0.state == .working || $0.runningCommands > 0) }
+            sessions.contains { $0.agent == kind && $0.isBusy }
         }
         var new = YawnStatus(decision: decision, workingAgents: working, mac: mac ?? status.mac, lastSleep: saved.lastSleep,
                              problem: Part.allCases.lazy.compactMap { self.problems[$0] }.first)
@@ -665,7 +665,7 @@ public struct SystemClock: TimeKeeping {
     /// it needed an answer. Otherwise the Mac would have slept soon anyway.
     private func whySleep(_ reason: SleepReason, at time: Date) -> SleepReason {
         guard reason == .batteryFloor || reason == .heat else { return reason }
-        let busy = sessions.filter { $0.state == .working || $0.runningCommands > 0 || $0.question != nil }
+        let busy = sessions.filter { $0.isBusy || $0.question != nil }
         return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: limits, now: time).isHold ? reason : .agentsDone
     }
 
@@ -673,7 +673,7 @@ public struct SystemClock: TimeKeeping {
     private func sleeps(because reason: SleepReason, at time: Date, asleep: Double? = nil) {
         let why = whySleep(reason, at: time)
         saved.lastSleep = why
-        let isCutOff = [.batteryFloor, .heat].contains(why) && sessions.contains { $0.state == .working || $0.runningCommands > 0 }
+        let isCutOff = [.batteryFloor, .heat].contains(why) && sessions.contains(where: \.isBusy)
         saved.cutOff = isCutOff && why != saved.cutOffTold ? .init(reason: why, asleep: asleep ?? clock.timeAsleep) : nil
     }
 
@@ -764,7 +764,7 @@ public struct SystemClock: TimeKeeping {
     private func note() {
         guard !quitting, mac != nil || status.problem != nil else { return }
         let agents = AgentKind.allCases.compactMap { kind -> String? in
-            let busy = sessions.filter { $0.agent == kind && ($0.state == .working || $0.runningCommands > 0) }
+            let busy = sessions.filter { $0.agent == kind && $0.isBusy }
             if busy.isEmpty { return nil }
             // The weakest reason only counts if there is no better one.
             return busy.contains { $0.state == .working && !$0.isGuessed } ? "\(kind.rawValue) works"

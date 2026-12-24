@@ -13,7 +13,7 @@ public func decide(sessions: [AgentSession], phoneSeen: Date?, mac: MacState, se
     guard settings.enabled || phone else { return .allowSleep(.turnedOff) }
     if mac.heat >= settings.heatLimit { return .allowSleep(.heat) }
     if mac.onBattery && mac.batteryPercent <= settings.batteryFloor { return .allowSleep(.batteryFloor) }
-    if settings.enabled, sessions.contains(where: { $0.state == .working || $0.runningCommands > 0 }) { return .hold(.agentsWorking) }
+    if settings.enabled, sessions.contains(where: \.isBusy) { return .hold(.agentsWorking) }
     if phone { return .hold(.phoneInUse) }
     let waiting = sessions.filter { recent($0.since, minutes: settings.graceMinutes) }
     if !waiting.isEmpty { return .hold(waiting.allSatisfy(\.hasEnded) ? .agentEnded : .waitingForYou) }

@@ -37,6 +37,8 @@ extension AgentSession {
     /// The id for all of an agent's programs that send no events, judged by how busy they are.
     public static func guess(_ agent: AgentKind) -> String { "\(agent.rawValue)-processes" }
     var isGuessed: Bool { id == Self.guess(agent) }
+    /// It works, or a command it started still runs.
+    public var isBusy: Bool { state == .working || runningCommands > 0 }
 }
 
 public enum HookStatus: Equatable, Sendable {
