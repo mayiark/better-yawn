@@ -86,9 +86,9 @@ struct SettingsView: View {
     private var mood: SettingsStage.Mood {
         switch page {
         case .settings: on ? .awake : .off
-        case .question: .worried
-        case .removing: .asking
-        case .left: .off
+        case .question: .sad
+        case .removing: needsPassword ? .asking : .crying
+        case .left: .crying
         }
     }
 

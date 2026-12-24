@@ -47,9 +47,26 @@ enum Shapes {
         p.addQuadCurve(to: point(38, 0, -28, 31), control: point(24, 23, -1, 15))
         return p
     }
+
+    /// A point on the lower line of a squeezed eye, from 0 in the middle of the face to 1 at the outside.
+    static func underEye(_ t: Double, side: Double) -> CGPoint {
+        .init(x: side * (28 * (1 - t) * (1 - t) - 2 * t * (1 - t) - 28 * t * t), y: 30 * t * (1 - t) + 31 * t * t)
+    }
 }
 
 extension Path {
+    /// A soft closed shape through all the points.
+    init(around points: [CGPoint]) {
+        self.init()
+        let n = points.count
+        move(to: points[0])
+        for i in 0..<n {
+            let a = points[(i + n - 1) % n], b = points[i], c = points[(i + 1) % n], d = points[(i + 2) % n]
+            addCurve(to: c, control1: .init(x: b.x + (c.x - a.x) / 6, y: b.y + (c.y - a.y) / 6), control2: .init(x: c.x - (d.x - b.x) / 6, y: c.y - (d.y - b.y) / 6))
+        }
+        closeSubpath()
+    }
+
     /// Reads the absolute M, L, H, V, Q, C and Z of an SVG path.
     init(svg: String) {
         self.init()
@@ -86,17 +103,41 @@ struct Pillow {
     var starScale = 1.0, starTurn = 0.0
     /// Where it looks, from -1 to 1.
     var look = CGPoint.zero
-    /// Eyes squeezed shut and head turned to the right, both from 0 to 1. Only while someone types a password, never for sleep.
+    /// Eyes squeezed shut and head turned to the right, both from 0 to 1. Only while someone types a password or it cries, never for sleep.
     var shut = 0.0, away = 0.0
+    /// The bigger eyes it cries with, from 0 to 1. The tears themselves are `Tears`.
+    var cry = 0.0
 
-    func draw(in context: GraphicsContext) {
-        var c = context
+    /// From the drawing to where it is.
+    var placement: CGAffineTransform {
         let scale = size / Shapes.box, ground = 433.0
-        c.translateBy(x: x, y: y + size * (ground - Shapes.box / 2) / Shapes.box)
-        c.rotate(by: .degrees(tilt))
-        c.scaleBy(x: scale * (1 + squash * 0.7), y: scale * (1 - squash))
-        c.concatenate(.init(a: 1, b: tan(-6 * away * .pi / 180), c: 0, d: 1, tx: 0, ty: 0))
-        c.translateBy(x: -Shapes.box / 2, y: -ground)
+        let stands = CGAffineTransform(translationX: x, y: y + size * (ground - Shapes.box / 2) / Shapes.box)
+            .rotated(by: tilt * .pi / 180)
+            .scaledBy(x: scale * (1 + squash * 0.7), y: scale * (1 - squash))
+        return CGAffineTransform(a: 1, b: tan(-6 * away * .pi / 180), c: 0, d: 1, tx: 0, ty: 0).concatenating(stands)
+            .translatedBy(x: -Shapes.box / 2, y: -ground)
+    }
+
+    /// Where the middle of an eye is in the drawing.
+    func eye(isLeft: Bool) -> CGPoint {
+        let apart = cry * (1 - away)
+        return isLeft ? .init(x: 176 + away * 70 - 22 * apart, y: 320 + away * 2 - 8 * apart)
+            : .init(x: 310 + away * 74 + 16 * apart, y: 303 + away * 6 + 8 * apart)
+    }
+
+    private var eyeScale: Double { 1 + 0.19 * cry * (1 - away) }
+
+    /// From a squeezed eye to the drawing.
+    func eyePlacement(isLeft: Bool) -> CGAffineTransform {
+        let place = eye(isLeft: isLeft), wide = 1 - away * (isLeft ? 0.04 : 0.34)
+        return CGAffineTransform(translationX: place.x, y: place.y).rotated(by: -7 * .pi / 180)
+            .scaledBy(x: eyeScale * wide, y: eyeScale)
+    }
+
+    /// `tears` draws what is in front of the pillow and behind its eyes.
+    func draw(in context: GraphicsContext, tears: () -> Void = {}) {
+        var c = context
+        c.concatenate(placement)
         c.stroke(Shapes.pillow, with: .color(.black), style: Self.line)
         c.fill(Shapes.pillow, with: .color(.white))
 
@@ -104,16 +145,17 @@ struct Pillow {
         s.translateBy(x: Shapes.starPlace.x, y: Shapes.starPlace.y)
         s.drawStar(size: Shapes.starSize * starScale, turn: starTurn, fill: star, line: 36)
 
-        drawEye(in: c, 176 + away * 70, 320 + away * 2, open: left, wide: 1 - away * 0.04, side: 1)
-        drawEye(in: c, 310 + away * 74, 303 + away * 6, open: right, wide: 1 - away * 0.34, side: -1)
+        tears()
+        drawEye(in: c, isLeft: true, open: left)
+        drawEye(in: c, isLeft: false, open: right)
     }
 
-    private func drawEye(in context: GraphicsContext, _ x: Double, _ y: Double, open: Double, wide: Double, side: Double) {
+    private func drawEye(in context: GraphicsContext, isLeft: Bool, open: Double) {
         // It closes the normal way first, and then the closed line folds into a ">" or "<".
         let open = open * clamp(1 - shut * 2)
-        var e = context.at(x + look.x * open * 9, y + look.y * open * 8, turn: -7)
-        e.scaleBy(x: wide, y: 1)
-        if shut > 0.5 { return e.line(Shapes.squeezedEye(clamp(shut * 2 - 1, 0, 1.1), side: side), 35) }
+        var e = context.at(look.x * open * 9, look.y * open * 8)
+        e.concatenate(eyePlacement(isLeft: isLeft))
+        if shut > 0.5 { return e.line(Shapes.squeezedEye(clamp(shut * 2 - 1, 0, 1.1), side: isLeft ? 1 : -1), 35 / eyeScale) }
         let eye = Shapes.eye(open: open), shine = 11 * clamp(open * 2 - 1)
         e.fill(eye, with: .color(.black))
         e.stroke(eye, with: .color(.black), style: Self.line)

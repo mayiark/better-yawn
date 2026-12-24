@@ -105,19 +105,148 @@ import YawnCore
         new.heatLimit = .critical
         stage.changed(from: old, to: new)
         #expect(stage.prop == .heat(drops: 3))
-        stage.mood = .worried
+        stage.mood = .sad
         #expect(stage.prop == nil)
     }
 
     /// macOS freezes Yawn's windows once it asks for the password.
     @Test func lookingAwayIsOverBeforeMacOSAsks() {
         let stage = SettingsStage()
-        stage.mood = .worried
+        stage.mood = .sad
         for _ in 0..<120 { stage.advance(by: 1 / 60) }
         stage.mood = .asking
         #expect(stage.looksAway < 0.1)
         for _ in 0..<18 { stage.advance(by: 1 / 60) }   // 0.3 s, a little less than Motion.lookAway
         #expect(stage.looksAway > 0.97)
+    }
+}
+
+/// The pillow while Yawn is being removed.
+@MainActor struct CryingTests {
+    private func run(_ stage: SettingsStage, _ seconds: Double) { for _ in 0..<Int((seconds * 60).rounded()) { stage.advance(by: 1 / 60) } }
+
+    /// At the question for so long, and then so long after the click.
+    private func crying(for question: Double, then removing: Double = 0) -> SettingsStage {
+        let stage = SettingsStage()
+        run(stage, 1)
+        stage.mood = .sad
+        run(stage, question)
+        if removing > 0 { stage.mood = .crying; run(stage, removing) }
+        return stage
+    }
+
+    @Test func dropsOnlySingleTearsAtTheQuestion() {
+        let stage = crying(for: 1)
+        #expect(!stage.isInTheAir, "it doesn't start at once")
+        var fell = 0.0
+        for _ in 0..<600 {
+            run(stage, 1 / 20)
+            #expect(!stage.isStreaming)
+            if stage.isInTheAir { fell += 1 / 20 }
+        }
+        #expect(fell > 3 && fell < 20, "it takes breaks")
+    }
+
+    @Test func streamsOnlyAfterAWhile() {
+        let stage = crying(for: 2, then: 1.5)
+        #expect(!stage.isStreaming)
+        run(stage, 2)
+        #expect(stage.isStreaming)
+    }
+
+    /// It sits beside text that somebody reads.
+    @Test(arguments: [0, 6.0]) func movesOnlyALittle(removing: Double) {
+        let stage = crying(for: 1, then: removing)
+        var tops: [Double] = []
+        for _ in 0..<600 { run(stage, 1 / 60); tops.append(CGPoint(x: 200, y: 140).applying(stage.pillow.placement).y) }
+        #expect(tops.max()! - tops.min()! < 16)
+        #expect(zip(tops, tops.dropFirst()).allSatisfy { abs($1 - $0) * 60 < 40 })
+    }
+
+    /// Whatever the tears are doing, none hangs in the air if macOS freezes the window. The pillow looks away by then.
+    @Test(arguments: 0..<36, [0, 0.9, 1.9, 5]) func nothingHangsInTheAirWhenMacOSAsks(moment: Int, removing: Double) {
+        let stage = crying(for: Double(moment) * 0.17, then: removing)
+        stage.mood = .asking
+        run(stage, 0.3)     // a little less than Motion.lookAway
+        #expect(!stage.isInTheAir && !stage.isDry && stage.looksAway > 0.97)
+    }
+
+    @Test func criesOnWhileMacOSAsks() {
+        let stage = crying(for: 2)
+        stage.mood = .asking
+        run(stage, 0.4)
+        var fell = false
+        for _ in 0..<40 {
+            run(stage, 0.1)
+            fell = fell || stage.isInTheAir
+            #expect(stage.looksAway > 0.97 && !stage.isStreaming)
+        }
+        #expect(fell)
+    }
+
+    @Test func streamsAfterThePassword() {
+        let stage = crying(for: 2)
+        stage.mood = .asking
+        run(stage, 0.4)
+        let start = Date()
+        stage.advance(to: start)
+        stage.advance(to: start + 0.1)
+        #expect(stage.isWaiting, "only slow")
+        stage.advance(to: start + 9)
+        #expect(!stage.isWaiting)
+        run(stage, 4)
+        #expect(stage.looksAway < 0.05 && stage.isStreaming)
+    }
+
+    /// Nobody was asked, and the window never stood still.
+    @Test func doesNotLookAwayForEver() {
+        let stage = crying(for: 1)
+        stage.mood = .asking
+        run(stage, 7)
+        #expect(!stage.isWaiting && stage.looksAway < 0.05)
+    }
+
+    /// Cancel at the question, or no password.
+    @Test(arguments: [true, false], [SettingsStage.Mood.awake, .off]) func calmsDown(isAsked: Bool, after: SettingsStage.Mood) {
+        let stage = crying(for: 4, then: isAsked ? 5 : 0)
+        if isAsked { stage.mood = .asking; run(stage, 0.4) }
+        stage.mood = after
+        run(stage, 4)
+        #expect(stage.isDry && stage.looksAway < 0.01)
+        let usual = SettingsStage()
+        usual.mood = after
+        run(usual, 5)
+        for eye in [true, false] { #expect(abs((eye ? stage.pillow.left : stage.pillow.right) - (eye ? usual.pillow.left : usual.pillow.right)) < 0.02) }
+        #expect(abs(stage.pillow.cry) < 0.01)
+    }
+
+    @Test func aStillPictureHasTears() {
+        let stage = SettingsStage()
+        stage.still = true
+        stage.mood = .sad
+        #expect(!stage.isDry && !stage.isStreaming && stage.pillow.cry == 1 && stage.pillow.shut == 1 && stage.looksAway == 0)
+        stage.mood = .asking
+        #expect(stage.isStreaming && !stage.isInTheAir && stage.looksAway == 1)
+        stage.mood = .crying
+        #expect(stage.isStreaming && stage.looksAway == 0)
+        stage.mood = .awake
+        #expect(stage.isDry && stage.pillow.cry == 0)
+    }
+
+    /// The drops jump out of the picture on that side.
+    @Test(arguments: [1, 1.3]) func theQuestionStaysDry(scale: Double) {
+        for left in [false, true] {
+            let fake = FakeController()
+            if left { fake.removal = .left(["Delete the Wake Mac shortcut on your iPhone."]) }
+            let view = SettingsView(controller: fake, asking: true).environment(\.textScale, scale)
+            let picture = 44 + 430 * scale, words = Accessible.elements(view).filter { !$0.label.isEmpty }
+            #expect(words.count > 2 && words.allSatisfy { $0.frame.maxX < picture - SettingsStage.spill }, "\(words)")
+        }
+    }
+
+    @Test func voiceOverHearsOnlyTheQuestion() {
+        let said = Accessible.elements(SettingsView(controller: FakeController(), asking: true)).map(\.label).filter { !$0.isEmpty }
+        #expect(said.count == 4 && said.first == "Remove Yawn from this Mac?" && said.suffix(2) == ["Remove Yawn", "Cancel"], "\(said)")
     }
 }
 

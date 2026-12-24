@@ -4,6 +4,8 @@ import SwiftUI
 enum Brand {
     static let yellow = Color(red: 1, green: 0xdf / 255.0, blue: 0x6b / 255.0)
     static let pink = Color(red: 1, green: 0x5d / 255.0, blue: 0x8f / 255.0)
+    /// Only for the pillow's tears.
+    static let blue = Color(red: 0x5c / 255.0, green: 0xc8 / 255.0, blue: 1)
 }
 
 /// Setup is a yellow day in light mode and a black night in dark mode.
