@@ -38,6 +38,8 @@ import YawnCore
         var done = Duration.seconds(1.6)
         /// How often to look for a newly installed agent.
         var search = Duration.seconds(3)
+        /// How often to try with one that just turned up. A big app may still be on its way to the Applications folder.
+        var tries = 6
         /// Someone who closed the window in Shortcuts can open it again after this.
         var reopen = Duration.seconds(10)
         /// It can take a minute until Wake Mac is on the iPhone.
@@ -98,6 +100,8 @@ import YawnCore
     @ObservationIgnored private var asking: Task<Void, Never>?
     /// The agents this page has begun to connect. None while it still looks for the first one.
     @ObservationIgnored private var begun: Set<SetupStep> = []
+    /// There was no agent, and the one that turns up gets a few tries before setup says that it didn't work.
+    private var searches = false
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var closed = false
     /// The last problem or request that VoiceOver read out.
@@ -172,6 +176,7 @@ import YawnCore
 
     /// What went wrong on this page.
     var problem: String? {
+        if page == .agents, searches { return nil }
         let steps: [SetupStep] = switch page {
         case .password, .finish: [.keepAwake]
         case .agents: agents
@@ -468,6 +473,7 @@ import YawnCore
         work.forEach { $0.cancel() }
         work = []
         begun = []
+        searches = false
         if page != .phone { sentTo = nil }
         switch page {
         case .agents:
@@ -501,14 +507,22 @@ import YawnCore
 
     /// Setup continues by itself once an agent is installed.
     private func search() {
+        searches = true
         work.append(Task { [weak self, pace, controller, wanted] in
-            while !Task.isCancelled, self?.agents.isEmpty == true {
-                for step in wanted where self?.agents.isEmpty == true { await controller.run(step) }
+            var tries = 0
+            while !Task.isCancelled, tries < pace.tries, self?.wanted.contains(where: { self?.isLeft($0) == true }) == true {
+                for step in wanted where self?.isLeft(step) == true { await controller.run(step) }
+                if self?.agents.isEmpty == false { tries += 1 }
                 try? await Task.sleep(for: pace.search)
             }
-            if !Task.isCancelled { self?.run() }
+            guard !Task.isCancelled, let self else { return }
+            if !wanted.contains(where: isLeft) { return run() }
+            searches = false
+            update()
         })
     }
+
+    private func isLeft(_ step: SetupStep) -> Bool { if case .failed = controller.steps[step] { true } else { agents.isEmpty } }
 
     private func watch() {
         withObservationTracking {
@@ -525,6 +539,11 @@ import YawnCore
     private func update() {
         guard !movesOn, asking == nil else { return }
         if page == .agents, !begun.isEmpty { connect() }       // one may turn up while another waits for its approval
+        if page == .agents, searches, request != nil {      // it is there and needs approval, but the user is still where they got it
+            searches = false
+            sentTo = nil
+            cameBack()
+        }
         switch page {
         case .password where isDone(.keepAwake): finish("Yawn can keep your Mac awake.")
         case .sleep where !controller.sleepIsOffElsewhere:

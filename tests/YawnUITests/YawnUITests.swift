@@ -197,6 +197,43 @@ import YawnCore
         #expect(flow.pages == [.password, .agents], "no star for the hidden iPhone step")
     }
 
+    /// It turned up while it was still being copied, so the first tries fail. Nobody has to press "Try again" for that.
+    @Test(arguments: [true, false]) func aNewAgentGetsAFewTries(works: Bool) async throws {
+        let fake = fake()
+        fake.steps = [.keepAwake: .done, .claude: .notNeeded, .codex: .notNeeded, .phone: .notNeeded]
+        fake.results = [.claude: [.notNeeded, .failed("No."), .failed("No.")] + (works ? [.done] : []), .codex: [.notNeeded]]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        var said: [String] = []
+        flow.announce = { said.append($0) }
+        flow.start()
+        if works {
+            try await wait("finishes") { flow.page == .finish }
+            #expect(!said.contains("No."))
+        } else {
+            try await wait("says it in the end") { flow.problem == "No." && said.contains("No.") }
+            #expect(fake.ran.count { $0 == .claude } == 1 + quick.tries && said == ["No."])
+            flow.close()
+        }
+    }
+
+    @Test func comesBackIfTheNewAgentNeedsApproval() async throws {
+        let fake = fake()
+        fake.steps = [.keepAwake: .done, .claude: .notNeeded, .codex: .notNeeded, .phone: .notNeeded]
+        fake.results = [.claude: [.notNeeded], .codex: [.notNeeded, .needsYou("Allow Yawn.")]]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        var cameBack = 0
+        flow.cameBack = { cameBack += 1 }
+        flow.start()
+        flow.getsAgent()
+        try await wait("comes back") { cameBack == 1 && flow.request == "Allow Yawn." }
+        #expect(flow.page == .agents && flow.sentTo == nil)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(cameBack == 1, "only once")
+        fake.results[.codex] = [.done]      // for a try that is still on its way
+        fake.steps[.codex] = .done
+        try await wait("finishes") { flow.page == .finish }
+    }
+
     @Test func triesAFailedAgentAgain() async throws {
         let fake = fake(done: [.keepAwake])
         fake.results[.claude] = [.failed("No."), .failed("No."), .done]

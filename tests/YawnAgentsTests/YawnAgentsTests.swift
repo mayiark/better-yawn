@@ -1442,12 +1442,48 @@ extension SessionTracker {
         #expect(try box.text(agent).contains("theirs"))
     }
 
+    /// Installed a moment ago and never opened, so there is no folder yet.
+    @Test(arguments: AgentKind.allCases) func connectsAnAgentBeforeItsFirstStart(agent: AgentKind) throws {
+        let box = try Sandbox(), folder = box.paths.folder(agent), files = FileManager.default; defer { box.remove() }
+        try files.removeItem(at: folder)
+        #expect(box.installer.status(of: agent) == .agentMissing)
+        try box.installer.install(for: agent)
+        #expect(box.installer.status(of: agent) == (agent == .claude ? .installed : .needsTrust))
+        #expect(try files.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int == 0o700)
+        try box.installer.uninstall(for: agent)
+        #expect(box.installer.status(of: agent) == (agent == .claude ? .agentMissing : .notInstalled))
+    }
+
+    @Test func leavesTheFolderItMadeOnceItIsUsed() throws {
+        let box = try Sandbox(), files = FileManager.default; defer { box.remove() }
+        try files.removeItem(at: box.paths.claude)
+        try box.installer.install(for: .claude)
+        try Data("theirs".utf8).write(to: box.paths.claude.appending(path: "history.jsonl"))
+        try box.installer.install(for: .claude)
+        try box.installer.uninstall(for: .claude)
+        #expect(try files.contentsOfDirectory(atPath: box.paths.claude.path) == ["history.jsonl"])
+        // One that was there and empty isn't Yawn's.
+        try files.removeItem(at: box.paths.claude.appending(path: "history.jsonl"))
+        try box.installer.install(for: .claude)
+        try box.installer.uninstall(for: .claude)
+        #expect(files.fileExists(atPath: box.paths.claude.path))
+    }
+
+    @Test(arguments: AgentKind.allCases) func leavesNoFolderIfItDidNotWork(agent: AgentKind) throws {
+        let box = try Sandbox(), folder = box.paths.folder(agent), files = FileManager.default; defer { box.remove() }
+        try files.removeItem(at: folder)
+        // Codex isn't there any more, or a part of Yawn is missing.
+        let gone = HookInstaller(paths: box.paths, program: agent == .codex ? box.program : box.root.appending(path: "nothing")) { _ in throw HookError.agentMissing(.codex) }
+        #expect(throws: agent == .codex ? HookError.agentMissing(.codex) : .hookProgramMissing) { try gone.install(for: agent) }
+        #expect(!files.fileExists(atPath: folder.path))
+        // A link to a drive that isn't there.
+        try files.createSymbolicLink(at: folder, withDestinationURL: box.root.appending(path: "away"))
+        #expect(throws: HookError.agentMissing(agent)) { try box.installer.install(for: agent) }
+        #expect(try files.destinationOfSymbolicLink(atPath: folder.path).hasSuffix("away") && !files.fileExists(atPath: box.root.appending(path: "away").path))
+    }
+
     @Test func missingOutdatedAndTurnedOff() throws {
         let box = try Sandbox(); defer { box.remove() }
-        try FileManager.default.removeItem(at: box.paths.codex)
-        #expect(box.installer.status(of: .codex) == .agentMissing)
-        #expect(throws: HookError.agentMissing(.codex)) { try box.installer.install(for: .codex) }
-
         try box.installer.install(for: .claude)
         try Data("newer program".utf8).write(to: box.program)
         #expect(box.installer.status(of: .claude) == .outdated)

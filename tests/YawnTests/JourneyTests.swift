@@ -161,17 +161,20 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         await mac.end()
     }
 
-    @Test func ifNoAgentWasEverUsedSetupSaysSo() async throws {
+    /// There is only ChatGPT for chatting, or nothing. Then Claude Code is installed while setup waits, and not opened.
+    @Test(arguments: [true, false]) func goesOnWithAnAgentNobodyOpenedYet(installedLater: Bool) async throws {
         let mac = try Mac()
-        mac.installed[.codex] = .app
+        mac.installed = installedLater ? [:] : [.claude: .command, .codex: .app]
         try FileManager.default.removeItem(at: mac.settings.deletingLastPathComponent())
         await mac.open()
         let flow = mac.setUp()
-        #expect(await until { flow.problem?.contains("Open Claude Code once") == true })
-        try FileManager.default.createDirectory(at: mac.settings.deletingLastPathComponent(), withIntermediateDirectories: true)
-        flow.retry()
+        if installedLater {
+            #expect(await until { flow.page == .agents && flow.agents.isEmpty })
+            mac.installed[.claude] = .command
+        }
         #expect(await until { flow.page == .finish })
-        #expect(flow.connected == [.claude] && !mac.app.needsSetup)
+        #expect(flow.connected == [.claude] && flow.agents == [.claude] && !mac.app.needsSetup)
+        #expect(try String(contentsOf: mac.settings, encoding: .utf8).contains("yawn-hook"))
         flow.close()
         await mac.end()
     }

@@ -510,10 +510,25 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(w.app.steps[.claude] == .notNeeded && w.app.steps[.codex] == .waiting)
         w.hooks.fails = true
         await w.app.run(.codex)
-        #expect(w.app.steps[.codex] == .failed("Pretend failure."), "the hooks' own reason, such as to open it once")
+        #expect(w.app.steps[.codex] == .failed("Pretend failure."), "the hooks' own reason")
         w.installed[.claude] = .command
         w.app.cameToFront()
         #expect(await w.until { w.app.steps[.claude] == .waiting })
+        await w.end()
+    }
+
+    /// Someone with both apps may use the agent in either. With one in the Terminal, that one is meant.
+    @Test(arguments: [AgentForm.app, .command], [AgentForm.app, .command]) func whichNeverOpenedAgentCounts(claude: AgentForm, codex: AgentForm) async {
+        let w = World()
+        w.hooks.states = [.claude: .agentMissing, .codex: .agentMissing]
+        w.installed = [.claude: claude, .codex: codex]
+        await w.app.start()
+        let hasClaude = claude == .command || codex == .app, hasCodex = codex == .command || claude == .app
+        #expect(w.app.steps[.claude] == (hasClaude ? .waiting : .notNeeded) && w.app.steps[.codex] == (hasCodex ? .waiting : .notNeeded))
+        for step in [SetupStep.claude, .codex] { await w.app.run(step) }     // the first may be connected before the second one starts
+        w.app.cameToFront()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(w.app.steps[.claude] == (hasClaude ? .done : .notNeeded) && w.app.steps[.codex] == (hasCodex ? .done : .notNeeded))
         await w.end()
     }
 

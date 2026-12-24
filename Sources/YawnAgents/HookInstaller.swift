@@ -53,6 +53,8 @@ public struct HookInstaller: HookInstalling {
         var entries: [Entry]
         /// The settings file didn't exist before.
         var madeFile: Bool
+        /// Nor did the folder it is in.
+        var madeFolder: Bool?
     }
 
     /// The turn starts, carries on, waits, stops, fails, is interrupted, or the session ends.
@@ -207,14 +209,30 @@ public struct HookInstaller: HookInstalling {
     }
 
     private func add(to agent: AgentKind) throws {
-        guard agent == .claude else { return try addHere(to: agent) }
+        guard agent == .claude else { return try addToNew(agent) }
         try lock.withLock {
             let connected = others.filter { (try? $0.addHere(to: agent)) != nil }
-            if exists(paths.claude) || connected.isEmpty { try addHere(to: agent) }
+            if exists(paths.claude) || connected.isEmpty { try addToNew(agent) }
         }
     }
 
-    private func addHere(to agent: AgentKind) throws {
+    /// Someone may have installed the agent a moment ago and never opened it. Only some installers make its folder, so Yawn
+    /// makes it then. Both agents take what they find in there at their first start: Claude Code's guide says to make
+    /// settings.json yourself, and Codex reads a missing config.toml like an empty one (codex-rs/config/src/loader/mod.rs).
+    private func addToNew(_ agent: AgentKind) throws {
+        let folder = paths.folder(agent)
+        if exists(folder) { return try addHere(to: agent) }
+        // Without the folder above, or behind a link to a drive that isn't there, this fails, and only the agent can help.
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) } catch {
+            throw HookError(error) ?? HookError.agentMissing(agent)
+        }
+        do { try addHere(to: agent, madeFolder: true) } catch {
+            rmdir(folder.path)      // only if it's empty
+            throw error
+        }
+    }
+
+    private func addHere(to agent: AgentKind, madeFolder: Bool = false) throws {
         guard exists(paths.folder(agent)) else { throw HookError.agentMissing(agent) }
         if agent == .codex {
             if plugin.isTurnedOff { throw HookError.hooksTurnedOff("config.toml") }
@@ -233,7 +251,8 @@ public struct HookInstaller: HookInstalling {
             guard JSONText(text.data) != nil else { throw HookError.unreadable(file.lastPathComponent) }
             try save(text.data, to: file, replacing: original.data)
         }
-        try write(try JSONEncoder().encode(Record(entries: wanted, madeFile: madeFile)), to: paths.record(agent), mode: 0o600)
+        let made = Record(entries: wanted, madeFile: madeFile, madeFolder: madeFolder || record(agent)?.madeFolder == true)
+        try write(try JSONEncoder().encode(made), to: paths.record(agent), mode: 0o600)
     }
 
     /// Call once when the app starts, before watching the agents. After an update it brings Yawn's own copy of the
@@ -277,6 +296,7 @@ public struct HookInstaller: HookInstalling {
             if record(agent)?.madeFile == true, text.data == Self.empty, !isLink(file) {
                 guard try Data(contentsOf: file) == original.data else { throw HookError.changedMeanwhile(file.lastPathComponent) }
                 try FileManager.default.removeItem(at: file)
+                if record(agent)?.madeFolder == true { rmdir(paths.claude.path) }      // only if it's empty
             } else { try save(text.data, to: file, replacing: original.data) }
         }
     }

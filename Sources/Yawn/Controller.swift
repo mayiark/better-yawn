@@ -701,6 +701,9 @@ struct NoPhone: PhoneLinking {
         return found
     }
 
+    /// Connected since Yawn was opened, before anybody used them.
+    private var neverOpened: Set<AgentKind> = []
+
     private func hookState(_ agent: AgentKind) -> StepState {
         switch pieces.hooks.status(of: agent) {
         case .installed: .done
@@ -710,10 +713,15 @@ struct NoPhone: PhoneLinking {
     }
 
     /// Many people only chat in ChatGPT or Claude. The agent inside makes its folder when it's first used, and until then
-    /// there is nothing to set up. If no agent was ever used, setup has to say so.
+    /// it's left out if the other one is used, or was installed for the Terminal, where nobody only chats. If nothing tells
+    /// them apart, both are connected before their first start.
     private func otherAgentIsUsed(than agent: AgentKind) -> Bool {
         let installed = pieces.installedAgents()
-        return AgentKind.allCases.contains { $0 != agent && installed[$0] != nil && pieces.hooks.status(of: $0) != .agentMissing }
+        return AgentKind.allCases.contains { other in
+            guard other != agent, installed[other] != nil else { return false }
+            let isUsed = !neverOpened.contains(other) && pieces.hooks.status(of: other) != .agentMissing
+            return isUsed || installed[agent] == .app && installed[other] == .command
+        }
     }
 
     /// What opening Yawn again shows. Without the password it can't do its job, so then it is setup.
@@ -784,6 +792,7 @@ struct NoPhone: PhoneLinking {
 
     private func setUpHooks(_ agent: AgentKind, _ step: SetupStep) async throws {
         if hookState(agent) == .notNeeded { return show(.notNeeded, for: step) }
+        if pieces.hooks.status(of: agent) == .agentMissing { neverOpened.insert(agent) }
         await refreshing?.value
         try await Task.detached { [hooks = pieces.hooks] in try hooks.install(for: agent) }.value     // runs Codex for a moment
         while true {
