@@ -1007,12 +1007,15 @@ struct NoPhone: PhoneLinking {
         await forgetting?.value
         pieces.ownShortcut?.clean()
         let usedPhone = pieces.phone?.link.isPaired == true || coordinator.heardFromPhone
+        // Opened in Shortcuts, but never added. The one with the code comes another way, so nobody knows about that one.
+        let hasNoShortcut = coordinator.madePhoneKeys && !coordinator.heardFromPhone && phoneShortcut != .code
+            ? await pieces.ownShortcut?.isThere() == false : false
         // The iPhone may wake another Mac by now, and then it still needs the shortcut.
         let deleteShortcut = "Delete the Wake Mac shortcut on your iPhone."
         var shortcut: String?
         do {
             switch try await pieces.phone?.link.unpair() {
-            case true?: shortcut = deleteShortcut
+            case true?: if !hasNoShortcut { shortcut = deleteShortcut }
             case false?: break
             case nil: if usedPhone { shortcut = "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut." }
             }

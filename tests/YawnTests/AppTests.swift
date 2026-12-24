@@ -1530,6 +1530,19 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// Setup opened Wake Mac in Shortcuts, and the user closed that instead of adding it. Then there is none to delete.
+    @Test(arguments: [false, true]) func removingNamesWakeMacOnlyIfThereMayBeOne(isAdded: Bool) async {
+        let (w, _, own) = World.own()
+        await w.app.start()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        if isAdded { own.isAdded = true; #expect(await w.until { w.app.phoneShortcut == .added }) }
+        run.cancel(); await run.value
+        await w.app.remove()
+        #expect(w.app.removal == .done(isAdded ? "Now delete the Wake Mac shortcut on your iPhone." : "Your Mac goes to sleep as usual again."))
+        await w.end()
+    }
+
     /// Yawn let go, but macOS didn't say whether the Mac sleeps again.
     @Test func removingOnlySaysWhatIsCertain() async {
         let w = World()
