@@ -200,6 +200,7 @@ import YawnCore
         return switch phonePart {
         case .press: controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : usesCode ? PhoneWords.nothing : airDrop != nil ? PhoneWords.needs : nil
         case .send: PhoneWords.needs
+        case .automate where showsList: PhoneWords.pressAgain
         case .find, .automate: PhoneWords.noSwitch
         case .again, .add, .code: nil
         }
@@ -663,7 +664,8 @@ import YawnCore
     #if DEBUG
     /// Shows a moment without running anything.
     func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, isSlow: Bool = false,
-                        usesCode: Bool = false, airDrop: PhoneSending? = nil, newKey: NewKey = .none, sentTo: Elsewhere? = nil) {
+                        usesCode: Bool = false, airDrop: PhoneSending? = nil, newKey: NewKey = .none, sentTo: Elsewhere? = nil, showsList: Bool = false) {
+        self.showsList = showsList
         self.sentTo = sentTo
         self.airDrop = airDrop
         self.newKey = newKey

@@ -409,6 +409,8 @@ enum PhoneWords {
     static let works = "Your iPhone can wake your Mac"
     static let automation = "Opening Claude or ChatGPT will then wake your Mac too."
     static let noSwitch = "No switch? It needs iOS 27. Wake Mac works without it."
+    /// The iPhone opened its list, so it has iOS 27. After another press this page shows the way there.
+    static let pressAgain = "Can’t find the switch? Tap Wake Mac again."
     static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
 
     static let add = "Add Wake Mac", openAgain = "Open it again", scanAgain = "Scan again", notThere = "I don’t see it"

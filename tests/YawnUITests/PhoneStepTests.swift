@@ -301,6 +301,20 @@ import YawnCore
         #expect(!Accessible.elements(Self.view(.automate, scale: scale)).contains { $0.label == PhoneWords.noSwitch })
     }
 
+    /// Whoever saw the list has iOS 27, and only needs the way back to it.
+    @Test func whoeverSawTheListIsToldToPressAgain() async throws {
+        let (flow, fake) = try await start(slow)
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate && flow.isSlow }
+        #expect(words(flow).contains(PhoneWords.pressAgain) && !words(flow).contains(PhoneWords.noSwitch))
+        fake.phoneShowsList = false
+        try await wait { flow.phonePart == .find }
+        flow.next()
+        try await wait { flow.phonePart == .automate && flow.isSlow }
+        #expect(words(flow).contains(PhoneWords.noSwitch) && !words(flow).contains(PhoneWords.pressAgain))
+        flow.close()
+    }
+
     /// Everything someone can read or press is inside the window, and nothing covers anything else.
     @Test(arguments: [1, 1.3]) func everythingFits(scale: Double) {
         for (name, view) in Self.all(scale) {
@@ -465,7 +479,7 @@ import YawnCore
 
     static func view(_ part: SetupFlow.PhonePart, works: Bool = false, isSlow: Bool = false, code: Bool = false, sent: PhoneSending? = nil, mayReplace: Bool = false, taken: Bool = false,
                      onlyCodex: Bool = false, failed: String? = nil, trouble: PhoneTrouble? = nil, again: Bool = false, newKey: SetupFlow.NewKey = .none,
-                     scale: Double = 1) -> some View {
+                     showsList: Bool = false, scale: Double = 1) -> some View {
         let state: StepState = works ? .done : failed.map { .failed($0) } ?? .needsYou("")
         let fake = FakeController(steps: [.keepAwake: .done, .claude: onlyCodex ? .notNeeded : .done, .codex: .done, .phone: state], phoneLink: FakeController.link)
         fake.phoneShortcut = .open(mayReplace: mayReplace)
@@ -474,7 +488,7 @@ import YawnCore
         fake.phoneTrouble = trouble
         let flow = SetupFlow(controller: fake, page: .phone, phoneAgain: again)
         flow.showForPicture(movesOn: works, stars: works || part == .find || part == .automate ? [.password, .agents, .phone] : [.password, .agents],
-                            part: part, isSlow: isSlow, usesCode: code, airDrop: sent, newKey: newKey)
+                            part: part, isSlow: isSlow, usesCode: code, airDrop: sent, newKey: newKey, showsList: showsList)
         return SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)
     }
 
@@ -490,6 +504,7 @@ import YawnCore
             ("2f AirDrop was closed", Self.view(.press, isSlow: true, sent: .closed, scale: scale)),
             ("3 works", Self.view(.press, works: true, scale: scale)),
             ("4 automation", Self.view(.automate, scale: scale)), ("4b automation, later", Self.view(.automate, isSlow: true, scale: scale)),
+            ("4b2 automation, later, the list was open", Self.view(.automate, isSlow: true, showsList: true, scale: scale)),
             ("4c automation, only Codex", Self.view(.automate, onlyCodex: true, scale: scale)),
             ("4d automation works", Self.view(.automate, works: true, scale: scale)),
             ("5 only if the iPhone doesn't open the automations", Self.view(.find, scale: scale)),
