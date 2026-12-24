@@ -640,6 +640,42 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.release) == 0 && w.yawn.status.decision == .hold(.phoneInUse))
     }
 
+    /// In every second of the test, and it wins: the Mac isn't let go, so "awake" stays true.
+    @Test(arguments: 0...4) func aPressDuringTheConnectionTestIsAnsweredAtOnce(after seconds: Int) async {
+        let w = await World()
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        if seconds > 0 { await w.wait(seconds) }
+        let renewals = w.blocker.count(.block)
+        #expect(await Press(w).reply?.awake == true)
+        #expect(w.blocker.count(.block) == renewals + 1, "the last renewal may be long ago")
+        await w.wait(290)
+        #expect(w.blocker.count(.release) == 0 && w.blocker.count(.sleep) == 0)
+        // The next time it is let go, everything is tested as usual.
+        await w.wait(30)
+        #expect(w.phone.checks == 2 && w.blocker.calls.suffix(2) == [.release, .sleep])
+    }
+
+    /// An agent goes on for a moment only. That must not make the wait shorter: it may go on again right after.
+    @Test func newsDuringTheConnectionTestNeverShortensIt() async {
+        let w = await World()
+        w.phone.input.yield(.connected(true))
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        await w.wait(3)
+        let session = AgentSession(id: "a", agent: .claude, state: .working, since: w.clock.now)
+        w.agents.input.yield([session])
+        w.agents.input.yield([])
+        let renewals = w.blocker.count(.block)
+        await w.settle()
+        #expect(w.blocker.count(.release) == 0 && w.blocker.count(.block) == renewals + 1)
+        await w.wait(4)
+        #expect(w.blocker.count(.release) == 0 && w.phone.checks == 2, "the whole wait again")
+        await w.wait(1)
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep])
+    }
+
     @Test func anOldPressDoesNothing() async {
         let w = await World()
         await w.lid(closed: true)

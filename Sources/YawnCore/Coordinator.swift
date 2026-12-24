@@ -188,6 +188,8 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var changed = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
+    /// The wait before the release, while the connection is tested.
+    @ObservationIgnored private var phoneCheck: Task<Void, Never>?
     /// While the Mac is being sent to sleep: how long it had slept until then, and why the sleep before.
     @ObservationIgnored private var leaving: (asleep: Double, lastSleep: SleepReason?, cutOff: Saved.CutOff?)?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
@@ -505,7 +507,8 @@ public struct SystemClock: TimeKeeping {
 
     /// One change to the block at a time. News that arrives meanwhile is handled right after.
     private func act() {
-        refresh()
+        // Nobody who needs the Mac waits for the end of the test, above all not a press.
+        if refresh().isHold { phoneCheck?.cancel() }
         changed = true
         guard worker == nil else { return }
         worker = Task {
@@ -629,8 +632,17 @@ public struct SystemClock: TimeKeeping {
         // A Mac that falls asleep on a dead connection can't be woken, so it is tested while the Mac still can't sleep.
         if wasOnline, mac?.lidClosedSince != nil, releaseFailures == 0, !quitting {
             phone.check()
-            try? await clock.sleep(Self.timeToCheckPhone)
+            let check = Task { _ = try? await clock.sleep(Self.timeToCheckPhone) }
+            phoneCheck = check
+            await check.value
+            phoneCheck = nil
             if refresh().isHold { changed = true; return }
+            if check.isCancelled {
+                // Something needed the Mac and is over already. So the whole wait begins again, with a renewal, as always for a hold.
+                try? await blocker.hold(until: limits.heatLimit)
+                changed = true
+                return
+            }
         }
         do {
             try await blocker.setBlocked(false)
