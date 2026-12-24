@@ -28,4 +28,43 @@ import YawnCore
     #expect(try Data(contentsOf: paths.settings(.claude)) != before, "hourly: Claude Code was updated")
 }
 
+/// And what it hands on to the tracker. Without the first a turn that the user stopped would count for an hour.
+@Test(arguments: [true, false]) func theMonitorKnowsWhoTellsOfInterrupts(tells: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID())"), now = Clock.read()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let paths = AgentPaths(claude: folder, codex: folder, yawn: folder)
+    try FileManager.default.createDirectory(at: paths.events, withIntermediateDirectories: true)
+    let event = AgentEvent(agent: .claude, session: "s", event: "UserPromptSubmit", time: now.now.time - 1800, total: now.now.total - 1800,
+                           awake: now.now.awake - 1800, boot: now.boot)
+    try JSONEncoder().encode(event).write(to: paths.events.appending(path: "claude_s_UserPromptSubmit.json"))
+    var monitor = AgentMonitor(paths: paths, pace: .init(), hooksWork: { _ in true }, processes: { [] })
+    monitor.tellsInterrupts = { _ in tells }
+    var updates = monitor.sessions().makeAsyncIterator()
+    #expect(await updates.next()?.map(\.state) == [tells ? .working : .waitingForUser])
+}
+
+/// Two that work and never say a word, although they were started long after Yawn was set up. Or before it.
+@Test(arguments: [true, false]) func theMonitorSaysThatNothingIsHeard(startedAfterwards: Bool) async {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID())"), looks = Looks(), start = Date(timeIntervalSinceNow: -1000)
+    var monitor = AgentMonitor(paths: AgentPaths(claude: folder, codex: folder, yawn: folder), pace: .init(working: 0.02, report: 0.05), hooksWork: { _ in true }) {
+        let cpu = looks.add() * 1000
+        return [7, 8].map { pid in
+            AgentProcess(agent: .claude, pid: pid, started: start.timeIntervalSince1970 + Double(pid), cpu: cpu, commands: (1...3).map { .init(pid: pid * 10 + $0, started: Double($0), cpu: 0, listens: false) })
+        }
+    }
+    monitor.installed = { _ in start + (startedAfterwards ? -1000 : 1000) }
+    monitor.note = { agent, heard, _ in looks.note(agent, heard); return false }
+    var updates = monitor.sessions().makeAsyncIterator()
+    for _ in 0..<20 where looks.noted.isEmpty { _ = await updates.next() }
+    #expect(looks.noted == (startedAfterwards ? [.claude] : []))
+}
+
+private final class Looks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0.0, unheard: Set<AgentKind> = []
+    var noted: Set<AgentKind> { lock.withLock { unheard } }
+    func add() -> Double { lock.withLock { count += 1; return count } }
+    func note(_ agent: AgentKind, _ heard: Bool) { lock.withLock { if !heard { unheard.insert(agent) } } }
+}
+
 private final class Version: @unchecked Sendable { var now = AgentVersion(2, 1, 300) }
