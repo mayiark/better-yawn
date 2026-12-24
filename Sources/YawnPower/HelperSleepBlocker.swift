@@ -37,6 +37,8 @@ public actor HelperSleepBlocker: SleepBlocking {
     /// Counts what was asked for, so an old hold is never tried again after a release.
     private var request = 0
     private var helperAnswered = true, helperIsOld = false
+    /// What the helper was last asked for besides holding, for the next helper.
+    private var kept: KeptConnection?, wake: Date?
 
     public init() {
         self.init(installer: AdminInstaller(), link: XPCHelperLink(service: HelperWire.installedLabel),
@@ -87,6 +89,17 @@ public actor HelperSleepBlocker: SleepBlocking {
         }
         try await installer.install()
         helperIsOld = false     // during a hold, only the next one asks again
+        Task { await tellNewHelper() }      // if it doesn't start, the user hears that sooner
+    }
+
+    /// The old one took the iPhone's connection and the planned wake with it. Yawn would repeat both within a minute, but the user
+    /// may close the lid right after the password, and then nothing could wake the Mac.
+    private func tellNewHelper() async {
+        for _ in 0..<2 {        // it may hang up once, see `setWake`
+            guard let kept else { break }
+            do { try await keep(kept); break } catch {}
+        }
+        if let wake { try? await setWake(wake) }
     }
 
     /// Throws `BlockerError.refused` if the helper's own limits forbid it: battery at 10% or less, even on
@@ -143,6 +156,7 @@ public actor HelperSleepBlocker: SleepBlocking {
     /// now and then, because the helper may have been restarted. It ends by itself if Yawn does. A failure means the
     /// iPhone may not wake this Mac, and nothing else.
     public func keep(_ connection: KeptConnection?) async throws {
+        kept = connection
         if isInstalled { try await keepLink.send(.keepConnection, connection?.ends) } else if connection != nil { throw HelperError.noAnswer }
     }
 
@@ -156,6 +170,7 @@ public actor HelperSleepBlocker: SleepBlocking {
 
     /// A helper that was replaced or restarted hangs up once, and then the second try reaches the new one.
     public func setWake(_ date: Date?) async throws {
+        wake = date
         guard isInstalled else {
             if date != nil { throw HelperError.noAnswer }
             return

@@ -3,6 +3,7 @@ import Security
 import Testing
 import YawnCore
 import dnssd
+import os
 @preconcurrency import XPC
 @testable import YawnPower
 
@@ -1224,6 +1225,37 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         withExtendedLifetime((server, next, link, nextLink)) {}
     }
 
+    /// The user enters the password for a new helper and closes the lid. Until then the old one had both, so Yawn has no reason to
+    /// ask again yet.
+    @Test func aNewHelperGetsTheConnectionAndTheWakeAtOnce() async throws {
+        let isIn = OSAllocatedUnfairLock(initialState: false)
+        let (old, before) = startServer(allows: { _ in !isIn.withLock { $0 } }), (new, after) = startServer()
+        func link() -> XPCHelperLink { XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(isIn.withLock { $0 } ? after.value : before.value) } }
+        let installer = FakeInstaller(.ready)
+        let isOld = FakeLink()
+        await isOld.set(version: HelperWire.version - 1)
+        let blocker = HelperSleepBlocker(installer: installer, link: isOld, keepLink: link(), wakeLink: link())
+        try await blocker.keep(try #require(KeptConnection(mac: "192.168.1.20", port: 50_123, server: "104.18.0.1", serverPort: 443)))
+        try await blocker.setWake(Date(timeIntervalSince1970: Double(Self.after(1))))
+        #expect(keeping.running == 1 && wakes.yawns == [Self.after(1)])
+        installer.whileInstalling = {
+            _ = old.queue.sync { old.stop() }
+            keeping.dropAll()
+            isIn.withLock { $0 = true }
+        }
+        try await blocker.prepare()
+        #expect(await eventually { keeping.asked.count == 2 && keeping.running == 1 && wakes.yawns == [Self.after(1)] })
+        // What Yawn no longer wants doesn't come back.
+        try await blocker.keep(nil)
+        try await blocker.setWake(nil)
+        await isOld.set(version: HelperWire.version - 1)
+        installer.whileInstalling = {}
+        try await blocker.prepare()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(keeping.running == 0 && wakes.yawns.isEmpty && keeping.asked.count == 2)
+        withExtendedLifetime((old, new)) {}
+    }
+
     @Test func aNewYawnTakesOverTheWakeAndTheOldOneCannotEndIt() async throws {
         let (server, endpoint) = startServer()
         let new = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
@@ -1579,13 +1611,14 @@ private final class FakeInstaller: HelperInstalling, @unchecked Sendable {
     var afterInstall: BlockerStatus
     var installError: (any Error)?
     var removeWorks = true, switchedOff = false
-    var calls: [String] = []
+    var calls: [String] = [], whileInstalling: () -> Void = {}
     init(_ status: BlockerStatus, after: BlockerStatus = .ready) { current = status; afterInstall = after }
     func status() -> BlockerStatus { current }
     func leftovers() -> Bool { current != .notInstalled }
     func isSwitchedOff() -> Bool { switchedOff }
     func install() async throws {
         calls.append("install")
+        whileInstalling()
         current = afterInstall
         if let installError { throw installError }
     }
