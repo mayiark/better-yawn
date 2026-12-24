@@ -216,6 +216,8 @@ struct SessionTracker {
         var working = true, over = false
         var since: Moment
         var tasks: Int? = nil, shells: Int? = nil
+        /// Whether subagents were among them. `tasks` no longer counts those that are over by now, see `withoutStopped`.
+        var hadSubagents = false
         /// When the chat itself last said that its turn is over. It may go on without a new prompt.
         var reply: TimeInterval?
         /// Open questions by who asks: a subagent's id, or "" for the chat itself.
@@ -286,7 +288,7 @@ struct SessionTracker {
         var working: Bool?, turnOver = false, now = State(since: events[0].moment)
         // Whether the chat's own turn goes on, which ends by itself, which one the user started, and which ended last. Only for Codex.
         var isAnswering = false, hasEnded = false, prompted: String?, ended: String?
-        func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells }
+        func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells; now.hadSubagents = e.subagents != nil }
         for e in events {
             let by = e.by ?? ""
             /// Whoever goes on got its answer. Nobody knows whose question a reminder alone was about ("?").
@@ -327,7 +329,7 @@ struct SessionTracker {
                 set(false, e); answered()
                 if e.event != "IdleReminder" { now.questions[e.event == "RequestReminder" ? "?" : by] = e.moment }
             // 3 minutes after the user looked away, Claude writes a short summary of the chat. That ends like a subagent, but none is left.
-            case "SubagentStop" where working == false && turnOver && now.tasks == 0: break
+            case "SubagentStop" where working == false && turnOver && now.tasks == 0 && !now.hadSubagents: break
             case "SubagentStop", "Stop", "StopFailure":
                 if e.by != nil, working != nil {
                     // It worked until now, but its own events are gone. What is left may be an old reminder of its question.

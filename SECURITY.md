@@ -32,3 +32,5 @@ Only waking from the iPhone uses it. It never gets the key, so it can't make up 
 - A hacked server could hold a wake back, deliver it later, or disturb your Mac's sleep.
 
 It never gets your chats, code or passwords. The details are in [docs/relay-protocol.md](docs/relay-protocol.md).
+
+On your Mac, Yawn doesn't open Claude Code's chat files, only the small status file of each subagent, to see whether it was stopped or is finished.

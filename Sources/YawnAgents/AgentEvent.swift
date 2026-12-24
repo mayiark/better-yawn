@@ -49,6 +49,9 @@ struct AgentEvent: Codable, Equatable {
     var turn: String?
     /// Background work when a turn ended: shell commands, and everything else. Only Claude says.
     var shells, tasks: Int?
+    /// Which of those tasks are subagents, and the folder where Claude keeps what belongs to the chat.
+    var subagents: [String]?
+    var chat: String?
     /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
     var goesOn: Bool?
     /// When it goes on by itself, as planned when a turn ended. Only Claude says. Seconds since 1970, by the clock as it is set.
@@ -67,6 +70,23 @@ struct AgentEvent: Codable, Equatable {
         guard event == "SessionEnd", byHand != true else { return nil }
         let idle = idle ?? 0
         return Moment(time: time - idle, total: total - idle, awake: awake - idle)
+    }
+
+    /// Leaves out the subagents that are over by now. When the user stops them, with Ctrl-C, by going back to an older message or in
+    /// the app, Claude sends no event. If nobody knows for sure, they still count.
+    static func withoutStopped(_ events: [AgentEvent]) -> [AgentEvent] {
+        events.map { event in
+            guard let listed = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
+            let ended = listed.count { SubagentNote.isOver($0, in: chat, since: event.time - 5) }
+            guard ended > 0 else { return event }
+            // One of them may have started another at that moment, too late for the list. The other events tell.
+            let others = events.filter { $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake - 5 }
+                .flatMap { ($0.subagents ?? []) + ($0.event == "SubagentStop" ? [] : [$0.by].compactMap { $0 }) }
+            let late = Set(others).subtracting(listed).count { !SubagentNote.isOver($0, in: chat, since: event.time - 5) }
+            var now = event
+            now.tasks = tasks - max(0, ended - late)
+            return now
+        }
     }
 
     static func read(from folder: URL) -> [(file: URL, event: AgentEvent)] {
@@ -103,5 +123,28 @@ struct AgentEvent: Codable, Equatable {
             }
         }
         return found.map(\.event)
+    }
+}
+
+/// The small file in which Claude Code notes how a subagent is. It isn't the chat. It also holds a title of the task, which Yawn
+/// takes no notice of: only these two answers leave this function.
+private struct SubagentNote: Decodable {
+    var finished, stoppedByUser: Bool?
+
+    /// Whether Claude noted since then that it is over. It takes that back if the subagent goes on.
+    static func isOver(_ id: String, in chat: String, since: TimeInterval) -> Bool {
+        let chat = URL(filePath: chat)
+        // The user may keep Claude's folder elsewhere. Below that nothing is a link.
+        guard let folder = realpath(chat.deletingLastPathComponent().path, nil) else { return false }
+        defer { free(folder) }
+        let file = open("\(String(cString: folder))/\(chat.lastPathComponent)/subagents/agent-\(id).meta.json", O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard file >= 0 else { return false }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 64 * 1024, TimeInterval(info.st_mtimespec.tv_sec) >= since.rounded(.down) else { return false }
+        var bytes = Data(count: Int(info.st_size))
+        let count = bytes.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
+        guard count == bytes.count, let note = try? JSONDecoder().decode(SubagentNote.self, from: bytes) else { return false }
+        return note.finished == true || note.stoppedByUser == true
     }
 }

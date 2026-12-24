@@ -852,6 +852,78 @@ extension SessionTracker {
         #expect(try clear().tasks == nil)
     }
 
+    /// Claude Code sends no event when the user stops subagents with Ctrl-C, in the app, or by going back to an older message.
+    /// Its notes about each are what 2.1.355 writes.
+    @Test func subagentsTheUserStoppedAreNoWork() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents"), old = Date(timeIntervalSinceNow: -100)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func note(_ id: String, _ more: String = "", at date: Date = .now) throws {
+            let file = folder.appending(path: "agent-\(id).meta.json")
+            try Data(#"{"agentType":"general-purpose","description":"SECRET"\#(more)}"#.utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        }
+        // Opening one of these for reading would wait forever, so nobody does.
+        for file in [chat.appendingPathExtension("jsonl"), folder.appending(path: "agent-a.jsonl"), folder.appending(path: "agent-b.jsonl")] { try #require(mkfifo(file.path, 0o600) == 0) }
+        func ends(_ list: String, event: String = "Stop", by: String = "") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"\#(by)","transcript_path":"\#(chat.path).jsonl","background_tasks":[\#(list)]}"#)
+        }
+        func left(_ event: String = "Stop") throws -> Int? {
+            try #require(AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map(\.event)).first { $0.event == event }).tasks
+        }
+        let stopped = #","stoppedByUser":true"#, finished = #","finished":true"#, two = #"{"id":"a","type":"subagent","description":"SECRET"},{"id":"b","type":"subagent"}"#
+        try ends(two + #",{"id":"m","type":"monitor"},{"id":"w","type":"workflow"}"#)
+        #expect(try left() == 4, "no notes at all")
+        try note("a"); try note("b"); try note("unknown", stopped)
+        #expect(try left() == 4, "both work")
+        try note("a", stopped, at: old)
+        #expect(try left() == 4, "from before, and it goes on since")
+        try note("a", stopped)
+        #expect(try left() == 3, "only one was stopped")
+        try note("b", finished)
+        #expect(try left() == 2, "what else runs isn't theirs")
+        try note("a")
+        #expect(try left() == 3, "it goes on")
+        // Nothing but a small file of its own counts.
+        for text in ["", "[]", #"{"stoppedByUser":true"#, #"{"stoppedByUser":true,"description":"\#(String(repeating: "x", count: 70_000))"}"#] {
+            try Data(text.utf8).write(to: folder.appending(path: "agent-a.meta.json"))
+            #expect(try left() == 3)
+        }
+        try FileManager.default.removeItem(at: folder.appending(path: "agent-a.meta.json"))
+        try FileManager.default.createSymbolicLink(at: folder.appending(path: "agent-a.meta.json"), withDestinationURL: folder.appending(path: "agent-b.meta.json"))
+        #expect(try left() == 3)
+        try FileManager.default.removeItem(at: folder.appending(path: "agent-a.meta.json"))
+        // The one that ends is in the list itself. What its chat left behind is known after `/clear` too.
+        try note("b"); try ends(two, event: "SubagentStop", by: "a")
+        try fire(box, #"{"session_id":"s","hook_event_name":"SessionEnd","reason":"clear"}"#)
+        #expect(try left("SessionEnd") == 1)
+        try note("b", stopped)
+        #expect(try left("SessionEnd") == 0)
+        for file in try FileManager.default.contentsOfDirectory(at: box.paths.events, includingPropertiesForKeys: nil) {
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains("SECRET"), "the title is never kept")
+        }
+    }
+
+    /// It says that it is done while it waits for the one it started, and that one may be missing in the chat's own list.
+    @Test func aSubagentOfASubagentStillCounts() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        func tell(_ name: String, _ at: Double, by: String? = nil, _ subagents: [String]? = nil) -> AgentEvent {
+            var e = event(name, -at, tasks: subagents?.count)
+            e.by = by; e.subagents = subagents; e.chat = box.root.path; e.time = Date.now.timeIntervalSince1970 + at
+            return e
+        }
+        let folder = box.root.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"finished":true}"#.utf8).write(to: folder.appending(path: "agent-one.meta.json"))
+        func left(_ others: AgentEvent...) -> Int? { AgentEvent.withoutStopped([tell("Stop", 0, ["one"])] + others)[0].tasks }
+        #expect(left() == 0)
+        #expect(left(tell("SubagentStop", -0.1, by: "one", ["two"])) == 1)
+        #expect(left(tell("PostToolBatch", 3, by: "two")) == 1)
+        try Data(#"{"stoppedByUser":true}"#.utf8).write(to: folder.appending(path: "agent-two.meta.json"))
+        #expect(left(tell("PostToolBatch", 3, by: "two")) == 0)
+    }
+
     /// Codex always says "other". An old chat that was only read, or one closed without a word, isn't work that ended.
     @Test func aChatThatDidNothingStartsNoWait() throws {
         let box = try Sandbox(); defer { box.remove() }

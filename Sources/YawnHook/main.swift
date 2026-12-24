@@ -167,6 +167,12 @@ if event == "StopFailure", subagent == nil, hook["error"] as? String == "rate_li
     saved["limitEnds"] = limitEnds(hook["last_assistant_message"], now: Date(timeIntervalSince1970: time))?.timeIntervalSince1970
 }
 
+// Claude notes elsewhere when the user stops one of these, and tells nobody.
+if let tasks = hook["background_tasks"] as? [[String: Any]], let chat = hook["transcript_path"] as? String, chat.hasSuffix(".jsonl") {
+    let subagents = tasks.filter { $0["type"] as? String == "subagent" }.compactMap { clean($0["id"]) }.filter { event != "SubagentStop" || $0 != subagent }
+    if !subagents.isEmpty { saved["subagents"] = Array(subagents.prefix(50)); saved["chat"] = String(chat.dropLast(6)) }
+}
+
 /// What the chat's last event of a kind left.
 func before(_ event: String) -> [String: Any]? { parse((try? Data(contentsOf: folder.appending(path: "\(agent)_\(session)_\(event).json"))) ?? Data()) }
 /// When the last of these events was, in seconds awake.
@@ -181,7 +187,8 @@ if event == "SessionEnd" {
     // Claude says "other" when a script's run is over. Codex always does.
     saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)
     // The other files go below, so what Yawn needs from them is kept here. Subagents go on after `/clear`.
-    saved["tasks"] = [before("Stop"), before("SubagentStop")].compactMap { $0 }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }?["tasks"]
+    let left = [before("Stop"), before("SubagentStop")].compactMap { $0 }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
+    for key in ["tasks", "subagents", "chat"] { saved[key] = left?[key] }
     let done = last("Stop", "StopFailure", "Interrupt")
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
     // A chat that was only opened and closed again did nothing, so there is nothing new to wait for. Codex also ends one half

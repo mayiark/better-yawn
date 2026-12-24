@@ -122,7 +122,7 @@ private final class Watch: @unchecked Sendable {
         // Processes first: an agent seen without its newest event would look like one without hooks.
         // The other way round, a new agent is only seen at the next look, which its event causes at once.
         let running = monitor.processes()
-        let events = AgentEvent.readAndTidy(paths.events, clock, running)
+        let events = AgentEvent.withoutStopped(AgentEvent.readAndTidy(paths.events, clock, running))
         if clock.now.total - checkedUpdates > 30 {
             monitor.connectNew()
             updated = Dictionary(uniqueKeysWithValues: AgentKind.allCases.compactMap { agent in monitor.updated(agent).map { (agent, $0) } })

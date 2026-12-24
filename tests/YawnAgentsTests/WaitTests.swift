@@ -127,6 +127,19 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(slept.first.map { abs($0 - 640 - Self.grace) <= 4 } ?? false)
     }
 
+    /// Claude notes that it is done in the same moment, a little before it goes on with the report.
+    @Test mutating func startsWhenASubagentThatNotedItsEndEnds() throws {
+        let chat = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID().uuidString)"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: chat) }
+        var stop = event("Stop", 10, .claude, shells: 0, tasks: 1)
+        stop.subagents = ["one"]; stop.chat = chat.path
+        let events = [event("UserPromptSubmit", 0, .claude), stop, event("SubagentStop", 640, .claude, shells: 0, tasks: 0, by: "one")]
+        #expect(asleep(until: 638, AgentEvent.withoutStopped(events)).isEmpty)
+        try Data(#"{"finished":true}"#.utf8).write(to: folder.appending(path: "agent-one.meta.json"))
+        #expect(asleep(until: 1500, AgentEvent.withoutStopped(events)).first.map { abs($0 - 640 - Self.grace) <= 4 } ?? false)
+    }
+
     /// Once the user looks away, Claude writes a short summary for later. It isn't a reply.
     @Test mutating func aSummaryStartsNoNewWait() {
         let events = [event("UserPromptSubmit", 0, .claude), event("Stop", 10, .claude, shells: 0, tasks: 0), event("SubagentStop", 190, .claude, shells: 0, tasks: 0, by: "one")]
