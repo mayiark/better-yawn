@@ -918,6 +918,7 @@ extension SessionTracker {
 
     /// The user can write anything into Codex's settings, before and after what Yawn's plugin adds.
     private static let theirs = "# my server, keep\n  [mcp_servers.mine]\n  command = \"npx\"\n  args = [\n    \"-y\",\n  ]\n"
+        + "[plugins.\"calendar@theirs\"]\nenabled = true\n\n[marketplaces.theirs]\nsource = \"/x\"\n"
 
     private func change(_ box: Sandbox, _ change: (String) -> String) throws {
         try Data(change(String(contentsOf: box.config, encoding: .utf8)).utf8).write(to: box.config)
