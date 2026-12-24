@@ -623,6 +623,18 @@ import YawnCore
         #expect(!stage.isHot)
     }
 
+    @Test func comesToRest() {
+        let menu = PopUpStage.Content.menu(MenuCard(FakeController(), enterPassword: {}, openSetup: {}, openSettings: {}))
+        for content in [menu, .ask(Self.claude)] {
+            let stage = PopUpStage()
+            stage.show(content)
+            for _ in 0..<150 { stage.tick(1 / 60) }
+            let frame = stage.shape.frame
+            #expect(Double(frame.height) == (content == menu ? stage.card!.height : PopUpStage.height))
+            for _ in 0..<60 { stage.tick(1 / 60); #expect(stage.shape.frame == frame) }
+        }
+    }
+
     @Test func onlyFadesWithReduceMotion() {
         let stage = PopUpStage()
         stage.isCalm = true

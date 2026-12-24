@@ -375,6 +375,8 @@ import YawnCore
             springs.left.x *= open
             springs.right.x *= open
             inSteps(passed) { part in for path in Springs.all { springs[keyPath: path].step(part) } }
+            // Without an end they swing on by almost nothing, and on a screen without Retina that moves the words up and down by a pixel.
+            for path in Springs.all where springs[keyPath: path].isDone(within: max(0.0005, abs(springs[keyPath: path].target) * 0.0001)) { springs[keyPath: path].settle() }
             follow(mouse, passed)
             IconMotion.shared.set(left: card == nil ? springs.left.x : 0, stretch: springs.icon.x * 0.09)
         }
