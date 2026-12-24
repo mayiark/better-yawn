@@ -236,6 +236,7 @@ extension YawnStatus {
             return questions.isEmpty ? .init(title: awake, text: "For up to \(minutes(settings.graceMinutes)) after an agent stops.") : .init(title: waiting, text: "\(awake).")
         case .hold(.phoneInUse):
             return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
+        case .hold(.plannedRun): return .init(title: awake, text: "Claude Code continues soon.")
         case .allowSleep(.turnedOff): return .init(title: "Your Mac goes to sleep as usual", text: "Staying awake while agents work is off.")
         case .allowSleep(.batteryFloor):
             return .init(title: "The battery is low", text: "It’s at \(mac.batteryPercent)%, so your Mac goes to sleep even if an agent is working.",

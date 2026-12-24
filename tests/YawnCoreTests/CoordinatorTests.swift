@@ -8,7 +8,7 @@ import Testing
 private struct Broken: Error {}
 
 @MainActor private final class FakeBlocker: SleepBlocking {
-    enum Call: Equatable { case block, release, sleep }
+    enum Call: Equatable { case block, release, sleep, wake }
     var calls: [Call] = []
     var failBlock = false, refuses = false, failRelease = false, failSleep = false, otherUser = false
     var state = BlockerStatus.ready
@@ -24,12 +24,24 @@ private struct Broken: Error {}
     func sleepNow() async throws { try await run(.sleep, fails: failSleep) }
     private func run(_ call: Call, fails: Bool) async throws {
         calls.append(call)
+        log.append("\(call)")
         await during.removeValue(forKey: call)?()
         if call == .block, refuses { throw BlockerError.refused }
         if call == .block, otherUser { throw BlockerError.notOnScreen }
         if fails { throw Broken() }
         if call == .sleep, !ignoresSleep { fallsAsleep() }
     }
+    /// What the timed wake was set to, one after another.
+    var wakes: [Date?] = [], failWake = false
+    var wake: Date? { wakes.last ?? nil }
+    func setWake(_ date: Date?) async throws {
+        wakes.append(date)
+        await during.removeValue(forKey: .wake)?()
+        if failWake { throw Broken() }
+        log.append(date == nil ? "no wake" : "wake")
+    }
+    /// Everything in order.
+    var log: [String] = []
     func count(_ call: Call) -> Int { calls.filter { $0 == call }.count }
 }
 
@@ -250,6 +262,13 @@ private struct FakeSensors: MacSensing {
     func agent(_ kind: AgentKind = .claude, _ state: AgentSession.State?, asks: Bool = false, isGone: Bool = false) async {
         let question = asks ? AgentQuestion(session: "a", agent: kind, asked: clock.steady) : nil
         sessions = state.map { [AgentSession(id: "a", agent: kind, state: $0, since: clock.now, question: question, hasEnded: isGone)] } ?? []
+        correctedBefore = clock.corrected
+        agents.input.yield(sessions)
+        await settle()
+    }
+    /// Claude Code goes on by itself `minutes` from now.
+    func loop(_ minutes: Double..., state: AgentSession.State? = .waitingForUser) async {
+        sessions = state.map { [AgentSession(id: "loop", agent: .claude, state: $0, since: clock.now, runs: minutes.map { clock.now + $0 * 60 })] } ?? []
         correctedBefore = clock.corrected
         agents.input.yield(sessions)
         await settle()
@@ -1712,5 +1731,244 @@ private struct FakeSensors: MacSensing {
         let again = await World(file: w.file)
         #expect(again.yawn.settings.batteryFloor == 35 && again.yawn.status.lastSleep == .agentsDone)
         withExtendedLifetime(w) {}
+    }
+}
+
+// MARK: - Claude Code goes on later by itself
+
+private extension World {
+    var holds: Bool { if case .hold = yawn.status.decision { true } else { false } }
+}
+
+@MainActor struct PlannedRunCoordinatorTests {
+    /// Asleep between two runs, with the lid closed.
+    private func asleep(_ minutes: Double = 40) async -> World {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.loop(minutes)
+        w.blocker.fallsAsleep = { [clock = w.clock] in clock.nap(60) }
+        await w.wait(310)
+        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.decision == .allowSleep(.agentsDone))
+        return w
+    }
+    /// Until macOS wakes the Mac, which takes a moment.
+    private func timedWake(_ w: World) async throws {
+        w.clock.nap(try #require(w.blocker.wake).timeIntervalSince(w.clock.now) + 1)
+        await w.settle()
+    }
+
+    @Test func itSleepsAndWakesForEachRun() async throws {
+        let w = await asleep()
+        let order = w.blocker.log.filter { ["wake", "release", "sleep"].contains($0) }
+        #expect(order.suffix(2) == ["release", "sleep"] && order.contains("wake"), "the wake is set before the Mac may sleep")
+        for minutes: Double in [60, 10_000, 45] {
+            w.blocker.calls = []
+            try await timedWake(w)
+            #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.calls.first == .block)
+            await w.wait(61)
+            #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.count(.sleep) == 0)
+            await w.loop(state: .working)
+            #expect(w.yawn.status.decision == .hold(.agentsWorking))
+            await w.wait(60)
+            let run = w.clock.now + minutes * 60
+            await w.loop(minutes)
+            await w.wait(310)
+            #expect(w.blocker.count(.sleep) == 1 && w.blocker.wake == run - 60)
+        }
+    }
+
+    /// macOS wakes a sleeping Mac by itself now and then, for less than a minute. Nothing else tells Yawn of it.
+    @Test func aShortWakeOfMacOSJustBeforeARunDoesNotLoseIt() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.loop(40)
+        w.blocker.fallsAsleep = {}      // it takes a moment
+        await w.wait(310)
+        #expect(w.blocker.count(.sleep) == 1 && !w.holds)
+        w.clock.nap(1800)
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.plannedRun))
+        #expect(w.blocker.calls.last == .block, "not only the menu says so")
+        w.blocker.calls = []
+        await w.wait(300)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.count(.sleep) == 0)
+    }
+
+    @Test func itStaysAwakeIfTheNextRunIsNear() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.loop(14)
+        await w.wait(14 * 60)
+        #expect(w.blocker.count(.sleep) == 0 && w.yawn.status.decision == .hold(.plannedRun))
+    }
+
+    @Test func aRunThatNeverComesWakesTheMacOnce() async throws {
+        let w = await asleep()
+        try await timedWake(w)
+        w.blocker.calls = []
+        await w.wait(230)
+        #expect(w.yawn.status.decision == .hold(.plannedRun))
+        await w.wait(120)
+        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.decision == .allowSleep(.agentsDone))
+        #expect(w.blocker.wake.map { $0 < w.clock.now } ?? true, "and no wake is left")
+        await w.hours(5)
+        #expect(w.blocker.count(.sleep) == 1 && w.blocker.count(.block) > 0 && w.yawn.status.decision == .allowSleep(.agentsDone))
+    }
+
+    /// The loop was cancelled, the chat closed, or Claude Code quit.
+    @Test func withoutTheRunThereIsNoWake() async {
+        for gone in [true, false] {
+            let w = await asleep()
+            #expect(w.blocker.wake != nil)
+            if gone { await w.agent(nil) } else { await w.agent(.waitingForUser) }
+            await w.wait(301)
+            #expect(w.blocker.wakes.last == .some(nil))
+        }
+    }
+
+    /// Claude Code plans no more than days ahead. A file with nonsense must not end Yawn, which would open and end again.
+    @Test(arguments: [1e300, 12_960.0]) func aTimeFarAwayIsNoPlan(minutes: Double) async {
+        let w = await asleep(minutes)
+        #expect(w.blocker.wakes.allSatisfy { $0 == nil } && w.yawn.status.nextRun == nil)
+    }
+
+    @Test func turnedOffMeansNoWake() async {
+        let w = await asleep()
+        w.yawn.settings.enabled = false
+        await w.settle()
+        #expect(w.blocker.wakes.last == .some(nil))
+        w.yawn.settings.enabled = true
+        await w.settle()
+        #expect(w.blocker.wake != nil)
+    }
+
+    @Test func aWakeThatCouldNotBeClearedIsClearedLater() async {
+        let w = await asleep()
+        w.blocker.failWake = true
+        await w.agent(nil)
+        w.blocker.failWake = false
+        let tries = w.blocker.wakes.count
+        await w.wait(61)
+        w.change { $0.batteryPercent -= 1 }
+        await w.settle()
+        #expect(w.blocker.wakes.count == tries + 1 && w.blocker.wakes.last == .some(nil))
+    }
+
+    @Test func quittingClearsTheWake() async {
+        let w = await asleep()
+        _ = await w.yawn.stop()
+        #expect(w.blocker.wakes.last == .some(nil))
+    }
+
+    @Test(arguments: [false, true]) func lowBatteryAndHeatMeanNoWake(heat: Bool) async {
+        let w = await asleep()
+        w.change { if heat { $0.heat = .critical } else { $0.onBattery = true; $0.batteryPercent = 15 } }
+        await w.settle()
+        #expect(w.blocker.wakes.last == .some(nil))
+    }
+
+    /// They changed while the Mac slept.
+    @Test(arguments: [false, true]) func atTheWakeTheySendItBackToSleep(heat: Bool) async throws {
+        let w = await asleep()
+        w.blocker.calls = []
+        let date = try #require(w.blocker.wake)
+        w.change { if heat { $0.heat = .critical } else { $0.onBattery = true; $0.batteryPercent = 15 } }
+        w.clock.nap(date.timeIntervalSince(w.clock.now))
+        await w.settle()
+        await w.wait(5)
+        #expect(!w.holds && w.blocker.count(.sleep) == 1)
+        await w.wait(60)
+        #expect(w.blocker.wakes.last == .some(nil) || w.blocker.wake == date)
+    }
+
+    @Test func withTheLidOpenNothingIsPutToSleep() async throws {
+        let w = await World()
+        await w.loop(40)
+        await w.wait(310)
+        #expect(w.blocker.wake != nil && w.blocker.count(.sleep) == 0)
+        try await timedWake(w)
+        #expect(w.yawn.status.decision == .hold(.plannedRun))
+        w.change { $0.onBattery = true; $0.batteryPercent = 15 }
+        await w.wait(60)
+        #expect(!w.holds && w.blocker.count(.sleep) == 0)
+    }
+
+    /// An old helper, or macOS said no.
+    @Test func ifNoWakeCanBeSetTheMacSleepsAsBefore() async {
+        let w = await World()
+        w.blocker.failWake = true
+        await w.workWithLidClosed()
+        await w.loop(40)
+        await w.wait(310)
+        #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.problem == nil)
+        var tries = w.blocker.wakes.count
+        for _ in 0..<20 { w.change { $0.batteryPercent -= 1 }; await w.settle(40) }
+        #expect(w.blocker.wakes.count - tries <= 1)
+        tries = w.blocker.wakes.count
+        await w.wait(300)
+        #expect((1...6).contains(w.blocker.wakes.count - tries), "about once a minute, not in circles")
+    }
+
+    @Test func theEarliestCountsAndTheOthersStay() async throws {
+        let w = await World()
+        await w.workWithLidClosed()
+        let start = w.clock.now
+        await w.loop(90, 40, 40, 200)       // two at the same moment
+        w.blocker.fallsAsleep = { [clock = w.clock] in clock.nap(60) }
+        await w.wait(310)
+        for minutes in [40.0, 90, 200] {
+            #expect(w.blocker.wake == start + minutes * 60 - 60)
+            try await timedWake(w)
+            #expect(w.yawn.status.decision == .hold(.plannedRun))
+            await w.wait(300)       // it never comes
+            #expect(!w.holds)
+        }
+    }
+
+    @Test func aPressWhileTheWakeIsClearedKeepsTheHold() async {
+        let w = await World()
+        await w.lid(closed: true)
+        await w.loop(40, state: .working)
+        w.blocker.calls = []
+        w.blocker.during[.wake] = { await w.pressWake(turns: 100) }
+        w.yawn.settings.enabled = false
+        await w.settle()
+        #expect(w.blocker.wakes.last == .some(nil) && w.holds && w.blocker.count(.release) == 0)
+    }
+
+    /// Claude Code compares its times with the clock too.
+    @Test func aCorrectedClockBringsItCloser() async {
+        let w = await asleep()
+        let before = w.blocker.wake
+        w.clock.correct(600)
+        await w.wait(61)
+        #expect(!w.holds && w.blocker.wake == before)
+        w.clock.correct(1200)
+        await w.wait(61)
+        #expect(w.yawn.status.decision == .hold(.plannedRun))
+    }
+
+    /// With a display connected people work with the lid closed.
+    @Test func aMacThatWasAwakeAnywayIsNotPutToSleep() async throws {
+        let w = await World()
+        await w.loop(40)
+        await w.wait(310)
+        await w.lid(closed: true)
+        await w.wait(60)
+        #expect(!w.holds && w.blocker.count(.sleep) == 0)
+        let date = try #require(w.blocker.wake)
+        w.change { $0.heat = .critical }
+        w.clock.jump(date.timeIntervalSince(w.clock.now))
+        await w.settle()
+        await w.wait(5)
+        #expect(!w.holds && w.blocker.count(.sleep) == 0)
+    }
+
+    @Test func nothingPlannedNeverAsksForAWake() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        _ = await w.yawn.stop()
+        #expect(w.blocker.wakes.isEmpty)
     }
 }

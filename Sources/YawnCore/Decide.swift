@@ -3,7 +3,7 @@ import Foundation
 /// The one rule that decides between holding the Mac awake and letting it sleep.
 /// Safety limits always win over agents and the phone. `settings.enabled` is only about the agents: a press on the iPhone
 /// counts without it too.
-public func decide(sessions: [AgentSession], phoneSeen: Date?, mac: MacState, settings: YawnSettings, now: Date) -> Decision {
+public func decide(sessions: [AgentSession], phoneSeen: Date?, mac: MacState, settings: YawnSettings, runIsNear: Bool = false, now: Date) -> Decision {
     // `Coordinator` moves the dates with a clock that is set. Any still in the future must not hold the Mac for longer.
     func recent(_ date: Date, minutes: Double) -> Bool {
         let age = now.timeIntervalSince(date)
@@ -17,5 +17,6 @@ public func decide(sessions: [AgentSession], phoneSeen: Date?, mac: MacState, se
     if phone { return .hold(.phoneInUse) }
     let waiting = sessions.filter { recent($0.since, minutes: settings.graceMinutes) }
     if !waiting.isEmpty { return .hold(waiting.allSatisfy(\.hasEnded) ? .agentEnded : .waitingForYou) }
+    if settings.enabled, runIsNear { return .hold(.plannedRun) }
     return .allowSleep(.agentsDone)
 }

@@ -158,6 +158,8 @@ public enum HoldReason: String, Codable, Sendable {
     case agentsWorking, waitingForYou, phoneInUse
     /// The same wait as `waitingForYou`, after an agent that is gone.
     case agentEnded
+    /// Claude Code goes on within minutes, for example with `/loop`.
+    case plannedRun
 }
 public enum SleepReason: String, Codable, Sendable {
     case agentsDone, batteryFloor, heat

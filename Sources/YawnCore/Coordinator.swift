@@ -167,6 +167,9 @@ public struct SystemClock: TimeKeeping {
     /// down, or gained 1% while asleep, would start again by itself and go round in circles.
     @ObservationIgnored private var stopped: SleepReason?
     @ObservationIgnored private var quitting = false
+    /// What Claude Code has planned, as far as the Mac should be awake for it.
+    @ObservationIgnored private var plans = Plans()
+    @ObservationIgnored private lazy var timedWake = TimedWakeKeeper(blocker: blocker, clock: clock)
     @ObservationIgnored private var mayAskForSleep = true
 
     /// The latest start or stop of the iPhone part. Each one waits for the one before.
@@ -298,7 +301,8 @@ public struct SystemClock: TimeKeeping {
 
     private func agentsChanged(to new: [AgentSession]) {
         agentsHeard = awake
-        guard new != sessions || problems[.agents] != nil else { return }
+        // Something planned comes closer, and the blocker hears of its wake again.
+        guard new != sessions || problems[.agents] != nil || !plans.isEmpty else { return }
         sessions = new; problems[.agents] = nil
         clockThen = clockIs
         act()
@@ -438,19 +442,21 @@ public struct SystemClock: TimeKeeping {
         let now = clock.now, steady = clock.steady
         func date(_ time: Double) -> Date { now.addingTimeInterval(time - steady) }
         var decision = Decision.allowSleep(quitting ? .turnedOff : .agentsDone)
+        plans = Plans()
         if let mac, !quitting {
             noticeSleep()
             if !sessions.isEmpty, awake - agentsHeard >= Self.longestSilence { sessions = []; problems[.agents] = Self.blind }
             // If the clock was set, the dates move with it. Otherwise a wait would end early or start again.
             let moved = clockIs - clockThen
             if abs(moved) > 1 { for i in sessions.indices { sessions[i].since += moved }; clockThen += moved }
+            plans = settings.enabled ? Plans(sessions.flatMap(\.runs)) : Plans()
             if let slept = sleptAnyway, let screenOn, screenOn > slept { sleptAnyway = nil }
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
 
             var limited = mac
             if mac.heat == .serious, let hotSince, steady - hotSince < Self.heatMustLast { limited.heat = .warm }
-            decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: limited, settings: settings, now: now)
+            decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: limited, settings: settings, runIsNear: plans.needMac(at: now), now: now)
 
             if [.hold(.phoneInUse), .hold(.waitingForYou), .hold(.agentEnded)].contains(decision), mac.lidClosedSince != nil, mac.onBattery,
                let offlineSince, steady - max(offlineSince, waitingSince(now)) >= Self.longestOffline {
@@ -494,7 +500,10 @@ public struct SystemClock: TimeKeeping {
                 let decision = refresh()
                 let again = tryAgain && decision == .allowSleep(.yawnFailed)
                 tryAgain = false
+                // Before the Mac may sleep. That can take a moment, and something may need the Mac by then.
+                if !decision.isHold, await setWake(for: decision), refresh().isHold { changed = true; continue }
                 if decision.isHold || again { await hold() } else if held { await letGo() }
+                if decision.isHold { _ = await setWake(for: decision) }
                 if case .allowSleep(let reason) = decision, reason != .yawnFailed, !held { gaveUp = false }
                 if shouldLook, clock.steady >= nextLook { await look() }
                 refresh()
@@ -509,13 +518,15 @@ public struct SystemClock: TimeKeeping {
         timer?.cancel()
         guard !quitting else { return }
         let retrying = !held && status.decision == .allowSleep(.yawnFailed)
-        guard held || retrying || shouldLook else { return }
-        let wait = if shouldLook { max(0, nextLook - clock.steady) }
+        let usual: Double? = if shouldLook { max(0, nextLook - clock.steady) }
             else if retrying { min(Self.retry, max(0, Self.retry - (clock.steady - lastTry))) }
             else if failingSince != nil && status.decision.isHold { 1.0 }
-            else { Self.renewal }
+            else { held ? Self.renewal : nil }
+        // It also runs out during sleep, so it is the first thing after a timed wake.
+        guard let wait = [usual, plans.nextWake(after: clock.now)?.timeIntervalSince(clock.now)].compactMap({ $0 }).min() else { return }
+        let due = clock.steady + wait       // the Mac may fall asleep before the task begins
         timer = Task {
-            do { try await clock.sleep(wait) } catch { return }
+            do { try await clock.sleep(max(0, due - clock.steady)) } catch { return }
             guard !Task.isCancelled else { return }
             if retrying {
                 guard clock.timeAsleep - asleepAtLastTry < 1 else { return }
@@ -523,6 +534,13 @@ public struct SystemClock: TimeKeeping {
             }
             act()
         }
+    }
+
+    /// Whether it had to ask the blocker. A limit or the user's own choice is a reason not to wake the Mac.
+    private func setWake(for decision: Decision) async -> Bool {
+        if timedWake.wokeTheMac(), !decision.isHold, sleeper == nil { fallAsleep() }     // the lid is checked there
+        let isWanted = decision.isHold || decision == .allowSleep(.agentsDone)
+        return await timedWake.set(isWanted ? plans.nextWake(after: clock.now) : nil)
     }
 
     private var isNeeded: Bool { held || status.decision.isHold || status.decision == .allowSleep(.yawnFailed) }
@@ -686,7 +704,7 @@ public struct SystemClock: TimeKeeping {
             guard !Task.isCancelled else { return }
             problems[.sleep] = nil
             sleeper = nil
-            refresh()
+            if refresh().isHold { act() }       // macOS woke the Mac, perhaps minutes before a planned run
         }
     }
 
