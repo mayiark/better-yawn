@@ -64,7 +64,7 @@ import Testing
 
         /// The pillow breathes and buttons work while macOS asks. A second question isn't asked.
         @Test @MainActor func yawnStaysAliveMeanwhile() async throws {
-            let pretend = try Pretend("echo x >> \"$seen\"; echo asking; sleep 1; echo 12")
+            let pretend = try Pretend("echo x >> \"$seen\"; echo asking; n=0; until [ -e \"$seen.answered\" ] || [ $n = 600 ]; do n=$((n+1)); sleep 0.05; done; echo 12")
             defer { pretend.clean() }
             var around: [String] = [], ticks = 0
             PasswordWindow.around = { around.append("before"); return { around.append("after") } }
@@ -76,8 +76,9 @@ import Testing
                 #expect(around == ["before"] && !PasswordWindow.standsStill)
                 try await Task.sleep(for: .milliseconds(10))
                 ticks += 1
+                if ticks == 20 { try Data().write(to: pretend.seen.appendingPathExtension("answered")) }
             }
-            #expect(ticks > 20, "\(ticks)")
+            #expect(ticks >= 20, "\(ticks)")
             await #expect(throws: HelperError.macOSRefused) { try await first.value }
             #expect(around == ["before", "after"] && pretend.words() == ["x"])
         }

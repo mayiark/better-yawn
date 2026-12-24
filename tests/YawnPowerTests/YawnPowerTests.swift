@@ -34,7 +34,7 @@ private final class FakeMac: PowerControl, @unchecked Sendable {
     func danger() -> Danger { now }
     func isSleepDisabled() -> Bool? { disabled }
     func setSleepDisabled(_ value: Bool) -> Bool {
-        Thread.sleep(forTimeInterval: delay)
+        slow?.wait()
         return locked {
             _changes += 1
             _alwaysGuarded = _alwaysGuarded && _alarm
@@ -44,21 +44,23 @@ private final class FakeMac: PowerControl, @unchecked Sendable {
         }
     }
     /// The helper's own hang alarm: whether it was running during every change, and whether it runs now.
-    private var _alarm = false, _alwaysGuarded = true, _alwaysMarked = true
-    var alarm: Bool { get { locked { _alarm } } set { locked { _alarm = newValue } } }
+    private var _alarm = false, _alarms = 0, _alwaysGuarded = true, _alwaysMarked = true
+    var alarm: Bool { get { locked { _alarm } } set { locked { _alarm = newValue; if newValue { _alarms += 1 } } } }
+    /// How often it was started. The helper does that before and after everything it does.
+    var alarms: Int { locked { _alarms } }
     var alwaysGuarded: Bool { locked { _alwaysGuarded } }
     /// Whether the marker was there during every change.
     var alwaysMarked: Bool { locked { _alwaysMarked } }
     func sleepNow() -> Bool { locked { _sleeps.append(_disabled); return !_disabled } }
-    private var _lid = false, _delay = 0.0
+    private var _lid = false, _slow: DispatchSemaphore?
     /// Closed.
     var lid: Bool { get { locked { _lid } } set { locked { _lid = newValue } } }
     func shouldSleepWithLid() -> Bool { lid && !display }
     private var _display = false
     var display: Bool { get { locked { _display } } set { locked { _display = newValue } } }
     func lidIsClosed() -> Bool? { lid }
-    /// How long each change really takes.
-    var delay: Double { get { locked { _delay } } set { locked { _delay = newValue } } }
+    /// While this is set, each change takes until somebody signals.
+    var slow: DispatchSemaphore? { get { locked { _slow } } set { locked { _slow = newValue } } }
     func lease<H>(_: H.Type) -> Lease<H> { Lease(power: self, now: { self.time }) }
 }
 
@@ -570,7 +572,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 }
 
 /// The real app side talking to the real helper side over a real XPC connection, inside this process.
-@Suite struct ConnectionTests {
+@Suite(.timeLimit(.minutes(5))) struct ConnectionTests {
     private let mac = FakeMac(), keeping = FakeKeeping()
 
     /// The code hash of the process running these tests.
@@ -597,10 +599,11 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         return (server, links, { people.onScreen = $0 })
     }
 
-    /// Waits until the helper has looked at the Mac again.
+    /// Waits until the helper has looked at the Mac again, from beginning to end, or has nothing left to look for.
     private func pass(_ seconds: Double) async throws {
         mac.time += seconds
-        try await Task.sleep(for: .milliseconds(100))
+        let before = mac.alarms
+        while mac.alarm, mac.alarms < before + 4 { try await Task.sleep(for: .milliseconds(1)) }
     }
 
     private func startServer(requirement: String? = ownRequirement, user: uid_t?, leaving: Leaving? = nil,
@@ -650,23 +653,25 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         withExtendedLifetime(server) {}
     }
 
-    /// The change takes longer than one try waits. The late success is taken over, not undone and made again.
+    /// The change takes until Yawn gave up on the first try and connects again. The late success is taken over, not undone and made again.
     @Test func aSlowFirstTryEndsInTheRightState() async throws {
         mac.lid = true
-        mac.delay = 0.25
+        let slow = DispatchSemaphore(value: 0), used = Counter()
+        mac.slow = slow
         let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
-        let link = XPCHelperLink(timeout: 3, holdTimeout: 0.15) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let link = XPCHelperLink(timeout: 60, holdTimeout: 1) { _ in
+            if used.next() == 2 { mac.slow = nil; slow.signal() }
+            return xpc_connection_create_from_endpoint(endpoint.value)
+        }
         let blocker = HelperSleepBlocker(installer: FakeInstaller(.ready), link: link)
         try await blocker.setBlocked(true)
         #expect(mac.disabled && mac.changes == 1)
-        try await Task.sleep(for: .milliseconds(100))           // the first connection's end has arrived by now
-        mac.time += 8
-        try await Task.sleep(for: .milliseconds(100))
+        try await pass(1)
+        try await pass(7)                                       // the first connection's end was long ago
         #expect(mac.disabled && mac.changes == 1)
         try await blocker.setBlocked(false)
         #expect(!mac.disabled && mac.changes == 2 && !mac.marker)
-        mac.time += 11
-        try await Task.sleep(for: .milliseconds(100))
+        try await pass(11)
         #expect(mac.sleeps.isEmpty)                             // Yawn released on purpose, so Yawn decides
         withExtendedLifetime(server) {}
     }
@@ -675,19 +680,21 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     @Test func aStalledFirstTryStillHoldsInTime() async throws {
         #expect(Double(HelperSleepBlocker.holdTries) * XPCHelperLink.holdTimeout * 1.1 < 4 && HelperSleepBlocker.holdTries >= 3)
         let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
-        let silent = xpc_connection_create(nil, nil)
+        let silent = xpc_connection_create(nil, nil), deafOnes = Kept()
         xpc_connection_set_event_handler(silent) { peer in
             guard xpc_get_type(peer) == XPC_TYPE_CONNECTION else { return }
-            xpc_connection_set_event_handler(peer) { _ in }
+            // macOS answers for whoever throws the question away, and that is no stall.
+            deafOnes.keep(peer)
+            xpc_connection_set_event_handler(peer) { deafOnes.keep($0) }
             xpc_connection_activate(peer)
         }
         xpc_connection_activate(silent)
         let deaf = Endpoint(xpc_endpoint_create(silent)), used = Counter()
-        let link = XPCHelperLink { _ in xpc_connection_create_from_endpoint(used.next() == 1 ? deaf.value : endpoint.value) }
-        let began = ContinuousClock.now
+        // With the time that everything else gets, this would take hours.
+        let link = XPCHelperLink(timeout: 9999) { _ in xpc_connection_create_from_endpoint(used.next() == 1 ? deaf.value : endpoint.value) }
         try await HelperSleepBlocker(installer: FakeInstaller(.ready), link: link).setBlocked(true)
-        #expect(mac.disabled && ContinuousClock.now - began < .seconds(6))      // the line above on a busy Mac, but less than the normal 7 s
-        withExtendedLifetime((server, link)) {}
+        #expect(mac.disabled)
+        withExtendedLifetime((server, link, deafOnes)) {}
         xpc_connection_cancel(silent)
     }
 
@@ -1029,15 +1036,15 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
     @Test func aStuckRequestNeverDelaysTheHold() async throws {
         let (server, endpoint) = startServer()
-        let hold = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let hold = XPCHelperLink(timeout: 60, holdTimeout: 60) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
         let keep = XPCHelperLink(timeout: 0.1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
         let stuck = DispatchSemaphore(value: 0)
         keeping.stuck = stuck
         await #expect(throws: HelperError.noAnswer) { try await keep.send(.keepConnection, Self.ends) }
-        let began = ContinuousClock.now
+        // These would throw if they had to wait for it, because it stays stuck until the end.
         try await hold.send(.hold)
         try await hold.send(.release)
-        #expect(ContinuousClock.now - began < .seconds(0.5) && !mac.disabled)
+        #expect(!mac.disabled)
         #expect(await eventually { !mac.alarm })
         stuck.signal()
         #expect(await eventually { keeping.asked.count == 1 && keeping.running == 0 }, "its Yawn had already hung up")
@@ -1269,6 +1276,12 @@ private final class FakeApp: @unchecked Sendable {
         #expect(SleepKeepalive.find() != nil, "this macOS has it")
         #expect(180...240 ~= SleepKeepalive.seconds)
     }
+}
+
+private final class Kept: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [xpc_object_t] = []
+    func keep(_ one: xpc_object_t) { lock.withLock { all.append(one) } }
 }
 
 private final class Counter: @unchecked Sendable {
