@@ -400,6 +400,9 @@ struct SetupScene: View {
         return (self[.left] * blink, self[.right] * blink)
     }
 
+    /// How far it has turned away, from 0 to 1.
+    var looksAway: Double { min(self[.shut], self[.away]) }
+
     /// How far the pillow and the password box still have to go, in points.
     var wayLeft: Double {
         [Part.x, .y, .size, .boxX, .boxY, .boxWidth].map { abs(self[$0] - target($0)) }.max() ?? 0

@@ -36,7 +36,10 @@ import YawnCore
     private func setup(_ fake: FakeController, seen: Bool) -> SetupFlow {
         let flow = SetupFlow(controller: fake, pace: quick)
         flow.isSeen = seen
-        flow.whileLookingAway = { [top] in await top.whileLookingAway(inWindow: $0, for: $1, worked: { $0 }, $2) }
+        flow.whileLookingAway = { [top, quick] in
+            #expect($1 == quick.lookAway && SetupFlow.Pace().lookAway >= Motion.lookAway, "the pillow needs the time")
+            await top.whileLookingAway(inWindow: $0, for: $1, worked: { $0 }, $2)
+        }
         fake.delay = .zero
         return flow
     }
@@ -85,6 +88,16 @@ import YawnCore
         #expect(stage.shape.frame.height < 3 && !gone)
         PopUpTests.run(stage, 0.03)
         #expect(gone && Motion.lookAway >= .milliseconds(300))
+    }
+
+    /// With something open there it turns away as fast as in a window. Otherwise it has to come down first.
+    @Test(arguments: [Hanging.nothing, .menu, .popUp]) func macOSWaitsForTheOneAtTheTop(before: Hanging) async {
+        await hang(before, FakeController())
+        let start = ContinuousClock.now
+        await top.whileLookingAway(inWindow: false, worked: { $0 }) {
+            #expect(start.duration(to: .now) >= (before == .nothing ? .milliseconds(500) : Motion.lookAway))
+            return true
+        }
     }
 
     /// Setup's button, on its own page and on the last one, also after a mistake, and for a new helper.

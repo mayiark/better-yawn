@@ -9,9 +9,9 @@ import Testing
             let stage = Stage()
             stage.show(before, atOnce: true)
             stage.show(.asking)
-            #expect(stage.wayLeft > 20)
+            #expect(stage.wayLeft > 20 && stage.looksAway < 0.1)
             for _ in 0..<18 { stage.advance(by: 1 / 60) }   // 0.3 s, a little less than Motion.lookAway
-            #expect(stage.wayLeft < 1.5)
+            #expect(stage.wayLeft < 1.5 && stage.looksAway > 0.97)
         }
     }
 

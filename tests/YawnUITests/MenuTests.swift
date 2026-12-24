@@ -583,6 +583,19 @@ import YawnCore
         #expect(stage.isOpen && stage.ask == Self.both && abs(stage.shape.frame.width - 416) < 2)
     }
 
+    /// Nobody should see it peek while macOS asks for the password.
+    @Test func lookingAwayIsOverBeforeMacOSAsks() {
+        for before in [PopUpStage.Content.ask(Self.claude), .menu(MenuCard(FakeController(), enterPassword: {}, openSetup: {}, openSettings: {}))] {
+            let stage = PopUpStage()
+            stage.show(before)
+            Self.run(stage, 2)
+            #expect(stage.springs.shut.x < 0.1 && stage.springs.away.x < 0.1)
+            stage.lookAway()
+            Self.run(stage, 0.3)    // a little less than Motion.lookAway
+            #expect(stage.springs.shut.x > 0.97 && stage.springs.away.x > 0.97)
+        }
+    }
+
     @Test func hangsStillForThePassword() {
         let stage = PopUpStage()
         stage.lookAway()
