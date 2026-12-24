@@ -332,6 +332,15 @@ test("one Mac's limit leaves the others in the office alone, and one address can
   const others = await allowed(60, (i) => 100 + i);
   assert.ok(others >= 20 && others <= 120, `${others} more for the address`);
 });
+test("a body that is too big, an unknown place and an odd name are refused", async () => {
+  const send = async (path, body) => (await fetch(new URL(path, url), { method: "POST", headers: { authorization: pass(++count) }, body })).status;
+  assert.equal(await send("/send", "x".repeat(32_768)), 400);
+  assert.equal(await send("/send", "x".repeat(32_769)), 413);
+  for (const path of ["/send?region=moon", "/send?lane=a%20b", "/send?lane=" + "a".repeat(33)]) assert.equal(await send(path, "{}"), 400);
+  // Not the same answer for another reason: a Mac hears about these before anything else.
+  const ask = async (query) => (await fetch(new URL("/mac" + query, url), { headers: { authorization: pass(++count) } })).status;
+  for (const [query, status] of [["?region=weur", 426], ["?region=moon", 400], ["?lane=main", 426], ["?lane=a%20b", 400]]) assert.equal(await ask(query), status, query);
+});
 test("many Macs that connect again don't use up an office's presses", async () => {
   const { url } = await start("public");
   const ask = async (path, n, method) => (await fetch(new URL(path, url), { method, headers: { authorization: pass(n) }, body: method && "{}" })).status;
