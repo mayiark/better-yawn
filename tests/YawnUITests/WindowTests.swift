@@ -1,0 +1,246 @@
+import AppKit
+import SwiftUI
+import Testing
+import YawnCore
+@testable import YawnUI
+
+/// Where setup's window goes while the user is in another app. No window is shown.
+@MainActor struct WindowTests {
+    typealias Screen = Beside.Screen
+    static let small = CGSize(width: 300, height: 400)
+    /// 13 inch as it comes, with a notch and the Dock below.
+    static let laptop = Screen(frame: .init(x: 0, y: 0, width: 1470, height: 956), room: .init(x: 0, y: 72, width: 1470, height: 846))
+    static let largestText = Screen(frame: .init(x: 0, y: 0, width: 1024, height: 665), room: .init(x: 0, y: 72, width: 1024, height: 555))
+    static let dockAtTheSide = Screen(frame: .init(x: 0, y: 0, width: 1470, height: 956), room: .init(x: 80, y: 0, width: 1390, height: 918))
+    static let big = Screen(frame: .init(x: 0, y: 0, width: 2560, height: 1440), room: .init(x: 0, y: 72, width: 2560, height: 1343))
+    /// To the left of the main one, and higher.
+    static let second = Screen(frame: .init(x: -1920, y: 300, width: 1920, height: 1080), room: .init(x: -1920, y: 300, width: 1920, height: 1055))
+    static let all = [laptop, largestText, dockAtTheSide, big]
+
+    private func overlap(_ a: CGRect, _ b: CGRect) -> Double { let i = a.intersection(b); return i.isNull ? 0 : i.width * i.height }
+
+    /// Windows of every size at every place: always on the screen, and never over the other window if there is room.
+    @Test func itCoversNothingIfThereIsRoom() throws {
+        for screen in Self.all {
+            let room = screen.room
+            for width in stride(from: 300.0, through: room.width, by: 90) {
+                for x in stride(from: room.minX, through: room.maxX - width, by: 70) {
+                    for height in [300.0, 480, room.height] {
+                        for start in [room.minX, room.maxX - 300] {
+                            let window = CGRect(x: x, y: room.minY + (room.height - height) / 2, width: width, height: height)
+                            let now = CGRect(origin: .init(x: start, y: 200), size: Self.small)
+                            let new = try #require(Beside.place(Self.small, beside: window, from: now, on: [screen]))
+                            #expect(room.contains(new) && new.size == Self.small)
+                            let hasRoom = max(window.minX - room.minX, room.maxX - window.maxX) >= Self.small.width + Beside.gap
+                            if hasRoom {
+                                #expect(overlap(new, window) == 0)
+                                #expect(abs(new.midY - window.midY) < 1 || new.minY == room.minY || new.maxY == room.maxY, "level with it")
+                            } else {
+                                // The middle, from the top to the bottom, is where the button is.
+                                #expect(overlap(new, .init(x: window.midX - 80, y: window.minY, width: 160, height: window.height)) == 0)
+                            }
+                            #expect(Beside.place(Self.small, beside: window, from: new, on: [screen]) == new, "it stays there")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func itStaysOnItsSide() throws {
+        let window = CGRect(x: 1000, y: 500, width: 500, height: 500)
+        for (x, side) in [(100.0, 1000 - 12 - 300.0), (2000, 1512)] {
+            #expect(Beside.place(Self.small, beside: window, from: .init(x: x, y: 0, width: 300, height: 400), on: [Self.big]).map { Double($0.minX) } == side)
+        }
+        // Only the left has room.
+        let right = CGRect(x: 900, y: 300, width: 560, height: 500)
+        #expect(Beside.place(Self.small, beside: right, from: .init(x: 1158, y: 0, width: 300, height: 400), on: [Self.laptop])?.maxX == 888)
+    }
+
+    @Test func itGoesToTheScreenOfTheOtherWindow() throws {
+        let window = CGRect(x: -1500, y: 500, width: 500, height: 500), now = CGRect(x: 1100, y: 300, width: 300, height: 400)
+        let new = try #require(Beside.place(Self.small, beside: window, from: now, on: [Self.laptop, Self.second]))
+        #expect(Self.second.room.contains(new) && overlap(new, window) == 0)
+        #expect(Beside.place(Self.small, beside: .init(x: 9000, y: 9000, width: 500, height: 500), from: now, on: [Self.laptop, Self.second]) == nil)
+    }
+
+    /// A full screen covers everything, and the corner at the top right is the best of four that cover the same.
+    @Test func overAFullScreen() {
+        let screen = Screen(frame: Self.laptop.frame, room: .init(x: 0, y: 0, width: 1470, height: 924))
+        #expect(Beside.place(Self.small, beside: screen.frame, from: .init(x: 500, y: 200, width: 300, height: 400), on: [screen])
+                == CGRect(x: 1158, y: 512, width: 300, height: 400))
+    }
+
+    @Test func untilTheOtherWindowIsThere() {
+        for screen in Self.all { #expect(screen.room.contains(Beside.waiting(Self.small, in: screen.room))) }
+    }
+
+    /// It has to fit on the smallest screen, at the largest text too.
+    @Test(arguments: [1, 1.15, 1.3]) func theSmallWindowFits(scale: Double) {
+        for (_, flow) in Self.elsewhere() {
+            let size = NSHostingView(rootView: SmallSetup(flow: flow, settled: true).environment(\.textScale, scale)).fittingSize
+            #expect(size.width == SmallSetup.width && size.height <= Self.largestText.room.height && size.height > 150)
+        }
+    }
+
+    static func elsewhere() -> [(String, SetupFlow)] {
+        func flow(_ sentTo: SetupFlow.Elsewhere, _ page: SetupFlow.Page, _ steps: [SetupStep: StepState], isSlow: Bool = false, mayReplace: Bool = false) -> SetupFlow {
+            let fake = FakeController(steps: steps)
+            if mayReplace { fake.phoneShortcut = .open(mayReplace: true) }
+            let flow = SetupFlow(controller: fake, page: page)
+            flow.showForPicture(isSlow: isSlow, sentTo: sentTo)
+            return flow
+        }
+        return [
+            ("shortcuts", flow(.shortcuts, .phone, [:])),
+            ("shortcuts-slow", flow(.shortcuts, .phone, [:], isSlow: true, mayReplace: true)),
+            ("chatgpt", flow(.agent, .agents, [.codex: .needsYou("In ChatGPT’s settings, choose Hooks, then Yawn, and click “Trust all”.")])),
+            ("terminal", flow(.agent, .agents, [.codex: .needsYou("Run codex in Terminal and choose “Trust all and continue”. If it counts more than 9, some aren’t from Yawn.")])),
+            ("browser", flow(.browser, .agents, [.claude: .notNeeded, .codex: .notNeeded])),
+        ]
+    }
+
+    // MARK: - When the window is small
+
+    /// SwiftUI must not pull it back. Never on the screen.
+    @Test func theWindowTakesTheSizeItIsGiven() async throws {
+        let flow = SetupFlow(controller: FakeController(), page: .phone)
+        var fitted = CGSize.zero
+        let host = HostWindow(title: "Test", resizes: true) { close in SetupWindow(flow: flow, fit: { fitted = $0 }, onClose: close) }
+        #expect(host.window.frame.size == SetupView.size)
+        flow.showForPicture(sentTo: .shortcuts)
+        try await wait { host.window.contentView?.layoutSubtreeIfNeeded(); return fitted.width > 0 }
+        #expect(fitted.width == SmallSetup.width && fitted.height > 300)
+        #expect(host.window.frame.size == SetupView.size, "only BesideMover changes it")
+        for size in [CGSize(width: fitted.width, height: fitted.height.rounded(.up)), .init(width: 500, height: 450), SetupView.size] {
+            host.window.setFrame(.init(origin: .init(x: 100, y: 100), size: size), display: false)
+            host.window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(host.window.frame.size == size)
+            #expect(host.window.contentView?.frame.size == size)
+        }
+        #expect(!host.window.isVisible)
+    }
+
+    private func wait(_ until: () -> Bool) async throws {
+        for _ in 0..<800 where !until() { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(until())
+    }
+    private let quick = SetupFlow.Pace(lookAway: .milliseconds(1), look: .milliseconds(1), done: .milliseconds(1), search: .milliseconds(5), reopen: .milliseconds(20))
+
+    @Test func smallOnlyWhileTheUserIsInShortcuts() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
+        fake.delay = .milliseconds(1)
+        fake.results = [.phone: [.needsYou("")]]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        #expect(flow.sentTo == nil, "there is a moment to read it first")
+        try await wait { flow.sentTo == .shortcuts && flow.isSlow }
+        flow.addShortcut()
+        #expect(flow.sentTo == .shortcuts, "opened again, it stays where it is")
+        try await wait { fake.phoneShortcut != nil }
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        #expect(flow.sentTo == nil)
+        flow.close()
+    }
+
+    @Test func theCodeNeedsTheBigWindow() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
+        fake.delay = .milliseconds(1)
+        fake.results = [.phone: [.needsYou("")]]
+        fake.shortcuts = [.code]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        flow.start()
+        try await wait { flow.phonePart == .code }
+        #expect(flow.sentTo == nil)
+        flow.close()
+    }
+
+    @Test func approvingAndInstalling() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done])
+        fake.delay = .milliseconds(1)
+        fake.results = [.codex: [.needsYou("Trust all")], .phone: [.needsYou("")]]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        var cameBack = 0
+        flow.cameBack = { cameBack += 1 }
+        flow.start()
+        try await wait { flow.request != nil }
+        #expect(flow.sentTo == nil)
+        flow.openCodex()
+        #expect(flow.sentTo == .agent && fake.helped == [.codex])
+        fake.steps[.codex] = .done
+        try await wait { cameBack == 1 }
+        #expect(flow.page == .phone || flow.sentTo == nil)
+        flow.close()
+        #expect(flow.sentTo == nil)
+
+        let none = FakeController(steps: [.keepAwake: .done, .claude: .notNeeded, .codex: .notNeeded])
+        none.delay = .milliseconds(1)
+        none.results = [.claude: [.notNeeded], .codex: [.notNeeded], .phone: [.needsYou("")]]
+        let installing = SetupFlow(controller: none, pace: quick)
+        installing.start()
+        #expect(installing.page == .agents)
+        installing.getsAgent()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(installing.sentTo == .browser)
+        none.results[.claude] = [.failed("No")]
+        try await wait { installing.sentTo == nil && installing.problem == "No" }       // it tries once more by itself before it says so
+        installing.close()
+    }
+
+    // MARK: - Pictures
+
+    /// Set YAWN_WINDOWS to a folder. Draws whole screens with both windows. Shortcuts' own is only an outline: its real size isn't known.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["YAWN_WINDOWS"] != nil)) func pictures() throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAWN_WINDOWS"]!)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for dark in [false, true] {
+            for (name, flow) in Self.elsewhere() {
+                for scale in dark ? [1] : [1, 1.3] {
+                    try save(SmallSetup(flow: flow, settled: true).environment(\.textScale, scale), dark, folder, "small \(name)\(scale > 1 ? " largest text" : "")")
+                }
+            }
+        }
+        let flows = Dictionary(uniqueKeysWithValues: Self.elsewhere())
+        func middle(_ width: Double, _ height: Double, _ screen: Screen) -> CGRect { Beside.middle(.init(width: width, height: height), of: screen.room) }
+        let scenes: [(String, Screen, String, String, CGRect)] = [
+            ("1 13 inch", Self.laptop, "shortcuts", "Shortcuts", middle(560, 560, Self.laptop)),
+            ("2 13 inch, big Shortcuts window", Self.laptop, "shortcuts", "Shortcuts", middle(1100, 720, Self.laptop)),
+            ("3 13 inch, largest text", Self.largestText, "shortcuts", "Shortcuts", middle(560, 500, Self.largestText)),
+            ("4 big screen", Self.big, "shortcuts", "Shortcuts", middle(560, 560, Self.big)),
+            ("5 13 inch, ChatGPT", Self.laptop, "chatgpt", "ChatGPT", middle(1000, 720, Self.laptop)),
+        ]
+        for (name, screen, flow, app, window) in scenes {
+            let small = SmallSetup(flow: flows[flow]!, settled: true).environment(\.textScale, 1), size = NSHostingView(rootView: small).fittingSize
+            let place = try #require(Beside.place(size, beside: window, from: Beside.waiting(size, in: screen.room), on: [screen]))
+            func top(_ r: CGRect) -> CGPoint { .init(x: r.minX, y: screen.frame.height - r.maxY) }
+            let view = ZStack(alignment: .topLeading) {
+                Color(white: 0.62)
+                Color(white: 0.9).frame(height: screen.frame.maxY - screen.room.maxY)
+                RoundedRectangle(cornerRadius: 18).fill(Color(white: 0.75)).frame(width: 620, height: 58).offset(x: screen.frame.midX - 310, y: screen.frame.height - 64)
+                ZStack {
+                    Color.white
+                    VStack { Text(app).font(.system(size: 26, weight: .semibold)); Text("stand-in, not Apple’s real window").font(.system(size: 14)) }.foregroundStyle(.gray)
+                    if app == "Shortcuts" { Text("Add Shortcut").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 40).padding(.vertical, 9)
+                        .background(Color.blue, in: .rect(cornerRadius: 8)).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 24) }
+                }
+                .frame(width: window.width, height: window.height).clipShape(.rect(cornerRadius: 12)).offset(x: top(window).x, y: top(window).y)
+                small.clipShape(.rect(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(.black.opacity(0.25)))
+                    .offset(x: top(place).x, y: top(place).y)
+            }
+            .frame(width: screen.frame.width, height: screen.frame.height)
+            try save(view, false, folder, name)
+        }
+    }
+
+    private func save(_ view: some View, _ dark: Bool, _ folder: URL, _ name: String) throws {
+        let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light))
+        host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        host.frame = .init(origin: .zero, size: host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: folder.appending(path: "\(name)\(dark ? ", dark" : "").png"))
+    }
+}

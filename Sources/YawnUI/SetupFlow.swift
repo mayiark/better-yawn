@@ -77,6 +77,9 @@ import YawnCore
     var asksAboutNewKey: Bool { (newKey == .asking || newKey == .wanted) && !movesOn }
     /// Closes the window. Only for `isPhoneAgain`, which has no last page.
     @ObservationIgnored var end: () -> Void = {}
+    /// The step goes on in another app, and the window stands small beside it.
+    enum Elsewhere { case shortcuts, agent, browser }
+    private(set) var sentTo: Elsewhere?
     /// Told about changes that VoiceOver should read out.
     @ObservationIgnored var announce: (String) -> Void = { _ in }
     /// The window is on the screen, so its own pillow is the one that looks away from the password.
@@ -322,6 +325,7 @@ import YawnCore
     private func show(_ part: PhonePart) {
         listening?.cancel()
         phonePart = part
+        if part != .add { sentTo = nil }
         isSlow = false
         announce(PhoneWords.all(part, phoneApp))
         listening = Task { [weak self, pace] in
@@ -345,6 +349,15 @@ import YawnCore
     }
 
     func skip() { leave() }
+
+    /// The button that opens ChatGPT or Terminal.
+    func openCodex() {
+        sentTo = .agent
+        controller.openHelp(for: .codex)
+    }
+
+    /// Before the browser opens with the page of an agent.
+    func getsAgent() { sentTo = .browser }
 
     /// The buttons on the last page. Both come back to it.
     func connectAgents() { goBack(to: .agents) }
@@ -444,6 +457,7 @@ import YawnCore
         asking?.cancel()
         asking = nil
         listening?.cancel()
+        sentTo = nil
         isSlow = false
         looksAway = false
         movesOn = false
@@ -454,6 +468,7 @@ import YawnCore
         work.forEach { $0.cancel() }
         work = []
         begun = []
+        if page != .phone { sentTo = nil }
         switch page {
         case .agents:
             if agents.isEmpty { return search() }
@@ -464,12 +479,13 @@ import YawnCore
             if usesCode { controller.useCodeForPhone() }
             phoneBegan = false
             if phonePart == .add { madeAt = Date() }
-            // Shortcuts covers this window, so there is a moment to read it first.
-            let wait = phonePart == .add ? pace.look : .zero
+            // Shortcuts comes by itself, so there is a moment to read this first.
+            let wait = phonePart == .add && sentTo == nil ? pace.look : .zero
             work.append(Task { [weak self, controller] in
                 if wait > .zero { try? await Task.sleep(for: wait) }
                 guard !Task.isCancelled else { return }
                 self?.phoneBegan = true
+                if self?.phonePart == .add { self?.sentTo = .shortcuts }
                 await controller.run(.phone)
             })
         case .welcome, .password, .sleep, .finish: break
@@ -532,6 +548,7 @@ import YawnCore
         default:
             let trouble = page == .sleep ? controller.sleepTrouble.map { MenuWords.sleepIsOff($0).text } : nil
             let news = trouble ?? problem.map { $0.isEmpty ? Self.failed : $0 } ?? (page == .agents ? request.map { "\(SetupView.approve) \($0)" } : nil)
+            if problem != nil { sentTo = nil }
             if let news, news != said { announce(news) }
             said = news
         }
@@ -539,6 +556,7 @@ import YawnCore
 
     private func finish(_ words: String, after least: Duration = .zero) {
         movesOn = true
+        sentTo = nil
         if page != .password { cameBack() }     // after macOS's window that already happened, see `AroundPassword`
         announce(words)
         let page = page
@@ -561,7 +579,8 @@ import YawnCore
     #if DEBUG
     /// Shows a moment without running anything.
     func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, isSlow: Bool = false,
-                        usesCode: Bool = false, newKey: NewKey = .none) {
+                        usesCode: Bool = false, newKey: NewKey = .none, sentTo: Elsewhere? = nil) {
+        self.sentTo = sentTo
         self.newKey = newKey
         phonePart = part
         self.isSlow = isSlow

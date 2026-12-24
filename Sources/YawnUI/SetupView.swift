@@ -178,7 +178,7 @@ struct SetupView: View {
                     text(Self.approve)
                     text(request)
                     buttons {
-                        main(flow.controller.codexIsInTerminal ? "Open Terminal" : "Open ChatGPT") { flow.controller.openHelp(for: .codex) }
+                        main(flow.controller.codexIsInTerminal ? "Open Terminal" : "Open ChatGPT") { flow.openCodex() }
                         notNow
                     }
                 } else if flow.agentsAreDone {
@@ -372,7 +372,9 @@ struct SetupView: View {
     }
 
     private func get(_ label: String, _ address: String) -> some View {
-        Link(label, destination: URL(string: address)!).buttonStyle(FatButton(side: 19, size: 17)).fixedSize()
+        Link(label, destination: URL(string: address)!)
+            .environment(\.openURL, OpenURLAction { _ in flow.getsAgent(); return .systemAction })
+            .buttonStyle(FatButton(side: 19, size: 17)).fixedSize()
             .environment(\.textScale, 1)       // the two are already as wide as the words
     }
 

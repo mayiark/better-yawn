@@ -45,6 +45,7 @@ public struct YawnKeys: Scene {
 @MainActor public enum YawnWindows {
     private static var setup: HostWindow?
     private static var settings: HostWindow?
+    private static var mover: BesideMover?
 
     /// Call this right before macOS asks for the password, and what it returns right after.
     public static func aroundPassword() -> () -> Void { AroundPassword.begin([setup, settings].compactMap { $0 }) }
@@ -61,15 +62,16 @@ public struct YawnKeys: Scene {
             let flow = SetupFlow(controller: controller, phoneAgain: phoneAgain, only: only)
             // Coming back to finish: the welcome was already read.
             if lastPage { flow.start(at: .finish) } else if phoneAgain || controller.steps.values.contains(.done) { flow.start() }
-            let window = HostWindow(title: "Set up Yawn") { close in
-                SetupView(flow: flow, onClose: { flyOut(flow, close) })
+            let window = HostWindow(title: "Set up Yawn", resizes: true) { close in
+                SetupWindow(flow: flow, fit: { mover?.fit($0) }, onClose: { flyOut(flow, close) })
             }
+            mover = BesideMover(window, flow)
             // Steps happen in other windows, macOS's own or ChatGPT's. After each one, setup is in front again.
             window.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             flow.cameBack = { [weak window] in window?.show() }
             flow.whileLookingAway = { await YawnPopUp.whileLookingAway(inWindow: $0, for: $1, worked: { $0 }, $2) }
             flow.end = { [weak window] in window?.window.close() }
-            window.onClose = { flow.close(); setup = nil }
+            window.onClose = { mover?.stop(); mover = nil; flow.close(); setup = nil }
             setup = window
         }
         setup?.show()
@@ -123,7 +125,8 @@ public struct YawnKeys: Scene {
     let front: InFront
     var onClose: () -> Void = {}
 
-    init<Content: View>(title: String, @ViewBuilder content: (@escaping () -> Void) -> Content) {
+    /// A window that `resizes` only follows the size of what's inside when it opens. After that, someone else sets it.
+    init<Content: View>(title: String, resizes: Bool = false, @ViewBuilder content: (@escaping () -> Void) -> Content) {
         window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: true)
         front = InFront(window)
         super.init()
@@ -134,7 +137,17 @@ public struct YawnKeys: Scene {
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         let view = content { [weak window] in window?.close() }
-        let host = NSHostingController(rootView: Seen(sight: sight, content: view.ignoresSafeArea()))
+        let seen = Seen(sight: sight, content: view.ignoresSafeArea())
+        if resizes {
+            // A controller would pull the window back to the size it had.
+            let host = NSHostingView(rootView: seen), size = host.fittingSize
+            host.sizingOptions = []
+            host.safeAreaRegions = []
+            window.contentView = host
+            window.setContentSize(size)
+            return
+        }
+        let host = NSHostingController(rootView: seen)
         host.sizingOptions = .preferredContentSize
         // Once the window is up, room for the title bar would make it 28 taller than the screen inside.
         host.safeAreaRegions = []
@@ -150,8 +163,7 @@ public struct YawnKeys: Scene {
     /// In the very middle. `NSWindow.center` puts it higher.
     private func center() {
         guard let room = NSScreen.main?.visibleFrame else { return window.center() }
-        let size = window.frame.size
-        window.setFrameOrigin(.init(x: (room.midX - size.width / 2).rounded(), y: (room.midY - size.height / 2).rounded()))
+        window.setFrame(Beside.middle(window.frame.size, of: room), display: false)
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
