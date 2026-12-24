@@ -96,6 +96,13 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(!asleep(.codex, until: 11_000, events) { _ in [command(at: 5)] }.isEmpty)
     }
 
+    /// Nor does the turn stop waiting for a silent command because a subagent ends beside it.
+    @Test mutating func aCommandOutlivesASubagent() {
+        let events = [event("UserPromptSubmit", 0, .claude), event("SubagentStart", 2, .claude, by: "one"), event("SubagentStop", 60, .claude, by: "one")]
+        #expect(asleep(.claude, until: 10_000, events) { $0 > 5 ? [command(at: 5)] : [] }.isEmpty)
+        #expect(!asleep(.claude, until: 11_000, events) { _ in [command(at: 5)] }.isEmpty)
+    }
+
     /// The latest event of each kind, as in the folder. A subagent's own are deleted once it stops, but a reminder that
     /// doesn't say who asks and the chat's reply stay.
     private static func left(_ events: [AgentEvent], at now: Double) -> [AgentEvent] {
