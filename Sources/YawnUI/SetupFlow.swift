@@ -578,7 +578,7 @@ import YawnCore
     }
 
     private func update() {
-        if case .left = controller.removal { return end() }     // Yawn was removed from Settings, and says there what is left to do
+        if controller.removal.isOver { return end() }     // Yawn was removed from Settings, and has its last page there
         guard !movesOn, asking == nil else { return }
         if page == .agents, !begun.isEmpty { connect() }       // one may turn up while another waits for its approval
         if page == .agents, searches, request != nil {      // it is there and needs approval, but the user is still where they got it

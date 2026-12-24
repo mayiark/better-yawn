@@ -99,10 +99,10 @@ private final class NoHelper: RemovableBlocking, Sendable {
     for path in added + ["Shortcuts/yawn-pairing.json"] { #expect(during[path] != nil, "\(path)") }
 
     await app.remove()
-    #expect(app.removal == .left(["Delete the Wake Mac shortcut on your iPhone."]) && forgot && !trashed)
-    app.finishRemoving()
+    #expect(app.removal == .done("Now delete the Wake Mac shortcut on your iPhone.") && forgot && trashed && !quit)
+    app.quit()
     await app.stop()
-    #expect(trashed && quit)
+    #expect(quit)
     let after = try everything()
     #expect(Set(after.keys).symmetricDifference(before.keys).sorted() == [".codex/.hook-trust"], "only the folder that Codex makes itself")
     for (path, content) in before { #expect(after[path] == content, "\(path)") }

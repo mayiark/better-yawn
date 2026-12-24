@@ -212,7 +212,6 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var removing: Task<Void, Never>?
     /// The user can't change their mind any more.
     @ObservationIgnored private var removed = false
-    @ObservationIgnored private var triedTrash = false
     /// The user agreed, for the next try only.
     @ObservationIgnored private var mayReplacePhone = false
     /// For the next try only: the user asked for the code.
@@ -438,14 +437,7 @@ struct NoPhone: PhoneLinking {
     }
 
     func quit() {
-        switch removal {
-        case .no: pieces.quit()
-        case .running: break
-        case .left:
-            // The window that says so may have been closed instead.
-            if !triedTrash { triedTrash = true; try? pieces.trashYawn() }
-            pieces.quit()
-        }
+        if removal != .running { pieces.quit() }
     }
 
     private func stopWatching() {
@@ -968,21 +960,19 @@ struct NoPhone: PhoneLinking {
         if removing == nil, removal == .no {
             removal = .running
             removing = Task {
-                let left = await takeAway()
-                removing = nil
-                guard let left else { return removal = .no }
-                if left.isEmpty { finishRemoving() } else { removal = .left(left) }
+                let end = await takeAway()
+                (removing, removal) = (nil, end)
             }
         }
         await removing?.value
     }
 
-    /// Returns what is left to do, or nil if the user said no to macOS and nothing changed.
-    private func takeAway() async -> [String]? {
+    /// Returns how it ended. That is `no` if the user said no to macOS and nothing changed.
+    private func takeAway() async -> Removal {
         var left: [String] = []
         // First, because the user can still change their mind at the password window. It gives sleep back too.
         var helperGone = true
-        do { try await pieces.blocker.uninstall() } catch BlockerError.cancelled { return nil } catch {
+        do { try await pieces.blocker.uninstall() } catch BlockerError.cancelled { return .no } catch {
             helperGone = false
             left.append("Yawn's helper is still on this Mac. It does nothing without Yawn.")
         }
@@ -1015,10 +1005,11 @@ struct NoPhone: PhoneLinking {
         pieces.ownShortcut?.clean()
         let usedPhone = pieces.phone?.link.isPaired == true || coordinator.heardFromPhone
         // The iPhone may wake another Mac by now, and then it still needs the shortcut.
+        let deleteShortcut = "Delete the Wake Mac shortcut on your iPhone."
         var shortcut: String?
         do {
             switch try await pieces.phone?.link.unpair() {
-            case true?: shortcut = "Delete the Wake Mac shortcut on your iPhone."
+            case true?: shortcut = deleteShortcut
             case false?: break
             case nil: if usedPhone { shortcut = "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut." }
             }
@@ -1037,17 +1028,18 @@ struct NoPhone: PhoneLinking {
         pieces.forgetPreferences()
         readPairing()
 
-        if let shortcut { left.append(shortcut) }
-        return left
-    }
-
-    func finishRemoving() {
-        guard removed else { return }
-        if !triedTrash {
-            triedTrash = true
-            do { try pieces.trashYawn() } catch { return removal = .left(["Click Done, then drag Yawn to the Trash."]) }
+        // Before the user reads anything. They may close the window, restart the Mac or leave it open for days, and a new Yawn
+        // may be in the same place by then. This one runs on from the Trash.
+        var inTrash = true
+        do { try pieces.trashYawn() } catch { inTrash = false }
+        if left.isEmpty, inTrash {
+            if shortcut == deleteShortcut { return .done("Now delete the Wake Mac shortcut on your iPhone.") }
+            // If macOS didn't say anything about sleep, neither does Yawn.
+            return .done(shortcut ?? (off == false ? "Your Mac goes to sleep as usual again." : "The app is in the Trash."))
         }
-        pieces.quit()
+        if let shortcut { left.append(shortcut) }
+        if !inTrash { left.append("Click Done, then drag Yawn to the Trash.") }
+        return .left(left)
     }
 }
 

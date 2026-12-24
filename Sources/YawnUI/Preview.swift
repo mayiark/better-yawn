@@ -99,11 +99,10 @@ import YawnCore
     func openHelp(for step: SetupStep) { helped.append(step) }
     var removal = Removal.no
     var removingNeedsPassword = true
-    var removalEnds = Removal.left(["Delete the Wake Mac shortcut on your iPhone."])
+    var removalEnds = Removal.done("Now delete the Wake Mac shortcut on your iPhone.")
     /// Called where macOS would ask for the password.
     var whenAsked: () -> Void = {}
     func remove() async { whenAsked(); removal = removalEnds }
-    func finishRemoving() {}
     func beginSetup() { begun = true }
     func finishSetup() { finished = true }
     func replaceOtherMac() { phoneIsTaken = false }
@@ -111,7 +110,8 @@ import YawnCore
     func setUpPhoneAgain(newKey: Bool) { newKeys.append(newKey); steps[.phone] = .waiting }
     private(set) var phoneStepsClosed = 0
     func closePhoneStep() { phoneStepsClosed += 1 }
-    func quit() {}
+    private(set) var quits = 0
+    func quit() { quits += 1 }
 }
 
 #Preview("Setup") {

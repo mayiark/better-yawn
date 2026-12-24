@@ -74,12 +74,13 @@ struct SettingsView: View {
         .animation(still ? .easeOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.8), value: page)
     }
 
-    private enum Page: Equatable { case settings, question, removing, left([String]) }
+    private enum Page: Equatable { case settings, question, removing, over(String, [String]) }
     private var page: Page {
         switch controller.removal {
         case .no: isRemoving ? .removing : asking ? .question : .settings
         case .running: .removing
-        case .left(let left): .left(left)
+        case .done(let sentence): .over("Yawn is removed", [sentence])
+        case .left(let left): .over("Almost done", left)
         }
     }
 
@@ -88,7 +89,7 @@ struct SettingsView: View {
         case .settings: on ? .awake : .off
         case .question: .sad
         case .removing: needsPassword ? .asking : .crying
-        case .left: .crying
+        case .over: .crying
         }
     }
 
@@ -225,9 +226,9 @@ struct SettingsView: View {
 
     @ViewBuilder private var question: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if case .left(let left) = page {
-                asked("Almost done", left.map(\.curly))
-                Button("Done", action: controller.finishRemoving).buttonStyle(FatButton()).keyboardShortcut(.defaultAction).padding(.top, 24)
+            if case .over(let title, let sentences) = page {
+                asked(title, sentences.map(\.curly))
+                Button("Done", action: controller.quit).buttonStyle(FatButton()).keyboardShortcut(.defaultAction).padding(.top, 24)
             } else {
                 asked("Remove Yawn from this Mac?", ["Your Mac goes to sleep as usual again. Yawn’s settings are deleted, "
                     + "it’s taken out of your agents’ settings, and the app moves to the Trash."
@@ -262,7 +263,7 @@ struct SettingsView: View {
             await YawnPopUp.whileLookingAway(inWindow: seen, worked: { $0 }) { await controller.remove(); return controller.removal != .no }
             (asking, isRemoving) = (false, false)
             // The window may have been closed meanwhile.
-            if case .left = controller.removal, !YawnWindows.settingsAreOpen { YawnWindows.showSettings(controller) }
+            if controller.removal.isOver, !YawnWindows.settingsAreOpen { YawnWindows.showSettings(controller) }
         }
     }
 }

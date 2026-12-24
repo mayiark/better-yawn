@@ -780,7 +780,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         phone.isSlow = false
         phone.letGo()
         await removing.value
-        #expect(w.app.removal == .running && w.quits == 1 && !phone.isPaired)
+        #expect(w.app.removal == .done("Your Mac goes to sleep as usual again.") && !phone.isPaired)
         await w.end()
     }
 
@@ -1435,7 +1435,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(w.app.steps[.claude] == .failed("Pretend failure."))
     }
 
-    @Test func removingLeavesNothingAndQuits() async {
+    @Test func removingLeavesNothingAndSaysSo() async {
         let w = World()
         await w.app.start()
         await w.app.run(.keepAwake)
@@ -1445,8 +1445,8 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         w.app.settings.batteryFloor = 30
         #expect(FileManager.default.fileExists(atPath: w.folder.path))
         await w.app.remove()
-        #expect(w.app.removal == .running && w.hooks.onMain.isEmpty, "already quitting, so nothing new appears")
-        #expect(w.trashed == 1 && w.quits == 1)
+        #expect(w.app.removal == .done("Your Mac goes to sleep as usual again.") && w.hooks.onMain.isEmpty)
+        #expect(w.trashed == 1 && w.quits == 0, "in the Trash before the user reads it, whatever happens to the window")
         #expect(await w.blocker.removed)
         #expect(w.login.state == .off)
         #expect(await w.blocker.held == false)
@@ -1455,8 +1455,8 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         w.app.opensAtLogin = true
         await w.app.run(.claude)
         #expect(w.login.state == .off && w.hooks.states[.claude] == .notInstalled)
-        await w.app.stop()      // quitting afterwards must not bring files back
-        #expect(!FileManager.default.fileExists(atPath: w.folder.path))
+        await w.app.stop()      // logging out, which must not bring files back
+        #expect(w.trashed == 1 && !FileManager.default.fileExists(atPath: w.folder.path))
     }
 
     /// Its window is still open, and closes once Yawn is removed. That counts as finished, but there is nothing to save any more.
@@ -1485,7 +1485,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
-    @Test(arguments: [true, false]) func removingSaysWhatIsLeft(byMenu: Bool) async {
+    @Test func removingSaysWhatIsLeft() async {
         let w = World()
         await w.app.run(.claude)
         await w.blocker.fail(remove: Failure())
@@ -1497,11 +1497,31 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         // Nothing here tells the user to try again: by now Yawn is all but gone.
         #expect(left.contains("Yawn's helper is still on this Mac. It does nothing without Yawn.") && !left.contains("Pretend failure."))
         #expect(!left.contains { $0.localizedCaseInsensitiveContains("again") } && left.contains { $0.contains("Claude Code") })
-        #expect(w.trashed == 0 && w.quits == 0, "the user reads it first")
-        if byMenu { w.app.quit() } else { w.app.finishRemoving() }
-        #expect(w.trashed == 1 && w.quits == 1)
-        w.app.quit()        // pressed twice
-        #expect(w.trashed == 1 && w.quits == 2)
+        #expect(w.trashed == 1 && w.quits == 0, "the user reads it first")
+        w.app.quit()
+        #expect(w.trashed == 1 && w.quits == 1, "another Yawn may be in its place by now")
+        await w.end()
+    }
+
+    /// Yawn let go, but macOS didn't say whether the Mac sleeps again.
+    @Test func removingOnlySaysWhatIsCertain() async {
+        let w = World()
+        w.off = nil
+        await w.app.remove()
+        #expect(w.app.removal == .done("The app is in the Trash."))
+        await w.end()
+    }
+
+    /// One thing that didn't work, and the last page has all of it.
+    @Test func theShortcutComesAfterWhatWentWrong() async {
+        let w = World(), phone = Phone()
+        (phone.isPaired, phone.wasOurs) = (true, true)
+        w.phone = phone
+        (w.off, w.trashFails) = (true, true)
+        await w.app.remove()
+        guard case .left(let left) = w.app.removal else { Issue.record("nothing left?"); return }
+        #expect(left.count == 3 && left[0].contains("disablesleep 0"))
+        #expect(left.suffix(2) == ["Delete the Wake Mac shortcut on your iPhone.", "Click Done, then drag Yawn to the Trash."])
         await w.end()
     }
 
@@ -1519,10 +1539,11 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         w.phone = phone
         await w.app.remove()
         switch wasOurs {
-        case true?: #expect(w.app.removal == .left(["Delete the Wake Mac shortcut on your iPhone."]))
-        case false?: #expect(w.app.removal == .running && w.quits == 1, "nothing is left to do")
-        case nil: #expect(w.app.removal == .left(["If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut."]))
+        case true?: #expect(w.app.removal == .done("Now delete the Wake Mac shortcut on your iPhone."))
+        case false?: #expect(w.app.removal == .done("Your Mac goes to sleep as usual again."), "nothing is left to do")
+        case nil: #expect(w.app.removal == .done("If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut."))
         }
+        #expect(w.trashed == 1 && w.quits == 0)
         await w.end()
     }
 
@@ -1547,8 +1568,9 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         w.trashFails = true
         await w.app.remove()
         #expect(w.app.removal == .left(["Click Done, then drag Yawn to the Trash."]) && w.quits == 0)
-        w.app.finishRemoving()
-        #expect(w.quits == 1 && w.trashed == 0)
+        w.trashFails = false
+        w.app.quit()
+        #expect(w.quits == 1 && w.trashed == 0, "the user was asked to do it")
         await w.end()
     }
 
@@ -1563,7 +1585,6 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(await w.until { await w.blocker.uninstalls == 1 } && w.app.removal == .running)
         let second = Task { await w.app.remove() }
         w.app.quit()
-        w.app.finishRemoving()
         #expect(w.quits == 0 && w.trashed == 0)
         var stopped = false
         let stop = Task { await w.app.stop(); stopped = true }      // macOS or the installer wants Yawn to quit

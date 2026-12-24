@@ -137,7 +137,9 @@ import YawnCore
             Shot(name: "Settings: iPhone trouble", view: settingsWithTrouble),
             Shot(name: "Settings: everything", view: settingsWithAll),
             Shot(name: "Settings: removing", view: AnyView(SettingsView(controller: FakeController(), asking: true))),
-            Shot(name: "Settings: something left", view: leaving(.left(["Delete the Wake Mac shortcut on your iPhone."]))),
+            Shot(name: "Settings: removed", view: leaving(.done("Your Mac goes to sleep as usual again."))),
+            Shot(name: "Settings: removed, iPhone", view: leaving(.done("Now delete the Wake Mac shortcut on your iPhone."))),
+            Shot(name: "Settings: something left", view: leaving(.left(["Delete the Wake Mac shortcut on your iPhone.", "Click Done, then drag Yawn to the Trash."]))),
         ]
     }
 

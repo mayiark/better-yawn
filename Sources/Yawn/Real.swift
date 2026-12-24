@@ -59,7 +59,10 @@ extension Pieces {
                 OpenAgain.stop()        // the end of removing Yawn
                 UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID)
             },
-            trashYawn: { try Trash.move(Bundle.main.bundleURL) },
+            trashYawn: {
+                NSApp.disableRelaunchOnLogin()      // its last page may still be open when the Mac restarts
+                try Trash.move(Bundle.main.bundleURL)
+            },
             quit: quitYawn, surroundings: MacSurroundings(),
             keepPhoneReachable: reachable)
     }

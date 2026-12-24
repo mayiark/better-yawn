@@ -114,10 +114,13 @@ public struct YawnKeys: Scene {
 
     static var settingsAreOpen: Bool { settings != nil }
 
+    /// Closing the last page is the same as Done.
+    static func settingsClosed(_ controller: any YawnControlling) { if controller.removal.isOver { controller.quit() } }
+
     public static func showSettings(_ controller: any YawnControlling) {
         if settings == nil {
             let window = HostWindow(title: "Yawn Settings") { _ in SettingsView(controller: controller) }
-            window.onClose = { settings = nil }
+            window.onClose = { settings = nil; settingsClosed(controller) }
             settings = window
         }
         settings?.show()

@@ -235,9 +235,11 @@ import YawnCore
 
     /// The drops jump out of the picture on that side.
     @Test(arguments: [1, 1.3]) func theQuestionStaysDry(scale: Double) {
-        for left in [false, true] {
+        let ends = [Removal.left(["Delete the Wake Mac shortcut on your iPhone."]), .done("Now delete the Wake Mac shortcut on your iPhone."),
+                    .done("If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive.")]
+        for removal in [.no] + ends {
             let fake = FakeController()
-            if left { fake.removal = .left(["Delete the Wake Mac shortcut on your iPhone."]) }
+            fake.removal = removal
             let view = SettingsView(controller: fake, asking: true).environment(\.textScale, scale)
             let picture = 44 + 430 * scale, words = Accessible.elements(view).filter { !$0.label.isEmpty }
             #expect(words.count > 2 && words.allSatisfy { $0.frame.maxX < picture - SettingsStage.spill }, "\(words)")
@@ -247,6 +249,30 @@ import YawnCore
     @Test func voiceOverHearsOnlyTheQuestion() {
         let said = Accessible.elements(SettingsView(controller: FakeController(), asking: true)).map(\.label).filter { !$0.isEmpty }
         #expect(said.count == 4 && said.first == "Remove Yawn from this Mac?" && said.suffix(2) == ["Remove Yawn", "Cancel"], "\(said)")
+    }
+
+    @Test func theLastPageSaysWhetherItWorked() {
+        func page(_ removal: Removal) -> [String] {
+            let fake = FakeController()
+            fake.removal = removal
+            return Accessible.elements(SettingsView(controller: fake, asking: true)).map(\.label).filter { !$0.isEmpty }
+        }
+        #expect(page(.done("One.")) == ["Yawn is removed", "One.", "Done"])
+        #expect(page(.left(["One.", "Two."])) == ["Almost done", "One.", "Two.", "Done"])
+    }
+
+    /// Done, and closing the window.
+    @Test(arguments: [Removal.done("One."), .left(["One."])]) func nothingButQuittingComesAfterTheLastPage(removal: Removal) {
+        let fake = FakeController()
+        for early in [Removal.no, .running] {
+            fake.removal = early
+            YawnWindows.settingsClosed(fake)
+        }
+        #expect(fake.quits == 0, "Yawn goes on, or still has to be removed")
+        fake.removal = removal
+        #expect(Accessible.press("Done", in: SettingsView(controller: fake, asking: true)) && fake.quits == 1)
+        YawnWindows.settingsClosed(fake)
+        #expect(fake.quits == 2)
     }
 }
 

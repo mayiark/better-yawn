@@ -186,8 +186,14 @@ public enum StepState: Equatable, Sendable {
 
 public enum Removal: Equatable, Sendable {
     case no, running
-    /// Yawn is off this Mac except for the app itself. What is left for the user to do, one short sentence each.
+    /// Yawn is off this Mac, and the app is in the Trash. One sentence to read: what is left to do on the iPhone, or else
+    /// what is true now.
+    case done(String)
+    /// The same, but something didn't work. What is left for the user to do or to know, one short sentence each.
     case left([String])
+
+    /// Yawn is only still there for its last page.
+    public var isOver: Bool { self != .no && self != .running }
 }
 
 /// Which Mac the iPhone button wakes, as far as this one can see.
@@ -319,12 +325,9 @@ public enum PhoneTrouble: Sendable {
     var removal: Removal { get }
     /// Whether macOS will ask for the password when Yawn is removed.
     var removingNeedsPassword: Bool { get }
-    /// Takes Yawn off this Mac. If the user changes their mind at the password, `removal` goes back to `no`. If nothing
-    /// is left to do, Yawn goes to the Trash and quits by itself. A second call only waits for the first.
+    /// Takes Yawn off this Mac and moves it to the Trash. If the user changes their mind at the password, `removal` goes back
+    /// to `no`. Otherwise it ends with one page to read, and then only `quit` is left. A second call only waits for the first.
     func remove() async
-    /// For after the user read what is left. Moves Yawn to the Trash and quits. If macOS doesn't allow the move, `left`
-    /// says so first, and the next call quits.
-    func finishRemoving()
-    /// Does nothing while Yawn is being removed, because that ends with quitting or with something to read.
+    /// Does nothing while Yawn is being removed, because that ends with something to read.
     func quit()
 }

@@ -243,7 +243,7 @@ import YawnCore
     }
 
     /// Nothing can be turned on or set up any more.
-    @Test(arguments: [Removal.running, .left(["Delete the Wake Mac shortcut on your iPhone."])]) func offersNothingWhileYawnIsRemoved(removal: Removal) {
+    @Test(arguments: [Removal.running, .left(["Something"]), .done("Something")]) func offersNothingWhileYawnIsRemoved(removal: Removal) {
         for step in [StepState.done, .waiting, .needsYou(""), .failed("No.")] {
             let fake = controller(.init(decision: .allowSleep(.turnedOff)), [.keepAwake: step, .codex: step])
             fake.removal = removal
