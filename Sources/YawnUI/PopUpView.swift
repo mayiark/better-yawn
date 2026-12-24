@@ -16,6 +16,8 @@ import YawnCore
 
     struct Ask: Equatable {
         var text: String, buttons: [Choice], width: Double
+        /// It sweats, as in the menu.
+        var isHot = false
 
         /// Wider than `width` only for apps with a long name, up to what fits in the window.
         init(text: String, buttons: [Choice], width: Double) {
@@ -42,6 +44,12 @@ import YawnCore
         init(lost agents: [AgentKind], connect: @escaping () -> Void) {
             self.init(text: "Yawn is no longer connected to \(agents.map(\.name).joined(separator: " and "))",
                       buttons: [.init(title: "Connect again", press: connect)], width: agents == [.codex] ? 318 : 416)
+        }
+
+        /// The menu's words. There is nothing to press.
+        init(cutOff reason: SleepReason) {
+            self.init(text: "\(MenuWords.early).\n\(reason == .heat ? MenuWords.tooHot : MenuWords.tooLow)", buttons: [], width: 400)
+            isHot = reason == .heat
         }
 
         init(turnSleepOn: @escaping () -> Void, leaveIt: @escaping () -> Void) {
@@ -450,7 +458,7 @@ import YawnCore
         pillow.shut = springs.shut.x
         pillow.away = springs.away.x
         pillow.draw(in: context)
-        if card?.extra == .heat { MenuCard.drawHeat(in: context.at(shape.x, y, scale: size / 118)) }
+        if card?.extra == .heat || ask?.isHot == true { MenuCard.drawHeat(in: context.at(shape.x, y, scale: size / 118)) }
     }
 }
 

@@ -52,7 +52,7 @@ import YawnCore
 }
 
 @MainActor struct FollowTests {
-    nonisolated private static let needs: [YawnNeed] = [.password, .setup, .connection([.claude]), .sleep]
+    nonisolated private static let needs: [YawnNeed] = [.password, .setup, .connection([.claude]), .sleep, .cutOff(.heat)]
 
     @Test(arguments: needs) func showsItAndTakesItAway(need: YawnNeed) async throws {
         let place = try await Place(need)
@@ -78,7 +78,15 @@ import YawnCore
         place.menu = "No agents are working"
         place.follow()
         #expect(place.shown == nil && place.keeper.popUp == nil && place.seen.isEmpty)
-        #expect(place.comesBack() == (need == .connection([.claude])))
+        #expect(place.comesBack() == [.connection([.claude]), .cutOff(.heat)].contains(need))
+    }
+
+    /// The menu has the same words, as long as no agent works again.
+    @Test func whyTheMacSleptIsReadInTheMenu() async throws {
+        let place = try await Place(.cutOff(.batteryFloor))
+        place.menu = YawnStatus(lastSleep: .batteryFloor).menuWords(.init()).title
+        place.follow()
+        #expect(place.shown == nil && place.seen == [.cutOff(.batteryFloor)] && !place.comesBack())
     }
 
     @Test func anAgentsQuestionWaitsUnlessTheMenuSaysIt() async throws {

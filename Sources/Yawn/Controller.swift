@@ -293,6 +293,7 @@ struct NoPhone: PhoneLinking {
     }
 
     private func updatePopUp() {
+        if !settings.popsUp, status.cutOff != nil { coordinator.cutOffWasSeen() }      // or it would come up much later
         popUps?.update(questions: status.questions, need: need, lidClosed: status.mac.lidClosedSince != nil,
                        turnedOn: settings.popsUp)
     }
@@ -313,6 +314,7 @@ struct NoPhone: PhoneLinking {
     private var need: YawnNeed? {
         let password: YawnNeed? = helperIsLost && steps[.keepAwake] == .waiting ? .password : nil
         if password != nil, !helperIsOutdated { return setupSaidIt ? nil : password }
+        if let reason = status.cutOff { return .cutOff(reason) }
         // The old helper still works, so what Yawn no longer hears goes first. Once is enough for the update.
         let update = helperWasTold ? nil : password
         guard refreshed else { return update }
@@ -384,6 +386,7 @@ struct NoPhone: PhoneLinking {
         switch need {
         case .password: helperWasTold = true
         case .sleep: knowsSleepIsOff = true     // the menu still says so
+        case .cutOff: coordinator.cutOffWasSeen()
         case .setup: (told, silent) = (lost, Self.agents.filter { isSilent($1) }.map(\.0))
         case .connection(let agents): told = lost.intersection(Self.agents.filter { agents.contains($0.1) }.map(\.0))
         }

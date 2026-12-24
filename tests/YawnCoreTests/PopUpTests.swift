@@ -17,6 +17,7 @@ private extension PopUp {
         case .yawn(.password): return "Yawn needs your password again"
         case .yawn(.setup): return "Yawn isn't fully set up"
         case .yawn(.sleep): return "Sleep is turned off"
+        case .yawn(.cutOff): return "Your Mac went to sleep early"
         case .yawn(.connection(let agents)): return "Yawn lost \(agents.map(\.name).joined(separator: " and "))"
         }
     }
@@ -28,6 +29,7 @@ private extension PopUp {
         case .yawn(.password): "Continue"
         case .yawn(.setup): "Finish Setup"
         case .yawn(.sleep): "Turn it on"
+        case .yawn(.cutOff): nil
         case .yawn(.connection): "Connect Again"
         }
     }
@@ -62,9 +64,24 @@ private struct Desk {
         questions.append(AgentQuestion(session: session, agent: agent, asked: now))
         send()
     }
+    mutating func lid(_ closed: Bool) { tell(.lid(closed: closed)) }
     mutating func answer(_ session: String) { questions.removeAll { $0.session == session }; send() }
     var title: String? { rules.popUp?.title }
     var sessions: [String] { if case .agents(let askers) = rules.popUp { askers.map(\.session) } else { [] } }
+}
+
+/// The person is back once the Mac is open and unlocked. Yawn's own window may be in front, but doesn't say it.
+@Test(arguments: [pid_t(50), yawn]) func whyTheMacSleptWaitsForThePerson(front: pid_t) {
+    var desk = Desk()
+    desk.tell(.front(front)); desk.lid(true); desk.tell(.screen(visible: false))
+    desk.tell(.need(.cutOff(.heat))); desk.lid(false); desk.wait(600)
+    #expect(desk.title == nil, "macOS's login screen")
+    desk.tell(.screen(visible: true)); desk.wait(1.9); #expect(desk.title == nil)
+    desk.wait(0.2); #expect(desk.title == "Your Mac went to sleep early" && desk.rules.popUp?.button == nil)
+    desk.lid(true); #expect(desk.title == nil && !desk.rules.needIsHandled, "nobody had the time to read it")
+    desk.lid(false); desk.wait(2.1); #expect(desk.title != nil)
+    desk.wait(8); #expect(desk.title == nil && desk.rules.needIsHandled)
+    desk.lid(true); desk.lid(false); desk.wait(60); #expect(desk.title == nil)
 }
 
 @Test func showsOncePerQuestion() {

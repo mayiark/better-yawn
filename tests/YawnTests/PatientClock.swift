@@ -7,7 +7,7 @@ import YawnCore
 /// that never would.
 final class PatientClock: TimeKeeping, @unchecked Sendable {
     private struct State {
-        var steady = 0.0, isGoing = false
+        var steady = 0.0, asleep = 0.0, isGoing = false
         var waits: [UUID: (until: Double, go: CheckedContinuation<Void, any Error>)] = [:]
     }
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
@@ -18,7 +18,10 @@ final class PatientClock: TimeKeeping, @unchecked Sendable {
 
     var steady: Double { state.withLock { $0.steady } }
     var now: Date { began.map { $0 + steady } ?? Date() }
-    var timeAsleep: Double { 0 }
+    var timeAsleep: Double { state.withLock { $0.asleep } }
+
+    /// The Mac sleeps, then wakes.
+    func nap(_ seconds: Double) { state.withLock { $0.steady += seconds; $0.asleep += seconds } }
 
     func sleep(_ seconds: Double) async throws {
         let id = UUID()

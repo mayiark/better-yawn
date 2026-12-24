@@ -189,7 +189,7 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
     /// While the Mac is being sent to sleep: how long it had slept until then, and why the sleep before.
-    @ObservationIgnored private var leaving: (asleep: Double, lastSleep: SleepReason?)?
+    @ObservationIgnored private var leaving: (asleep: Double, lastSleep: SleepReason?, cutOff: Saved.CutOff?)?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
 
     /// The blocker needs a renewal every 10 s.
@@ -225,7 +225,7 @@ public struct SystemClock: TimeKeeping {
         let data = try? Data(contentsOf: file)
         var saved = data == nil && !FileManager.default.fileExists(atPath: file.path) ? Saved() : Saved(data ?? Data())
         // The Mac slept or restarted while Yawn wasn't there. Why it slept the time before is old news.
-        if abs(clock.timeAsleep - saved.asleep) > 1 { saved.lastSleep = nil }
+        if abs(clock.timeAsleep - saved.asleep) > 1 { saved.lastSleep = nil; saved.cutOff = nil }
         self.saved = saved
         status.lastSleep = saved.lastSleep
     }
@@ -338,7 +338,7 @@ public struct SystemClock: TimeKeeping {
         if let old, old.batteryPercent <= Self.empty, new.batteryPercent > Self.empty { gaveUp = false; problems[.hold] = nil }
         if let old, old.lidClosedSince == nil, new.lidClosedSince != nil, !held, case .allowSleep(let reason) = refresh() {
             // macOS sleeps by itself when the lid closes, unless the lid closed just before the block was gone.
-            saved.lastSleep = whySleep(reason, at: clock.now)
+            sleeps(because: reason, at: clock.now)
             if let releasedAt, clock.steady - releasedAt < 5 { fallAsleep() }
         }
         act()
@@ -432,11 +432,14 @@ public struct SystemClock: TimeKeeping {
             if lastCheck > -.infinity { lastSlept = lastCheck }
             if midHold {
                 // At the blocker's own limit it had let go already, and nobody chose that sleep.
-                if whyHoldingFailed() == nil { sleptAnyway = lastCheck }
+                if let limit = whyHoldingFailed() { sleeps(because: limit, at: clock.now + lastCheck - clock.steady, asleep: asleepAtLastCheck) }
+                else { sleptAnyway = lastCheck }
                 midHold = false
             }
             // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
-            else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision { saved.lastSleep = whySleep(reason, at: clock.now + lastCheck - clock.steady) }
+            else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision {
+                sleeps(because: reason, at: clock.now + lastCheck - clock.steady, asleep: asleepAtLastCheck)
+            }
         }
         lidWasOpen = mac != nil && mac?.lidClosedSince == nil
         asleepAtLastCheck = clock.timeAsleep
@@ -489,6 +492,8 @@ public struct SystemClock: TimeKeeping {
         var new = YawnStatus(decision: decision, workingAgents: working, mac: mac ?? status.mac, lastSleep: saved.lastSleep,
                              problem: Part.allCases.lazy.compactMap { self.problems[$0] }.first)
         new.questions = sessions.compactMap(\.question)
+        // With the lid still closed somebody may use the iPhone, and the work may even be done before anyone is back.
+        if let cut = saved.cutOff, mac != nil, mac?.lidClosedSince == nil, clock.timeAsleep - cut.asleep > 1 { new.cutOff = cut.reason }
         if decision == .hold(.plannedRun) { new.nextRun = plans.next(at: now) }
         else if decision == .allowSleep(.agentsDone), let wake = plans.nextWake(after: now), wake == timedWake.date { new.nextRun = wake + Plans.ahead }
         if new != status { status = new; statusChanged() }
@@ -662,6 +667,20 @@ public struct SystemClock: TimeKeeping {
         return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: limits, now: time).isHold ? reason : .agentsDone
     }
 
+    /// Notes why the Mac falls asleep now, or did after it had slept for `asleep`.
+    private func sleeps(because reason: SleepReason, at time: Date, asleep: Double? = nil) {
+        let why = whySleep(reason, at: time)
+        saved.lastSleep = why
+        let isCutOff = [.batteryFloor, .heat].contains(why) && sessions.contains { $0.state == .working || $0.runningCommands > 0 }
+        saved.cutOff = isCutOff ? .init(reason: why, asleep: asleep ?? clock.timeAsleep) : nil
+    }
+
+    /// Somebody has read why the Mac slept in the middle of an agent's work.
+    public func cutOffWasSeen() {
+        saved.cutOff = nil
+        refresh()
+    }
+
     /// Since when an agent has been waiting, in `steady` time. Without internet it still gets its time after a command has
     /// ended, or when only Yawn's server is out of reach, because it may be about to go on by itself.
     private func waitingSince(_ now: Date) -> Double {
@@ -684,11 +703,13 @@ public struct SystemClock: TimeKeeping {
     private func fallAsleep(after delay: Double = 0, failure: SleepReason? = nil) {
         stopSleeper()
         guard mac?.lidClosedSince != nil, mayAskForSleep else { return }
-        leaving = (clock.timeAsleep, saved.lastSleep)
+        leaving = (clock.timeAsleep, saved.lastSleep, saved.cutOff)
         // A press that a limit refused is as good a reason as an agent it cut off.
         let pressed = phoneSeen.map { clock.steady - $0 < settings.phoneMinutes * 60 } ?? false
-        if let failure { saved.lastSleep = pressed ? failure : whySleep(failure, at: clock.now) }
-        else if delay == 0, case .allowSleep(let reason) = refresh() { saved.lastSleep = whySleep(reason, at: clock.now) }
+        if let failure {
+            sleeps(because: failure, at: clock.now)
+            if pressed { saved.lastSleep = failure }
+        } else if delay == 0, case .allowSleep(let reason) = refresh() { sleeps(because: reason, at: clock.now) }
         let before = clock.timeAsleep
         sleeper = Task {
             func stillAwake() -> Bool { !Task.isCancelled && clock.timeAsleep - before < 1 }
@@ -720,7 +741,7 @@ public struct SystemClock: TimeKeeping {
         sleeper?.cancel()
         sleeper = nil
         // It never slept, for example because the charger was only out for a moment.
-        if let leaving, clock.timeAsleep - leaving.asleep < 1 { saved.lastSleep = leaving.lastSleep }
+        if let leaving, clock.timeAsleep - leaving.asleep < 1 { (saved.lastSleep, saved.cutOff) = (leaving.lastSleep, leaving.cutOff) }
         leaving = nil
     }
 
@@ -766,6 +787,9 @@ public struct SystemClock: TimeKeeping {
         var lastSleep: SleepReason?
         /// `timeAsleep` when Yawn last looked. It starts again at 0 with the Mac.
         var asleep = 0.0
+        /// A limit cut off an agent that worked, and nobody has read that yet. With how long the Mac had slept until then.
+        struct CutOff: Codable, Equatable { var reason: SleepReason, asleep: Double }
+        var cutOff: CutOff?
         var heardFromPhone = false
         var madePhoneKeys = false
         var awaitsFirstPress = false
@@ -788,6 +812,7 @@ public struct SystemClock: TimeKeeping {
             let saved = try decoder.container(keyedBy: CodingKeys.self)
             settings = try saved.decode(YawnSettings.self, forKey: .settings)       // always there, or the file is damaged
             lastSleep = try? saved.decode(SleepReason.self, forKey: .lastSleep)
+            cutOff = try? saved.decode(CutOff.self, forKey: .cutOff)
             knowsSleepIsOff = (try? saved.decode(Bool.self, forKey: .knowsSleepIsOff)) ?? false
             asleep = (try? saved.decode(Double.self, forKey: .asleep)) ?? 0
             heardFromPhone = (try? saved.decode(Bool.self, forKey: .heardFromPhone)) ?? false

@@ -831,6 +831,129 @@ private struct FakeSensors: MacSensing {
         #expect(v.yawn.status.decision == .hold(.agentsWorking) && v.yawn.status.lastSleep == nil)
     }
 
+    // MARK: Told by itself, see `YawnNeed.cutOff`
+
+    /// The Mac cooled down or is on the charger, and the agent simply goes on. The menu then only says that.
+    @Test(arguments: [SleepReason.heat, .batteryFloor], [true, false]) func aCutOffAgentIsNewsEvenIfItGoesOn(limit: SleepReason, goesOn: Bool) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.change { if limit == .heat { $0.heat = .critical } else { $0.onBattery = true; $0.batteryPercent = 15 } }
+        await w.settle()
+        #expect(w.blocker.calls.last == .sleep)
+        w.clock.nap(3600)
+        w.change { $0.heat = .normal }
+        await w.settle()
+        #expect(w.yawn.status.cutOff == nil, "nobody is there yet")
+        if !goesOn { await w.agent(nil) }
+        await w.lid(closed: false)
+        w.change { $0.onBattery = false }
+        await w.settle()
+        #expect(w.yawn.status.decision == (goesOn ? .hold(.agentsWorking) : .allowSleep(.agentsDone)))
+        #expect(w.yawn.status.cutOff == limit && w.yawn.status.lastSleep == (goesOn ? nil : limit))
+        w.yawn.cutOffWasSeen()
+        #expect(w.yawn.status.cutOff == nil)
+        await w.agent(nil)
+        await w.lid(closed: true); w.clock.nap(60); await w.lid(closed: false)
+        #expect(w.yawn.status.cutOff == nil)
+    }
+
+    /// The agent waits for an answer, has ended, or nobody uses one.
+    @Test(arguments: [true, false]) func nobodyIsToldIfNoAgentWorked(asks: Bool) async {
+        let w = await World()
+        await w.agent(.claude, asks ? .waitingForUser : nil, asks: asks)
+        await w.lid(closed: true)
+        w.change { $0.heat = .critical }
+        await w.settle()
+        w.clock.nap(3600)
+        await w.lid(closed: false)
+        #expect(w.yawn.status.cutOff == nil && w.yawn.status.lastSleep == (asks ? .heat : .agentsDone))
+    }
+
+    /// The charger came loose for a moment.
+    @Test func nobodyIsToldOfASleepThatNeverCame() async {
+        let w = await World()
+        w.change { $0.batteryPercent = 15 }
+        await w.workWithLidClosed()
+        w.blocker.ignoresSleep = true
+        w.change { $0.onBattery = true }
+        await w.settle()
+        #expect(w.blocker.calls.last == .sleep)
+        w.change { $0.onBattery = false }
+        await w.lid(closed: false)
+        #expect(w.yawn.status.cutOff == nil)
+        w.clock.nap(3600)
+        await w.settle()
+        #expect(w.yawn.status.cutOff == nil)
+    }
+
+    /// The iPhone woke it and the agent finished. Then it slept as always.
+    @Test func aNormalSleepLaterMakesACutOffOldNews() async {
+        let w = await cutOff()
+        w.clock.nap(3600)
+        w.change { $0.onBattery = false }
+        await w.pressWake()
+        #expect(w.yawn.status.decision == .hold(.agentsWorking))
+        await w.agent(nil)
+        await w.wait(400)
+        #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .agentsDone)
+        w.clock.nap(3600)
+        await w.lid(closed: false)
+        #expect(w.yawn.status.cutOff == nil)
+    }
+
+    /// Nobody touched the open Mac, and at the limit macOS put it to sleep by itself.
+    @Test func anOpenMacTellsItToo() async {
+        let w = await World()
+        await w.agent(.working)
+        w.change { $0.onBattery = true; $0.batteryPercent = 15 }
+        await w.settle()
+        #expect(w.yawn.status.cutOff == nil, "it is still awake")
+        w.clock.nap(3600)
+        w.change { $0.onBattery = false }
+        await w.settle()
+        #expect(w.yawn.status.cutOff == .batteryFloor)
+    }
+
+    /// The open Mac was already too hot when its lid was closed for a second.
+    @Test func nobodyIsToldIfTheLidWasOnlyClosedForAMoment() async {
+        let w = await World()
+        await w.agent(.working)
+        w.change { $0.heat = .critical }
+        await w.settle()
+        w.blocker.ignoresSleep = true
+        await w.lid(closed: true, turns: 1)
+        await w.lid(closed: false)
+        #expect(w.yawn.status.cutOff == nil)
+    }
+
+    /// The second time the Mac slept without Yawn.
+    @Test func aSleepWithoutYawnMakesACutOffOldNews() async {
+        let w = await cutOff()
+        w.clock.nap(3600)
+        await w.settle()
+        await w.yawn.stop()
+        w.clock.nap(3600)
+        let again = await World(file: w.file, clock: w.clock)
+        await again.lid(closed: false)
+        #expect(again.yawn.status.cutOff == nil)
+    }
+
+    @Test(arguments: [true, false]) func aCutOffOutlivesYawnButNotARestart(restarts: Bool) async {
+        let w = await cutOff()
+        w.clock.nap(3600)
+        await w.lid(closed: false)
+        #expect(w.yawn.status.cutOff == .batteryFloor)
+        await w.yawn.stop()
+        let again = await World(file: w.file, clock: restarts ? FakeClock() : w.clock)
+        await again.lid(closed: false)
+        #expect(again.yawn.status.cutOff == (restarts ? nil : .batteryFloor))
+        again.yawn.cutOffWasSeen()
+        await again.yawn.stop()
+        let third = await World(file: w.file, clock: w.clock)
+        await third.lid(closed: false)
+        #expect(third.yawn.status.cutOff == nil)
+    }
+
     @Test(arguments: [true, false]) func aNormalSleepMakesItOldNews(lidOpen: Bool) async {
         let w = await cutOff()
         await w.agent(nil)

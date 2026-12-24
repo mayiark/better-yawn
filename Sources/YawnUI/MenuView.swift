@@ -205,6 +205,7 @@ struct MenuWords: Equatable {
 
     static let password = MenuWords(title: "Yawn can’t keep your Mac awake", text: Account.menu())
     static let update = "Yawn’s helper needs an update"
+    static let early = "Your Mac went to sleep early", tooHot = "It got too hot.", tooLow = "The battery got too low."
 }
 
 extension YawnStatus {
@@ -240,7 +241,7 @@ extension YawnStatus {
     }
 
     private func words(_ settings: YawnSettings) -> MenuWords {
-        let early = "Your Mac went to sleep early", awake = "Your Mac is staying awake"
+        let early = MenuWords.early, awake = "Your Mac is staying awake"
         switch decision {
         case .hold(.agentsWorking):
             if questions.isEmpty { return .init(title: awake, text: workingAgents.working) }
@@ -269,8 +270,8 @@ extension YawnStatus {
         func why(_ text: String) -> String { [text, wakes].compactMap { $0 }.joined(separator: " ") }
         switch lastSleep {
         case .batteryFloor:
-            return .init(title: early, text: why("The battery got too low."), extra: .battery)
-        case .heat: return .init(title: early, text: why("It got too hot."), extra: .heat)
+            return .init(title: early, text: why(MenuWords.tooLow), extra: .battery)
+        case .heat: return .init(title: early, text: why(MenuWords.tooHot), extra: .heat)
         case .yawnFailed: return .init(title: early, text: why(Self.failed))
         case .agentsDone, .turnedOff, .choseSleep, nil:
             return .init(title: "No agents are working", text: usual)

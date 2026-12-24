@@ -192,6 +192,9 @@ public struct YawnStatus: Equatable, Sendable {
     public var mac: MacState
     /// Why the Mac last went to sleep, if known.
     public var lastSleep: SleepReason?
+    /// `batteryFloor` or `heat`, if that sent the Mac to sleep in the middle of an agent's work and nobody has read it yet. Also
+    /// while the agent already goes on.
+    public var cutOff: SleepReason?
     /// A short problem the user should know about, or nil.
     public var problem: String?
     /// What agents are waiting for.

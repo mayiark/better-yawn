@@ -110,8 +110,13 @@ extension PopUpKeeper {
         }
         // The open menu usually says the same already. If not, the pop-up may still come after it.
         if case .agents = popUp, menu != waiting { return }
+        switch popUp {
         // The menu doesn't name the agent, and this is said only once.
-        if case .yawn(.connection) = popUp { putOff() } else { close(unseen: true) }
+        case .yawn(.connection): putOff()
+        // Once an agent works again, the menu only says that.
+        case .yawn(.cutOff): if menu == MenuWords.early { close() } else { putOff() }
+        default: close(unseen: true)
+        }
     }
 }
 
@@ -368,6 +373,8 @@ extension PopUpKeeper {
                     if controller.sleepTrouble != nil { self.openMenu() }       // it says why
                 }
             }, leaveIt: { [weak self] in self?.keeper?.close() })
+        case .yawn(.cutOff(let reason)):
+            return .init(cutOff: reason)
         case .yawn(.setup):
             return .init(text: "Yawn isn’t fully set up", buttons: [.init(title: "Finish setup") { [weak self] in self?.keeper?.open() }], width: 318)
         }

@@ -345,3 +345,59 @@ private actor OldHelper: HelperLinking {
     }
     mac.end()
 }
+
+// MARK: - The Mac slept in the middle of the work
+
+/// A MacBook with an agent that never stops, and a helper that does what it is told.
+@MainActor private final class Laptop: AgentMonitoring, MacSensing, Surroundings {
+    nonisolated let agents = AsyncStream<[AgentSession]>.makeStream(), macs = AsyncStream<MacState>.makeStream(), screens = AsyncStream<Bool>.makeStream()
+    private(set) var state = MacState()
+    nonisolated func sessions() -> AsyncStream<[AgentSession]> { agents.stream }
+    nonisolated func states() -> AsyncStream<MacState> { macs.stream }
+    nonisolated func lidIsClosed() async -> Bool { await state.lidClosedSince != nil }
+    nonisolated func frontApps() -> AsyncStream<pid_t?> { AsyncStream { $0.yield(50) } }
+    nonisolated func screenVisible() -> AsyncStream<Bool> { screens.stream }
+    func app(of question: AgentQuestion) -> HostApp? { nil }
+    func open(_ app: HostApp) {}
+    func change(_ how: (inout MacState) -> Void) { how(&state); macs.continuation.yield(state) }
+}
+
+@MainActor @Test(arguments: [SleepReason.heat, .batteryFloor], [true, false]) func yawnSaysByItselfWhyTheMacSlept(limit: SleepReason, popsUp: Bool) async {
+    let mac = Laptop(), clock = PatientClock(step: 0.5), folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let app = Controller(Pieces(agents: mac, hooks: Parts(), installedAgents: { [.claude: .app] }, sensors: mac, blocker: Parts(), phone: nil,
+                                login: Login(), clock: clock, folder: folder, sleepIsOff: { false }, open: { _ in },
+                                forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
+    app.settings.popsUp = popsUp
+    var shown: [PopUp] = []
+    func look(for seconds: Double) async {
+        _ = await clock.until(within: seconds) {
+            if let popUp = app.popUps?.popUp, shown.last != popUp { shown.append(popUp) }
+            return false
+        }
+    }
+    await app.start()
+    mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+    mac.screens.continuation.yield(true)
+    mac.change { _ in }
+    #expect(await clock.until(within: 60) { app.status.decision == .hold(.agentsWorking) })
+    mac.screens.continuation.yield(false)
+    mac.change { $0.lidClosedSince = clock.now }
+    await clock.pass(5)
+    mac.change { if limit == .heat { $0.heat = .critical } else { $0.onBattery = true; $0.batteryPercent = 15 } }
+    #expect(await clock.until(within: 60) { app.status.decision == .allowSleep(limit) && app.status.lastSleep == limit })
+    clock.nap(3600)
+    mac.change { $0 = MacState() }
+    #expect(await clock.until(within: 60) { app.status.decision == .hold(.agentsWorking) }, "it goes on")
+    await look(for: 30)
+    #expect(shown.isEmpty, "macOS's login screen")
+    mac.screens.continuation.yield(true)
+    await look(for: 60)
+    #expect(shown == (popsUp ? [.yawn(.cutOff(limit))] : []))
+    #expect(app.popUps?.popUp == nil && app.status.cutOff == nil)
+    app.settings.popsUp = true
+    mac.screens.continuation.yield(false); await clock.pass(2); mac.screens.continuation.yield(true)
+    await look(for: 60)
+    #expect(shown.count == (popsUp ? 1 : 0), "only once")
+    await app.stop()
+}

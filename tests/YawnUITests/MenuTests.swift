@@ -489,6 +489,16 @@ import YawnCore
         #expect(ask.buttons.map(\.title) == ["Connect again"] && pressed == 1)
     }
 
+    static let cutOff = [SleepReason.heat, .batteryFloor].map { PopUpStage.Ask(cutOff: $0) }
+
+    @Test func whyTheMacSleptIsSaidInTheMenusWords() {
+        for (ask, reason) in zip(Self.cutOff, [SleepReason.heat, .batteryFloor]) {
+            let menu = YawnStatus(lastSleep: reason).menuWords(.init())
+            #expect(ask.text == "\(menu.title).\n\(menu.text)" && ask.buttons.isEmpty && ask.isHot == (menu.extra == .heat))
+            #expect(Lines.lines(ask.text, .fat(16, 850), NSFont.fatTracking(16), ask.width - 136).count == 2)
+        }
+    }
+
     static let sleepOff = PopUpStage.Ask(turnSleepOn: {}, leaveIt: {})
 
     @Test func aPopUpAboutSleepAsksLikeTheMenu() {
@@ -625,7 +635,7 @@ import YawnCore
         }
         let password = PopUpStage.Ask(text: Account.popUp(isAdmin: false), buttons: [.init(title: "Enter password") {}], width: 424)
         for (name, ask, mouse) in [("one", Self.claude, nil), ("no admin", password, nil), ("two", Self.both, nil), ("long names", Self.long, nil), ("pointer", Self.claude, CGPoint(x: 400, y: 50)),
-                                  ("lost Claude Code", Self.lost[0], nil), ("lost Codex", Self.lost[1], nil), ("lost both", Self.lost[2], nil), ("sleep is off", Self.sleepOff, nil)] {
+                                  ("lost Claude Code", Self.lost[0], nil), ("lost Codex", Self.lost[1], nil), ("lost both", Self.lost[2], nil), ("sleep is off", Self.sleepOff, nil), ("too hot", Self.cutOff[0], nil), ("battery too low", Self.cutOff[1], nil)] {
             let stage = PopUpStage()
             stage.show(.ask(ask))
             Self.run(stage, 3, mouse: mouse)

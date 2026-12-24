@@ -33,6 +33,11 @@ public enum YawnNeed: Equatable, Sendable {
     case connection([AgentKind])
     /// Something else turned sleep off, and it stayed off.
     case sleep
+    /// Nothing to do, only news: a limit sent the Mac to sleep in the middle of an agent's work.
+    case cutOff(SleepReason)
+
+    /// Whether Yawn's own windows say it too.
+    var isInWindows: Bool { if case .cutOff = self { false } else { true } }
 }
 
 public enum PopUp: Equatable, Sendable {
@@ -161,7 +166,7 @@ public struct PopUpRules: Sendable {
         if isAway { showing = []; showingNeed = false; return }
         // The person is already looking at it.
         for question in questions where front != nil && apps[question.session]?.pid == front { markHandled(question) }
-        if front == yawn { needHandled = true }
+        if front == yawn, need?.isInWindows != false { needHandled = true }
 
         let new = self.new
         if !showing.isEmpty {
