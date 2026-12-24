@@ -131,13 +131,19 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         await mac.end()
     }
 
-    @Test func restartingItBeforeYawnCanDoAnythingIsNot() async throws {
+    /// It lacks the password, or somebody to work for.
+    @Test(arguments: [true, false]) func restartingItBeforeYawnCanDoAnythingIsNot(lacksPassword: Bool) async throws {
         let mac = try Mac()
-        await mac.helper.set(.notInstalled)
+        mac.phone = Phone()
+        if lacksPassword { await mac.helper.set(.notInstalled) } else { mac.installed = [:] }
         await mac.open()
-        _ = mac.setUp()
+        let flow = mac.setUp()
+        #expect(await until { flow.page == (lacksPassword ? .password : .agents) })
         await mac.app.stop(macIsShuttingDown: true)
         #expect(mac.login.state == .off)
+        await mac.helper.set(.ready)
+        await mac.open()
+        #expect(mac.login.state == .off, "the password alone doesn't finish it")
         await mac.end()
     }
 
@@ -149,6 +155,9 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         #expect(flow.page == .password)
         flow.close()
         #expect(mac.login.state == .off)
+        await mac.helper.set(.ready)
+        await mac.open()
+        #expect(mac.login.state == .off, "the password alone doesn't finish it")
         await mac.end()
     }
 
