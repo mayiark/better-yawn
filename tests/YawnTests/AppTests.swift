@@ -298,6 +298,18 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(await w.blocker.held == false)
     }
 
+    /// Without a helper Yawn gives up after a while, and then only tries once a minute. The lid may close before that.
+    @Test(arguments: [true, false]) func theWorkIsHeldAsSoonAsThereIsAHelper(inSetup: Bool) async {
+        let w = World(), clock = PatientClock(step: 0.25)
+        w.clock = clock
+        await w.app.start()
+        #expect(await clock.until(within: 60) { w.app.status.decision == .allowSleep(.yawnFailed) })
+        if inSetup { await w.app.run(.keepAwake) } else { await w.blocker.set(.ready); w.app.cameToFront() }
+        #expect(await clock.until(within: 20) { await w.blocker.held })
+        #expect(w.app.status.decision == .hold(.agentsWorking) && w.app.status.problem == nil)
+        await w.end()
+    }
+
     @Test func opensAtLoginOnlyOnceSetupIsFinished() async {
         let w = World()
         await w.app.start()
