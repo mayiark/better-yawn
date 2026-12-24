@@ -57,7 +57,37 @@ import YawnCore
 
     @Test func aSmallScreenScrollsInsteadOfCuttingOff() throws {
         let view = SettingsView(controller: FakeController(), tallest: 500).environment(\.textScale, 1.3)
-        #expect(NSHostingView(rootView: view).fittingSize.height == 500)
+        #expect((440...500).contains(NSHostingView(rootView: view).fittingSize.height))
+    }
+
+    static func full(_ trouble: Bool) -> FakeController {
+        let fake = FakeController(steps: [.phone: .done])
+        (fake.phoneIsPaired, fake.updatesItself, fake.countsThisMac, fake.ownServer) = (true, true, true, "")
+        fake.phoneTrouble = trouble ? .vpnOrCable : nil
+        return fake
+    }
+
+    /// The room on a MacBook's screen between the menu bar and the Dock: 1024 x 640, 1280 x 800 and 1440 x 900. The last value says if it scrolls.
+    @Test(arguments: [(530.0, true, 1.0, true), (530, false, 1.3, true), (686, true, 1, true), (686, false, 1, false), (786, true, 1, false), (786, true, 1.3, true)])
+    func showsThatThereIsMore(room: Double, trouble: Bool, scale: Double, scrolls: Bool) throws {
+        let host = NSHostingView(rootView: SettingsView(controller: Self.full(trouble), tallest: room).environment(\.textScale, scale))
+        let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        Shots.settle()
+        func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+        guard let scroll = find(host) else { #expect(!scrolls && host.frame.height <= room); return }
+        #expect(scrolls && host.frame.height <= room && host.frame.height > room - 60)
+        let bar = try #require(scroll.verticalScroller), page = try #require(scroll.documentView)
+        #expect(!bar.isHidden && bar.knobProportion > 0.3 && bar.knobProportion < 1 && bar.frame.height > 300)
+        #expect(!type(of: bar).isCompatibleWithOverlayScrollers, "one that is would fade away")
+        #expect(page.frame.width == scroll.contentView.frame.width && page.frame.height > scroll.contentView.frame.height, "only up and down")
+    }
+
+    @Test func neverEndsBetweenTwoRows() {
+        let words = [100.0...105, 140...145, 180...185]
+        for (tallest, end) in [(200.0, 200.0), (190, 185), (143, 143), (130, 105), (146, 145), (90, 90)] { #expect(Rows.cut(tallest, words, 198) == end, "\(tallest)") }
     }
 
     @Test func anUnusualValueCanStillBeChosen() {

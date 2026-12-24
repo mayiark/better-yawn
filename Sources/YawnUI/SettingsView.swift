@@ -21,7 +21,7 @@ struct SettingsView: View {
     @State private var needsPassword = true
     /// How many passwords there were before this one.
     @State private var answersBefore = 0
-    /// The tallest the window can be. Only the largest text on a small screen needs to scroll.
+    /// The tallest the window can be. Only a small screen or large text needs to scroll.
     var tallest = (NSScreen.main?.visibleFrame.height ?? 900) - 10
     /// The user asked for the field.
     @State var opensServer = false
@@ -106,7 +106,7 @@ struct SettingsView: View {
     // MARK: - Settings
 
     private var settings: some View {
-        VStack(alignment: .leading, spacing: 9 * u) {
+        Rows(spacing: 9 * u, u: u, tallest: tallest - 44) {
             heading("Settings", 34).padding(.bottom, 6)
             switched("Keep my Mac awake while agents work", bind(\.enabled))
             choice("After an agent stops, stay awake for", \.graceMinutes, [0, 5, 10, 15, 30], minutes)
@@ -196,13 +196,18 @@ struct SettingsView: View {
     }
 
     private func fitting(_ content: some View) -> some View {
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView(showsIndicators: false) { content.padding(.trailing, 12) }.padding(.trailing, -12)
+        Room(tallest: tallest) {
+            ViewThatFits(in: .vertical) {
+                content
+                ScrollView {
+                    content.frame(width: column).frame(maxWidth: .infinity, alignment: .leading).background(SteadyBar())
+                }
+                .contentMargins(.vertical, EdgeInsets(top: 44, leading: 0, bottom: 14, trailing: 0), for: .scrollIndicators)
                 .defaultScrollAnchor(opensServer ? .bottom : .top)
+                .frame(width: column + 7 + SteadyBar.width)        // room for the line around a control, then the bar, then the pillow
+                .padding(.trailing, -7 - SteadyBar.width)
+            }
         }
-        .frame(maxHeight: tallest)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private struct Off: ViewModifier {
