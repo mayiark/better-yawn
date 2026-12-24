@@ -163,13 +163,13 @@ import Testing
 
     /// Every try is cut off by the next sleep. Each wake begins a new one at once, so the first that can work does.
     @Test func triesCutOffBySleepDoNotAddUp() async throws {
-        let mac = try Napping(), nowhere = try SilentPort()
+        let mac = try Napping(), nowhere = try SilentPort(listens: true)
         try await mac.isUp()
         defer { nowhere.shut() }
         let good = mac.addresses.withLock { $0 }, silent = Resolver.ask("127.0.0.1", nowhere.port)
         mac.relay.freeze()
         mac.addresses.withLock { $0 = silent }
-        for _ in 1...5 { try await mac.sleep(); try await mac.awake() }
+        for _ in 1...4 { try await mac.sleep(); try await mac.awake() }     // less than `connectLimit` together, or one would just run out
         #expect(mac.ups == 1 && mac.downs == 0)
         mac.addresses.withLock { $0 = good }
         try await mac.sleep()
