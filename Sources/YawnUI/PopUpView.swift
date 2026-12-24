@@ -119,6 +119,9 @@ import YawnCore
 
     func after(_ seconds: Double, _ job: @escaping () -> Void) { later.after(seconds, job) }
 
+    /// It sweats. In a pop-up it comes down like that, long before the words are there.
+    var isHot: Bool { if case .ask(let ask) = content { ask.isHot } else { card?.extra == .heat } }
+
     var isMenu: Bool { if isOpen, case .menu = content { true } else { false } }
 
     /// Puts the window where the icon is on the screen, both in the screen's own points.
@@ -465,7 +468,7 @@ import YawnCore
         pillow.shut = springs.shut.x
         pillow.away = springs.away.x
         pillow.draw(in: context)
-        if card?.extra == .heat || ask?.isHot == true { MenuCard.drawHeat(in: context.at(shape.x, y, scale: size / 118)) }
+        if isHot { MenuCard.drawHeat(in: context.at(shape.x, y, scale: size / 118)) }
     }
 }
 

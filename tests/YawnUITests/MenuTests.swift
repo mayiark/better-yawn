@@ -613,6 +613,16 @@ import YawnCore
         }
     }
 
+    @Test func sweatsFromTheStartUntilItIsGone() {
+        let stage = PopUpStage()
+        stage.show(.ask(.init(cutOff: .heat)))
+        for _ in 0..<100 { #expect(stage.isHot); stage.tick(1 / 60) }
+        stage.hide()
+        while stage.content != nil { #expect(stage.isHot); stage.tick(1 / 60) }
+        stage.show(.ask(.init(cutOff: .batteryFloor)))
+        #expect(!stage.isHot)
+    }
+
     @Test func onlyFadesWithReduceMotion() {
         let stage = PopUpStage()
         stage.isCalm = true
