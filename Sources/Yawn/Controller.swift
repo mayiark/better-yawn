@@ -285,7 +285,10 @@ struct NoPhone: PhoneLinking {
         pieces.ownShortcut?.clean()     // Yawn may have crashed
         forgetUnusedKeys()
         await checkSteps()
-        coordinator.statusChanged = { [weak self] in self?.updatePopUp() }
+        coordinator.statusChanged = { [weak self] in
+            self?.updatePopUp()
+            self?.missHelper()
+        }
         popUps?.start()
         reachable = pieces.keepPhoneReachable.map { keep in Task { await keep { await self.phoneHas($0) } } }
         counting = pieces.sendCount.map { send in Task { await countDaily(send) } }
@@ -394,6 +397,11 @@ struct NoPhone: PhoneLinking {
         coordinator.stepsThatWorked.formUnion(told.map(Self.told) + silent.map(Self.silent))
         lost.subtract(told)
         updatePopUp()
+    }
+
+    /// Nothing tells Yawn when somebody turns the helper off or takes it away, but then the Mac can't be kept awake.
+    private func missHelper() {
+        if status.decision == .allowSleep(.yawnFailed), steps[.keepAwake] == .done { Task { await checkSteps() } }
     }
 
     /// The helper may only be slow, for example just after the Mac started. So look for 30 s before asking for the

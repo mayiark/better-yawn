@@ -29,7 +29,7 @@ private final class Parts: RemovableBlocking, HookInstalling, @unchecked Sendabl
     var hooks: [AgentKind: HookStatus] { get { lock.withLock { hooksNow } } set { lock.withLock { hooksNow = newValue } } }
     func status() async -> BlockerStatus { helper }
     func prepare() async throws {}
-    func setBlocked(_ blocked: Bool) async throws {}
+    func setBlocked(_ blocked: Bool) async throws { if blocked, helper != .ready { throw HelperError.noAnswer } }
     func sleepNow() async throws {}
     func uninstall() async throws {}
     var asksBeforeUninstall: Bool { false }
@@ -130,6 +130,20 @@ private let silent = BlockerStatus.unavailable("Not answering.")
         #expect(app.popUps?.popUp == nil, "the helper is back")
     }
     #expect(late == .yawn(.password))
+    mac.end()
+}
+
+/// Somebody turned it off in System Settings, or an app that cleans up took it. Nobody opens Yawn's menu because of that.
+@MainActor @Test(arguments: [silent, .notInstalled]) func aHelperLostWhileYawnIsOpenIsMissedOnceItIsNeeded(helper: BlockerStatus) async {
+    let mac = Launches()
+    _ = await mac.popUp(within: 5) { app in
+        #expect(app.steps[.keepAwake] == .done)
+        mac.parts.helper = helper
+        mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+        #expect(await mac.clock.until(within: 200) { app.popUps?.popUp == .yawn(.password) })
+        mac.parts.helper = .ready
+        #expect(await mac.clock.until(within: 200) { app.popUps?.popUp == nil && app.steps[.keepAwake] == .done && app.status.problem == nil })
+    }
     mac.end()
 }
 
