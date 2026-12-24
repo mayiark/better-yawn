@@ -55,7 +55,7 @@ function pair() {
     // A plain socket that answers nothing by itself, not even a goodbye, like a connection that has died.
     connect: () => new Promise((done) => {
       const socket = net.connect(url.port, "127.0.0.1");
-      const c = { got: [], closed: [], answer: (m, body) => socket.write(frame(1, JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" }), true)) };
+      const c = { got: [], closed: [], pongs: 0, say: (text) => socket.write(frame(1, text, true)), answer: (m, body) => socket.write(frame(1, JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" }), true)) };
       let buffer = Buffer.alloc(0), open = false;
       socket.on("error", () => {});
       socket.on("data", (chunk) => {
@@ -67,7 +67,7 @@ function pair() {
           buffer = buffer.subarray(end + 4);
           done(c);
         }
-        buffer = readFrames(buffer, (op, data) => op === 8 ? c.closed.push(data.readUInt16BE(0)) : c.got.push(JSON.parse(data)));
+        buffer = readFrames(buffer, (op, data) => op === 8 ? c.closed.push(data.readUInt16BE(0)) : String(data) === "yawn-pong" ? c.pongs++ : c.got.push(JSON.parse(data)));
       });
       socket.write(["GET /mac?lane=main HTTP/1.1", "Host: relay", "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13",
         "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==", "Authorization: " + authorization, "", ""].join("\r\n"));
@@ -135,6 +135,24 @@ test("it also works after the object has hibernated, and nothing old is sent aft
   assert.notEqual(last.got[0].nonce, old.got[0].nonce);
   last.answer(last.got[0], "next");
   assert.equal((await next).reply.body, "next");
+});
+
+// Yawn asks after every sleep and gives up a connection that doesn't answer.
+test("a Mac that asks whether the line still works gets an answer, also while the object sleeps", async () => {
+  const mac = pair(), line = await mac.connect();
+  line.say("yawn-ping");
+  await until(() => line.pongs === 1);
+  await mac.hibernate();
+  // More than a Mac may say in a minute. These don't count, because Cloudflare answers them itself.
+  for (let i = 0; i < 25; i++) line.say("yawn-ping");
+  await until(() => line.pongs === 26);
+  assert.deepEqual([line.got, line.closed], [[], []]);
+});
+test("a Mac that says too much is cut off, and hears why", async () => {
+  const line = await pair().connect();
+  for (let i = 0; i < 21; i++) line.say("junk");
+  await until(() => line.closed.length);
+  assert.deepEqual(line.closed, [4008]);
 });
 
 // Cloudflare charges for as long as an object can't sleep. A stranger could use up everybody's share with presses that no Mac
