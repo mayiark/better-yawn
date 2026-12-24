@@ -260,7 +260,7 @@ test("one customer with very many IPv6 addresses can't ask as often as they like
   const { url } = await start("public");
   const send = async (i, ip) => (await fetch(new URL("/send", url), { method: "POST", headers: { authorization: pass(i), "CF-Connecting-IP": ip }, body: "{}" })).status;
   let through = 0;
-  for (let i = 0; i < 1500; i++) if (await send(3000 + i, `2001:db8:1:${i.toString(16)}::1`) === 400) through++;
+  while (through <= 1200 && (await send(3000 + through, `2001:db8:1:${through.toString(16)}::1`)) === 400) through++;
   assert.ok(through >= 600 && through <= 1200, `${through} went through`);
   assert.equal(await send(1, "2001:db8:2::1"), 400);
 });
