@@ -18,7 +18,7 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     public var question: AgentQuestion?
     /// Its program or chat is gone, and only the usual wait after it is left. Nobody can answer it any more.
     public var hasEnded: Bool
-    /// When it goes on by itself, for example with `/loop`. Only Claude says.
+    /// When it goes on by itself, for example with `/loop` or after a used-up limit. Only Claude says.
     public var runs: [Date]
     public init(id: String, agent: AgentKind, state: State, since: Date, runningCommands: Int = 0, question: AgentQuestion? = nil,
                 hasEnded: Bool = false, runs: [Date] = []) {
@@ -158,7 +158,7 @@ public enum HoldReason: String, Codable, Sendable {
     case agentsWorking, waitingForYou, phoneInUse
     /// The same wait as `waitingForYou`, after an agent that is gone.
     case agentEnded
-    /// Claude Code goes on within minutes, for example with `/loop`.
+    /// Claude Code goes on within minutes, for example with `/loop` or because a used-up limit ends.
     case plannedRun
 }
 public enum SleepReason: String, Codable, Sendable {

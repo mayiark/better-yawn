@@ -80,7 +80,7 @@ func findAgent() -> (pid: pid_t, started: Double)? {
 }
 
 /// When a used-up limit of a Claude plan ends. Only the text says it: "You've hit your 5-hour limit · resets 3:45pm (Europe/Berlin)".
-/// Whole minutes, up to one too early. With a date before the time it is more than a day away, and that isn't read.
+/// Whole minutes, up to one too early. With a date before the time it is more than a day away, and Claude Code doesn't wait for that.
 func limitEnds(_ text: Any?, now: Date) -> Date? {
     guard let text = text as? String,
           let found = text.range(of: #"limit · resets \d{1,2}(:\d\d)?[ap]m \([\w+/-]+\)"#, options: .regularExpression) else { return nil }

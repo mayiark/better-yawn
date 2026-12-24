@@ -4,10 +4,10 @@ import YawnCore
 @testable import YawnAgents
 
 private func clock(_ awake: Double) -> Clock { Clock(now: Moment(time: 1_800_000_000 + awake, total: 5000 + awake, awake: 5000 + awake), boot: "b") }
-private func event(_ name: String, _ at: Double, pid: pid_t? = 7, session: String = "s", by: String? = nil, runs: [Double]? = nil) -> AgentEvent {
+private func event(_ name: String, _ at: Double, pid: pid_t? = 7, session: String = "s", by: String? = nil, runs: [Double]? = nil, limitEnds: Double? = nil) -> AgentEvent {
     let now = clock(at).now
     return AgentEvent(agent: .claude, session: session, event: name, time: now.time, total: now.total, awake: now.awake, boot: "b",
-                      pid: pid, started: pid.map(Double.init), by: by, runs: runs)
+                      pid: pid, started: pid.map(Double.init), by: by, runs: runs, limitEnds: limitEnds)
 }
 private let claude = AgentProcess(agent: .claude, pid: 7, parent: 0, started: 7, cpu: 0, commands: [])
 /// In 40 hours.
@@ -53,6 +53,25 @@ private let later = 1_800_000_000 + 40 * 3600.0
     @Test func plansOfAnEarlierClaudeCodeAreGone() {
         let events = [event("Stop", 20, pid: 6, runs: [later]), event("UserPromptSubmit", 30), event("Interrupt", 40)]
         #expect(look(events, at: 50).map(\.runs) == [[]])
+    }
+
+    /// Claude Code waits for the end of a used-up limit.
+    @Test func aUsedUpLimitIsPlannedToo() {
+        let end = 1_800_000_000 + 4 * 3600.0, failed = [event("UserPromptSubmit", 10), event("StopFailure", 20, limitEnds: end)]
+        let ends = [Date(timeIntervalSince1970: end)]
+        #expect(look(failed, at: 30).map(\.runs) == [ends] && look(failed, at: 30).map(\.state) == [.waitingForUser])
+        #expect(look(failed, at: 3 * 3600).map(\.runs) == [ends])
+        #expect(look(failed, at: 3 * 3600).first?.since == look(failed, at: 30).first?.since, "the usual wait doesn't start again")
+        #expect(look([event("Stop", 5, runs: [later])] + failed, at: 30).first?.runs.count == 2, "beside a loop")
+        #expect(look([event("StopFailure", 20)], at: 30).map(\.runs) == [[]], "another error")
+        // It went on, or the user did.
+        #expect(look(failed + [event("Stop", 40, runs: [])], at: 50).map(\.runs) == [[]])
+        #expect(look(failed + [event("UserPromptSubmit", 30), event("Interrupt", 40)], at: 50).map(\.runs) == [[]])
+        // A new try that hits it again has a file of its own kind only once, with the new time.
+        #expect(look([event("UserPromptSubmit", 30), event("StopFailure", 31, limitEnds: end)], at: 50).map(\.runs) == [ends])
+        #expect(look(failed, [], at: 7 * 3600).isEmpty, "Claude Code is gone")
+        #expect(look([event("StopFailure", 20, pid: 6, limitEnds: end), event("UserPromptSubmit", 30)], at: 50).map(\.runs) == [[]])
+        #expect(look([event("StopFailure", 20, limitEnds: 1e300)], at: 30).map(\.runs) == [[]])
     }
 
     @Test(arguments: [true, false]) func itsFilesStayAsLongAsClaudeCodeRuns(runs: Bool) throws {

@@ -51,6 +51,8 @@ struct AgentEvent: Codable, Equatable {
     var goesOn: Bool?
     /// When it goes on by itself, as planned when a turn ended. Only Claude says. Seconds since 1970, by the clock as it is set.
     var runs: [TimeInterval]?
+    /// The end of a used-up limit that ended the turn. Claude Code goes on after it.
+    var limitEnds: TimeInterval?
 
     /// Only when a session ends: whether the user did that by hand, and for how long it had been done by then.
     var byHand: Bool?

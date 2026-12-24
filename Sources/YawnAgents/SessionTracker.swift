@@ -252,11 +252,19 @@ struct SessionTracker {
         }
     }
 
-    /// What was planned when a session's last turn ended, unless its agent is another one by now or that is long over.
+    /// What was planned when a session's last turn ended, and the end of a used-up limit that it waits for. Not if its agent is
+    /// another one by now or that is long over.
     static func runs(in events: [AgentEvent], _ clock: Clock) -> [TimeInterval] {
-        guard let last = events.max(by: { $0.awake < $1.awake }),
-              let stop = events.last(where: { $0.event == "Stop" && $0.by == nil && ($0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started)) }) else { return [] }
-        return (stop.runs ?? []).filter { $0 > clock.now.time - 3600 }
+        guard let last = events.max(by: { $0.awake < $1.awake }) else { return [] }
+        func latest(_ name: String) -> AgentEvent? {
+            events.last { $0.event == name && $0.by == nil && ($0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started)) }
+        }
+        let stop = latest("Stop"), failure = latest("StopFailure")
+        // A turn that ended well since then shows that the limit is gone, and one that the user stopped that nothing waits.
+        let over = max(stop?.awake ?? 0, latest("Interrupt")?.awake ?? 0), waits = failure.map { $0.awake > over } ?? false
+        var runs = stop?.runs ?? []
+        if waits, let end = failure?.limitEnds, end < clock.now.time + 86_400 { runs.append(end) }
+        return runs.filter { $0 > clock.now.time - 3600 }
     }
 
     static func turnIsOpen(_ events: [AgentEvent]) -> Bool { replay(events.sorted { $0.awake < $1.awake }).map { !$0.over } ?? false }
