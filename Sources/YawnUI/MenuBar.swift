@@ -151,7 +151,7 @@ extension PopUpKeeper {
     let stage = PopUpStage()
     /// Tells VoiceOver. Tests listen here.
     var say: @MainActor (String) -> Void = VoiceOver.say
-    /// For tests: everything as usual, but nothing comes on the screen.
+    /// For tests: everything as usual, but nothing comes on the screen, and nothing outside closes the menu.
     var staysHidden = false
     var hangs: Bool { panel != nil }
     private var panel: Panel?
@@ -270,7 +270,7 @@ extension PopUpKeeper {
         keeper?.close()
         panel.isMenu = true
         if YawnPopUp.takesKeyboard(byItself: byItself, yawnIsActive: NSApp.isActive, voiceOver: stage.staysOpen) { panel.makeKeyAndOrderFront(nil) }
-        watchOutside()
+        if !staysHidden { watchOutside() }
     }
 
     private func closeMenu() {

@@ -242,6 +242,8 @@ import YawnCore
         top.followStatus()
         pass(1)
         #expect(said.isEmpty, "it's on the screen from the start")
+        // Somebody may use this Mac meanwhile.
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
         fake.status = .init(decision: .hold(.agentsWorking), workingAgents: [.claude])
         try await wait("says it") { !said.isEmpty }
         fake.opensAtLogin = false       // nothing that the menu shows
