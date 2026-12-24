@@ -29,7 +29,7 @@ import YawnCore
     }
 
     struct Pace {
-        /// Yawn closes its eyes first. Its windows freeze when macOS asks for the password, so nothing may move by then.
+        /// Yawn closes its eyes before macOS asks for the password.
         var lookAway = Duration.seconds(0.4)
         /// Long enough to see what a page is about, even if there is nothing to do.
         var look = Duration.seconds(1)

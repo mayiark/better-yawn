@@ -2,8 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Motion {
-    /// How long Yawn needs to shut its eyes and turn away. Only ask for the password after this: macOS freezes Yawn's
-    /// windows while its own window is open.
+    /// How long Yawn needs to shut its eyes and turn away. Only ask for the password after this: nobody should see it peek.
     static let lookAway = Duration.milliseconds(320)
 }
 

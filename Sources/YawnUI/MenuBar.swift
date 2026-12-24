@@ -385,17 +385,16 @@ extension PopUpKeeper {
         return result
     }
 
-    /// The pillow in the window looks away, so whatever hangs here goes, and is gone before macOS's window freezes it.
+    /// The pillow in the window looks away, so whatever hangs here goes, and is gone before macOS asks.
     private func makeRoom(_ time: Duration) async {
         keeper?.close()
         if stage.isMenu { letGo() }
-        // One that already looks away hangs still, and can only be taken down.
-        if stage.content == .shut { takeDown() } else { stage.hide(atOnce: true) }
+        stage.hide(atOnce: true)
         try? await Task.sleep(for: time)
         if hangs { takeDown() }
     }
 
-    /// Returns when everything hangs still, because macOS's window freezes Yawn's. False if a pillow already looks away.
+    /// Returns when the pillow has turned away. False if one already looks away.
     private func lookAway() async -> Bool {
         guard questions == 1 else { return false }
         looksBack = false
@@ -403,15 +402,11 @@ extension PopUpKeeper {
         if putUp(besideMiddle: true) { stage.lookAway() }
         keeper?.close()
         try? await Task.sleep(for: wasOpen || stage.isCalm ? Motion.lookAway : .milliseconds(500))
-        stage.settle()
-        link?.isPaused = true
         return true
     }
 
     private func lookBack(happy: Bool) {
         looksBack = true
-        last = 0
-        link?.isPaused = false
         stage.lookBack(happy: happy)
         stage.after(happy ? 1.1 : 0.6) { [weak self] in
             guard let self else { return }

@@ -22,7 +22,7 @@ import YawnCore
     /// The screen's clock stands still for a window that isn't on it.
     private func pass(_ seconds: Double) { PopUpTests.run(top.stage, seconds) }
 
-    private func looksAway() -> Bool { top.hangs && top.stage.content == .shut && top.stage.springs.shut.x == 1 && top.stage.springs.away.x == 1 }
+    private func looksAway() -> Bool { top.hangs && top.stage.content == .shut && top.stage.springs.shut.target == 1 && top.stage.springs.away.target == 1 }
 
     /// The one at the top looked away, and now looks back and goes.
     private func looksBackAndGoes() throws {
@@ -227,6 +227,25 @@ import YawnCore
         try await wait("macOS asked") { fake.steps[.keepAwake] == .done && top.stage.springs.shut.target == 0 }
         #expect(tops == [true])
         try looksBackAndGoes()
+    }
+
+    /// While macOS asks, it is turned away and goes on breathing.
+    @Test func theOneAtTheTopBreathes() async throws {
+        top.controller = FakeController()
+        top.openMenu()
+        pass(2)
+        func picture() throws -> Data {
+            let stage = top.stage, view = Canvas { context, _ in stage.draw(in: context) }.frame(width: PopUpStage.size.width, height: PopUpStage.size.height)
+            return try #require(ImageRenderer(content: view).cgImage?.dataProvider?.data as Data?)
+        }
+        var pictures: [Data] = []
+        await top.whileLookingAway(inWindow: false, worked: { $0 }) {
+            pass(2)
+            #expect(top.stage.springs.shut.x > 0.999 && top.stage.springs.away.x > 0.999)
+            for _ in 0..<2 { if let new = try? picture() { pictures.append(new) }; pass(1) }
+            return true
+        }
+        #expect(pictures.count == 2 && pictures.first != pictures.last)
     }
 
     // MARK: - Both

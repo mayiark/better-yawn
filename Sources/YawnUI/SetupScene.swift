@@ -3,7 +3,7 @@ import SwiftUI
 /// What the setup window shows. `SetupView` puts the words on top.
 enum SetupPicture: Hashable {
     case welcome, password
-    /// macOS is asking for the password. Yawn looks away, and stays completely still.
+    /// macOS is asking for the password. Yawn looks away, and only breathes.
     case asking
     case allowed, wrongPassword, notAllowed
     /// Something else keeps the Mac awake, also with the lid closed.
@@ -75,8 +75,8 @@ struct SetupScene: View {
                 let stage = fill(Stage(), at: picture, atOnce: true)
                 Canvas { context, _ in stage.draw(in: context) }.id(moment).transition(.opacity)
             } else {
-                // Every frame while something is on its way, fewer when it only breathes, none when hidden or frozen.
-                TimelineView(.animation(minimumInterval: stage.isLively ? nil : 1 / 30, paused: !moving || stage.isFrozen)) { time in
+                // Every frame while something is on its way, fewer when it only breathes, none when hidden.
+                TimelineView(.animation(minimumInterval: stage.isLively ? nil : 1 / 30, paused: !moving)) { time in
                     let _ = stage.advance(to: time.date, mouse: pointer.place)
                     // Without the time in here, SwiftUI sees nothing new and doesn't draw again.
                     Canvas { [now = time.date] context, _ in _ = now; stage.draw(in: context) }
@@ -103,9 +103,6 @@ struct SetupScene: View {
             case .phoneDone, .automated:
                 try? await Task.sleep(for: .milliseconds(400))
                 if !Task.isCancelled { move() }
-            case .asking:
-                try? await Task.sleep(for: Motion.lookAway - .milliseconds(20))
-                if !Task.isCancelled { stage.freeze() }
             default: break
             }
         }
@@ -144,8 +141,6 @@ struct SetupScene: View {
 
     static let size = CGSize(width: 760, height: 500)
 
-    /// Nothing on it moves, so nothing has to be drawn. Only looking away for the password does that.
-    private(set) var isFrozen = false
     /// Something is on its way, so it needs every frame. Breathing alone is fine with fewer.
     private(set) var isLively = true
 
@@ -280,7 +275,6 @@ struct SetupScene: View {
             if self[.bigPhone] < 700 { change(.bigScreen) { $0.x = 0; $0.speed = 0 } }     // the new one pushes the old one out
         }
         scene = new
-        isFrozen = false
         isLively = true
         clock.cancel()
         let places = Self.rest.merging(Self.places(new, textScale)) { $1 }
@@ -380,12 +374,6 @@ struct SetupScene: View {
         [Part.x, .y, .size, .boxX, .boxY, .boxWidth].map { abs(self[$0] - target($0)) }.max() ?? 0
     }
 
-    /// Settles and stops completely, breathing too. macOS freezes Yawn's windows while it asks for the password.
-    func freeze() {
-        settle()
-        isFrozen = true
-    }
-
     /// Opens one eye while the pointer is over the welcome button.
     func peek(_ on: Bool) {
         guard scene == .welcome else { return }
@@ -420,7 +408,7 @@ struct SetupScene: View {
     }
 
     func advance(by time: Double) {
-        guard !isFrozen, !still else { return }
+        guard !still else { return }
         let x = pointer.map { clamp(($0.x - self[.x]) / 500, -1) * 0.7 } ?? 0, y = pointer.map { clamp(($0.y - self[.y]) / 400, -1) * 0.7 } ?? 0
         change(.followX) { $0.target = x }
         change(.followY) { $0.target = y }
@@ -440,7 +428,7 @@ struct SetupScene: View {
     func draw(in c: GraphicsContext) {
         let spark = dark ? Brand.yellow : Brand.pink, ink = dark ? Color.white : .black
         let t = still ? 0 : now, awake = target(.left) > 0.5 && target(.right) > 0.5
-        let breath = isFrozen ? 0 : sin(t * (awake ? 1.7 : 1.25))
+        let breath = sin(t * (awake ? 1.7 : 1.25))
         let blinking = (t + 1).truncatingRemainder(dividingBy: 4.3)
         let blink = awake && !still && blinking < 0.2 ? abs(blinking - 0.1) / 0.1 : 1
 

@@ -1,9 +1,9 @@
-import CoreGraphics
+import SwiftUI
 import Testing
 @testable import YawnUI
 
 @MainActor struct StageTests {
-    /// macOS freezes Yawn's windows once it asks for the password, so nothing may still be on its way by then.
+    /// Nobody should see it peek while macOS asks for the password.
     @Test func lookingAwayIsOverBeforeMacOSAsks() {
         for before in [SetupPicture.password, .wrongPassword, .notAllowed] {
             let stage = Stage()
@@ -19,11 +19,24 @@ import Testing
     @Test func itMovesAgainAfterThePassword() {
         let stage = Stage()
         stage.show(.asking, atOnce: true)
-        stage.freeze()
         stage.show(.allowed)
-        #expect(!stage.isFrozen)
         for _ in 0..<180 { stage.advance(by: 1 / 60) }
         #expect(stage.wayLeft < 1)
+    }
+
+    /// While macOS asks, it is all there is to see, so a pillow that stands still looks broken.
+    @Test func itBreathesWhileLookingAway() throws {
+        let stage = Stage()
+        stage.show(.asking, atOnce: true)
+        func picture() throws -> Data {
+            let view = Canvas { context, _ in stage.draw(in: context) }.frame(width: Stage.size.width, height: Stage.size.height)
+            let image = try #require(ImageRenderer(content: view).cgImage)
+            return try #require(image.dataProvider?.data as Data?)
+        }
+        let before = try picture()
+        #expect(try picture() == before)
+        for _ in 0..<60 { stage.advance(by: 1 / 60) }
+        #expect(try picture() != before && stage.wayLeft < 1)
     }
 
     /// Also when it leaves the window or comes back at another place.
