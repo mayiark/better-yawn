@@ -35,6 +35,9 @@ AUTOMATIONS = "shortcuts://automations"
 NOT_PAIRED = ("This iPhone isn't connected to your Mac yet. Finish setting up Yawn on your Mac. Then check that both use the "
               "same Apple Account and that iCloud Drive is on in this iPhone's Settings.")
 BAD_CLOCK = "This iPhone's clock is wrong. Turn on Set Automatically in Settings > General > Date & Time, then try again."
+# The time is read before iOS asks whether Wake Mac may connect. After a minute without an answer the server says "stale" too.
+TOO_LATE = ("That took too long. Press Wake Mac again. If that doesn't help, this iPhone's clock is wrong. Turn on Set Automatically "
+            "in Settings > General > Date & Time.")
 NO_SERVER = "Yawn's server isn't answering right now. Try again in a minute."
 BAD_REPLY = ("An answer came back, but it may not be from your Mac, so it was ignored. Your Mac may still be asleep. "
              "Try again in a minute.")
@@ -48,7 +51,7 @@ ERRORS = {
                          "• Yawn is open on it. After a restart, log in first.\n• \"Let my iPhone wake this Mac\" is on in Yawn's settings\n"
                          "• You use the newest Wake Mac, if you have two",
     "rate_limited": TOO_MANY,
-    "stale": BAD_CLOCK,
+    "stale": TOO_LATE,
     "replayed": "That didn't go through. Press Wake Mac again.",
     "unauthorized": NOT_PAIRED,
     "bad_request": "This Wake Mac is out of date. Delete it and add the newest one.",

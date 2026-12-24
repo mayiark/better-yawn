@@ -325,6 +325,12 @@ class WakeTests(unittest.TestCase):
         self.assertIn("on Wi-Fi without a VPN", self.press(Relay(error="mac_not_connected")).shown[0][2])
         self.assertIn("a VPN or a network cable", self.press(Relay(error="mac_timeout")).shown[0][2])
 
+    def test_whoever_answers_ios_too_late_is_told_to_press_again(self):
+        """iOS asks whether Wake Mac may connect after the time was read. The clock is fine then."""
+        shown = self.press(Relay(error="stale")).shown[0][2]
+        self.assertTrue(shown.startswith("That took too long. Press Wake Mac again."))
+        self.assertIn("Set Automatically", shown)
+
     def test_every_region_of_the_server_works(self):
         for region in ["", *make.REGIONS]:
             seen = []
