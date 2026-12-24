@@ -91,7 +91,7 @@ public struct PasswordChild: Sendable {
         return program(getppid()).map { $0 == program(getpid()) } ?? false
     }
 
-    /// If Yawn quits or crashes, macOS's window goes too. A script that already runs as root goes on to its end, as it always did.
+    /// If Yawn quits or crashes, macOS's window goes too. A script that already runs as root goes on to its end.
     private static func endWithYawn() {
         Thread.detachNewThread {
             var byte: UInt8 = 0

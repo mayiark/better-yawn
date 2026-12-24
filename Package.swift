@@ -16,7 +16,7 @@ let package = Package(
         .executableTarget(name: "YawnHook"),                         // tiny command the agents' hooks run
         .target(name: "YawnPower", dependencies: ["YawnCore"]),      // keeps the Mac awake or lets it sleep
         .target(name: "YawnLink", dependencies: ["YawnCore"]),       // connection to the relay, pairing with the iPhone
-        .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, battery and heat
+        .target(name: "YawnMac", dependencies: ["YawnCore"]),        // lid, screen, battery, heat and network
         .executableTarget(name: "YawnHelper"),                       // root helper, installed with the user's password
         .target(name: "YawnCrash"),                                  // tells a waiting shell when Yawn crashes
         .target(name: "YawnUI", dependencies: ["YawnCore"]),         // menu bar, setup and settings

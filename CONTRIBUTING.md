@@ -38,7 +38,7 @@ GitHub runs all of these on pull requests, except the tests that need Codex.
 - `Sources/YawnCore`: the rules for when the Mac stays awake, with no side effects.
 - `Sources/YawnAgents`: whether Claude Code or Codex is working. `Sources/YawnHook`: the small command they run to tell Yawn.
 - `Sources/YawnPower`: keeps the Mac awake or lets it sleep. `Sources/YawnHelper`: the part of it that runs as root.
-- `Sources/YawnMac`: lid, battery and heat.
+- `Sources/YawnMac`: what Yawn reads from macOS: lid, screen, battery, heat and network.
 - `Sources/YawnCrash`: notices a crash, so that Yawn can be opened again.
 - `Sources/YawnLink`: the connection to the server. `relay/`: the server. [docs/relay-protocol.md](docs/relay-protocol.md) says how they talk.
 - `counter/`: a second server, which counts how many Macs use Yawn.

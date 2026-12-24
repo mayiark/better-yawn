@@ -28,8 +28,9 @@ struct Danger {
     var heat: Heat?
 }
 
-/// Fixed limits. The app can't change them, except that the user may choose one of two levels of heat. While sleep is off, macOS also ignores its own low battery and overheating
-/// sleep (checkSystemSleepAllowed in Apple's IOPMrootDomain.cpp), so these must hold even if Yawn's checks fail.
+/// Fixed limits. The app can't change them, except that the user may choose one of two levels of heat. While sleep is off,
+/// macOS also ignores its own low battery and overheating sleep (checkSystemSleepAllowed in Apple's IOPMrootDomain.cpp), so
+/// these must hold even if Yawn's checks fail.
 enum SafetyLimit {
     static let batteryPercent = 10
     /// How long a reading may be missing before that counts as danger.

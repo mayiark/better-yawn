@@ -12,7 +12,7 @@ struct CallerRules: Sendable {
     var allows: @Sendable (xpc_object_t) -> Bool = { _ in true }
 }
 
-/// Takes one number from Yawn and passes it to `Lease`, `ConnectionKeeper` or `TimedWake`. Only the first runs on `queue`.
+/// Takes a message from Yawn, see `HelperWire`, and passes it to `Lease`, `ConnectionKeeper` or `TimedWake`. Only the first runs on `queue`.
 final class HelperServer: @unchecked Sendable {
     let queue: DispatchQueue
     private let listener: xpc_connection_t

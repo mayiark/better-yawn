@@ -1,5 +1,6 @@
-// Everything the app can say to the root helper: one number, and with `keepConnection` also the two ends of a
-// connection and with `setWake` a time, again as plain numbers. Yawn's helper answers with true or false and its version.
+// Everything the app can say to the root helper: one number, and with `hold` also a level of heat, with `keepConnection` the
+// two ends of a connection and with `setWake` a time, all as plain numbers. Yawn's helper answers with true or false and its
+// version.
 // YawnPower uses this same file through a symbolic link, so both sides always agree.
 
 enum HelperWire {
