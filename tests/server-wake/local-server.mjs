@@ -5,7 +5,7 @@ import { acceptKey, frame, readFrames } from "../../relay/ws.mjs";
 import { RelayCore } from "../../relay/src/core.js";
 import { macId } from "../../relay/src/protocol.js";
 
-export async function startLocal(port = 0) {
+export async function startLocal() {
   const macs = new Map();
   const mac = (id) => {
     if (!macs.has(id)) {
@@ -64,6 +64,6 @@ export async function startLocal(port = 0) {
     socket.on("end", () => socket.destroy());
     socket.on("close", () => { if (m.sockets.get(lane) === socket) m.sockets.delete(lane); m.core.note("close", lane); });
   });
-  await new Promise((done) => server.listen(port, "127.0.0.1", done));
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return { url: `http://127.0.0.1:${server.address().port}`, macs, stop: () => { server.closeAllConnections(); server.close(); for (const m of macs.values()) { clearTimeout(m.alarm); for (const s of m.sockets.values()) s.destroy(); } } };
 }

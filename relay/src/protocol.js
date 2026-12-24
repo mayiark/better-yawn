@@ -10,7 +10,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 export const LANE = /^[a-z0-9-]{1,32}$/;
 
-export async function sha256hex(text) {
+async function sha256hex(text) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

@@ -1,6 +1,5 @@
 // Pure logic: when to send, what the system log says, and the verdicts. Nothing here runs a command.
 import { analyse } from "../server-wake/analyse.mjs";
-import { readSleepLog } from "../battery/sleep-log.mjs";
 
 export const LIMIT = 5;        // seconds from "server sends" to "the Mac has answered"
 export const ROUTER = 5;       // minutes
@@ -69,7 +68,7 @@ export function plainAddress(text) {
 
 // Lines of `log show --style ndjson` from the Wi-Fi driver.
 export function readChip(text) {
-  const out = { handovers: [], wakes: [], statuses: [] };
+  const out = { handovers: [], wakes: [] };
   let seconds = null;
   for (const line of text.split("\n")) {
     let entry;
@@ -84,7 +83,7 @@ export function readChip(text) {
       seconds = null;
     } else if ((m = message.match(/Wake reason<(\w+):\d+> <([0-9a-f]*)>/))) {
       out.wakes.push({ at, reason: m[1], packet: m[1] === "E_RX_IP_PACKET" ? readPacket(m[2]) : null });
-    } else if ((m = message.match(/Socket count\[\d+\], Id \d+, Status: \d+\/'([^']+)'/))) out.statuses.push({ at, status: m[1] });
+    }
   }
   return out;
 }
@@ -239,5 +238,3 @@ export function leftovers(before, after, now) {
   if (before.settings !== after.settings) problems.push("The power settings are different. Compare them with: pmset -g custom");
   return problems;
 }
-
-export { readSleepLog };

@@ -4,7 +4,7 @@ import net from "node:net";
 import tls from "node:tls";
 import crypto from "node:crypto";
 
-export const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 export const acceptKey = (key) => crypto.createHash("sha1").update(key + GUID).digest("base64");
 
 export function frame(opcode, payload, masked) {

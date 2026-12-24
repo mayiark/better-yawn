@@ -32,7 +32,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { parseArgs } from "node:util";
 import { connect } from "../../relay/ws.mjs";
 import { readBattery } from "../battery/sums.mjs";
-import { CLOCK_WAKES, arrivals, blockers, clockWakes, compare, judge, lanesOf, leftovers, readChip, readRequests, readSleepLog, refusal, schedule, serverProblem, verdict } from "./judge.mjs";
+import { readSleepLog } from "../battery/sleep-log.mjs";
+import { CLOCK_WAKES, arrivals, blockers, clockWakes, compare, judge, lanesOf, leftovers, readChip, readRequests, refusal, schedule, serverProblem, verdict } from "./judge.mjs";
 
 const { values: o, positionals: [mode] } = parseArgs({ allowPositionals: true, options: {
   url: { type: "string" }, every: { type: "string", default: "180" }, clock: { type: "string", default: "270" },
@@ -437,7 +438,7 @@ function report(sent, { began, ended, power, left, clockTimes, asked }) {
     macWakes = readSleepLog(read("/usr/bin/pmset", "-g", "log")).filter((e) => e.what === "wake" && e.at >= began && e.at <= ended);
     try {
       chip = readChip(read("/usr/bin/log", "show", "--style", "ndjson", "--info", "--start", local(began), "--end", local(ended + 1000), "--predicate",
-        'process == "kernel" AND (eventMessage CONTAINS "fHandoff data:" OR eventMessage CONTAINS "Wake reason<" OR eventMessage CONTAINS "Socket count[")'));
+        'process == "kernel" AND (eventMessage CONTAINS "fHandoff data:" OR eventMessage CONTAINS "Wake reason<")'));
     } catch { out("The system log couldn't be read, so nothing can be counted."); }
     try { for (const l of kept) requests[l] = requestsSince(asked, `keep-${l}`); } catch { /* the lines from both parts are in the log file */ }
   }

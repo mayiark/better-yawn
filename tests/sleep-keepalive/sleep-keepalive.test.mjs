@@ -22,7 +22,6 @@ const driver = [
   line("12:00:00.200000", "wlan0 [dk] mDNSOffloadConfigureKeepAlives@1195:fHandoff data: timeout: 240, kas.retryCount: 10, kas.retryInterval: 30"),
   line("12:00:00.200000", "wlan0 [dk] mDNSOffloadConfigureKeepAlives@1205:fHandoff data: l[192.0.2.5/50002] r[203.0.113.7/443], seq[1] ack[2] ws[65535]"),
   line("12:10:01.000000", `wlan0 [dk] updateWoWReasonToIoReg@6079:Wake reason<E_RX_IP_PACKET:2> <${packet(50002)}>`),
-  line("12:10:01.000000", "wlan0 [dk] handleTCPKeepAliveStatusAsyncCallBack@1196:TKO Socket count[16], Id 1, Status: 6/'Data Wakeup'"),
   line("12:20:01.000000", "wlan0 [dk] updateWoWReasonToIoReg@6079:Wake reason<E_CONNECTION_LOSS:5> <00020000>"),
 ].join("\n");
 
@@ -30,7 +29,6 @@ test("reads the handover, the wake reason and which connection it was", () => {
   const chip = readChip(driver);
   assert.deepEqual(chip.handovers.map((h) => [h.seconds, h.port]), [[900, 50001], [240, 50002]]);
   assert.deepEqual(chip.wakes[0], { at: at("12:10:01"), reason: "E_RX_IP_PACKET", packet: { from: "203.0.113.7", toPort: 50002 } });
-  assert.deepEqual(chip.statuses.map((s) => s.status), ["Data Wakeup"]);
   const ports = [{ lane: "root", port: 50002, server: "203.0.113.7", from: 0 }];
   assert.equal(causeOf(at("12:10:01.5"), chip, [], ports).lane, "root");
   assert.match(causeOf(at("12:10:01.5"), chip, [], []).by, /another connection/);

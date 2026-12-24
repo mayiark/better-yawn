@@ -179,7 +179,6 @@ class Phone:
     def do_setvariable(self, p): self.vars[p["WFVariableName"]] = p["WFInput"]
     def do_dictionary(self, p): return p["WFItems"]
     def do_date(self, p): return NOW
-    def do_format_date(self, p): return p["WFDate"].strftime("%Y%m%dT%H%M%S437+0000")
     def do_number_random(self, p): return self.random.randint(p["WFRandomNumberMinimum"], p["WFRandomNumberMaximum"])
     def do_alert(self, p): self.shown.append(("alert", self.as_text(p["WFAlertActionTitle"]), p["WFAlertActionMessage"]))
     def do_showresult(self, p): self.shown.append(("result", p["Text"]))

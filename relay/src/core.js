@@ -38,7 +38,7 @@ export class RelayCore {
 
     const guard = (await this.p.get("guard")) || { nonces: [], times: [] };
     guard.nonces = guard.nonces.filter(([, at]) => received - at < 3 * WINDOW * 1000);
-    guard.times = guard.times.filter((at) => received - at < 3600_000);
+    guard.times = guard.times.filter((at) => received - at < HOUR);
     if (guard.nonces.some(([nonce]) => nonce === m.nonce)) return fail(403, "replayed");
     const lastMinute = guard.times.filter((at) => received - at < 60_000).length;
     if (lastMinute >= PER_MINUTE || guard.times.length >= PER_HOUR) return fail(429, "rate_limited");
