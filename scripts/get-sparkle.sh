@@ -5,8 +5,8 @@
 set -euo pipefail
 umask 022
 
-version=2.11.0
-checksum=f5328479d1cc4474e22ee872b4bba05f1db736490aedf9edfa50cf07f98a6c15
+version=2.11.1
+checksum=a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628
 
 build=$(cd "$(dirname "$0")/.." && pwd -P)/.build
 zip=$build/Sparkle-$version.zip
