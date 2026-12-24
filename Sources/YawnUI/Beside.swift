@@ -66,7 +66,7 @@ enum Beside {
     private var app: pid_t?
     /// The windows that were there before macOS's one for AirDrop.
     private var old: Set<Int> = []
-    private var isBeside = false
+    private var isBeside = false, isOver = false
     private var looking: Task<Void, Never>?
     /// Where it was put last. If it is somewhere else, the user has moved it, and then it stays there.
     private var put: CGRect?
@@ -76,6 +76,8 @@ enum Beside {
     private var last = 0.0
     private var springs: [Spring] = []
     private var before: NSWindow.CollectionBehavior = []
+    /// For tests, where nothing is on the screen and so no clock ticks.
+    var isCalm = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(_ host: HostWindow, _ flow: SetupFlow) {
         self.host = host; self.flow = flow
@@ -83,7 +85,9 @@ enum Beside {
         watch()
     }
 
+    /// The window is closing.
     func stop() {
+        isOver = true
         looking?.cancel()
         link?.invalidate()
         link = nil
@@ -107,8 +111,9 @@ enum Beside {
     }
 
     private func follow() {
-        guard host.window.isVisible, isBeside != (flow.sentTo != nil) else { return }
-        isBeside ? comeBack() : goBeside()
+        guard !isOver, isBeside != (flow.sentTo != nil) else { return }
+        // Someone may have put the small one into the Dock. It comes out again as the big one, like after any other step.
+        if isBeside { comeBack() } else if host.window.isVisible { goBeside() }
     }
 
     private func goBeside() {
@@ -176,7 +181,7 @@ enum Beside {
         guard new != put else { return }
         put = new
         let window = host.window, targets = [new.minX, new.minY, new.width, new.height]
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let view = window.contentView else { return window.setFrame(new, display: true) }
+        guard !isCalm(), let view = window.contentView else { return window.setFrame(new, display: true) }
         let now = window.frame
         if link == nil { springs = [now.minX, now.minY, now.width, now.height].map { Spring($0, 190, 23) } }
         for i in springs.indices { springs[i].target = targets[i] }

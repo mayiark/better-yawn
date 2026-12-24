@@ -132,10 +132,12 @@ public struct YawnKeys: Scene {
     let sight = Sight()
     let front: InFront
     var onClose: () -> Void = {}
+    static let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
 
     /// A window that `resizes` only follows the size of what's inside when it opens. After that, someone else sets it.
-    init<Content: View>(title: String, resizes: Bool = false, @ViewBuilder content: (@escaping () -> Void) -> Content) {
-        window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: true)
+    init<Content: View>(title: String, resizes: Bool = false, window: NSWindow? = nil, @ViewBuilder content: (@escaping () -> Void) -> Content) {
+        let window = window ?? NSWindow(contentRect: .zero, styleMask: Self.style, backing: .buffered, defer: true)
+        self.window = window
         front = InFront(window)
         super.init()
         window.title = title

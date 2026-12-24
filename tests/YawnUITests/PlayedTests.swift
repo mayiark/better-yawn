@@ -1,0 +1,188 @@
+import AppKit
+import Testing
+import YawnCore
+@testable import YawnUI
+
+/// Setup's real window and what moves it, played from step to step. Its window only says that it is on the screen.
+@MainActor struct PlayedTests {
+    @MainActor final class Pretend: NSWindow {
+        private var isShown = false, isSmallInDock = false
+        /// How often it came to the front.
+        private(set) var came = 0
+        convenience init() { self.init(contentRect: .zero, styleMask: HostWindow.style, backing: .buffered, defer: true) }
+        override var isVisible: Bool { isShown && !isSmallInDock }
+        override var isMiniaturized: Bool { isSmallInDock }
+        override func miniaturize(_ sender: Any?) { isSmallInDock = true }
+        override func deminiaturize(_ sender: Any?) { isSmallInDock = false }
+        override func orderFrontRegardless() { isShown = true; came += 1 }
+        override func makeKeyAndOrderFront(_ sender: Any?) { orderFrontRegardless() }
+        override func order(_ place: NSWindow.OrderingMode, relativeTo other: Int) { isBehind = place == .below }
+        private(set) var isBehind = false
+        override func makeKey() {}
+        override func close() { super.close(); isShown = false }
+    }
+
+    /// The same as `YawnWindows.showSetup` does.
+    @MainActor private final class Play {
+        let fake: FakeController, flow: SetupFlow, window = Pretend(), host: HostWindow
+        var mover: BesideMover?
+
+        init(_ fake: FakeController, _ pace: SetupFlow.Pace, phoneAgain: Bool = false) {
+            self.fake = fake
+            fake.delay = .milliseconds(1)
+            flow = SetupFlow(controller: fake, pace: pace, phoneAgain: phoneAgain)
+            var fit: (CGSize) -> Void = { _ in }
+            host = HostWindow(title: "Test", resizes: true, window: window) { [flow] close in SetupWindow(flow: flow, fit: { fit($0) }, onClose: close) }
+            mover = BesideMover(host, flow)
+            mover?.isCalm = { true }
+            fit = { [weak self] in self?.mover?.fit($0) }
+            window.collectionBehavior = Self.usual
+            flow.cameBack = { [host] in host.show() }
+            flow.end = { [window] in window.close() }
+            host.onClose = { [weak self] in self?.mover?.stop(); self?.mover = nil; self?.flow.close() }
+            host.show()
+        }
+
+        static let usual: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        var isBig: Bool { window.frame.size == SetupView.size && host.front.level == .normal && window.collectionBehavior == Self.usual }
+        /// And the pretend step has begun, or it would write over what a test says next.
+        var isSmall: Bool { fake.steps[.phone] != .working && window.frame.width == SmallSetup.width && window.level == .floating && window.collectionBehavior.contains(.canJoinAllSpaces) }
+    }
+
+    init() throws {
+        // A program without an app around it can't come to the front, so the user notices nothing.
+        try #require(NSApplication.shared.activationPolicy() == .prohibited)
+    }
+
+    private let quick = SetupFlow.Pace(lookAway: .milliseconds(1), look: .milliseconds(30), done: .milliseconds(20), search: .milliseconds(5), reopen: .seconds(60))
+
+    private func wait(_ what: Comment, _ play: Play? = nil, until done: () -> Bool) async throws {
+        for _ in 0..<1000 where !done() {
+            play?.window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(done(), what)
+    }
+
+    /// Its level is only high for a moment.
+    private func settles(_ play: Play) async throws { try await wait("back on the usual level", play) { play.window.level == .normal } }
+
+    private func atThePhone(_ shortcut: PhoneShortcut = .open(mayReplace: false)) -> FakeController {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
+        fake.results[.phone] = [.needsYou("")]
+        fake.shortcuts = [shortcut]
+        return fake
+    }
+
+    @Test func fromShortcutsToTheSwitch() async throws {
+        let play = Play(atThePhone(), quick)
+        play.flow.start()
+        #expect(play.isBig)
+        try await wait("small", play) { play.isSmall }
+        play.fake.shortcutWasAdded()
+        try await wait("big again", play) { play.isBig && play.flow.phonePart == .press }
+        try await settles(play)
+        let came = play.window.came
+        play.fake.steps[.phone] = .done
+        try await wait("the switch", play) { play.flow.phonePart == .automate }
+        #expect(play.flow.stars.contains(.phone) && play.isBig && play.window.came > came)
+        try await settles(play)
+        play.fake.lastPhoneAutomation = Date()
+        try await wait("the end", play) { play.flow.page == .finish }
+        try await settles(play)
+        #expect(play.isBig)
+        play.window.close()
+    }
+
+    /// Yawn can't always see that the shortcut was added. Then the star, the next words and the way back come at once.
+    @Test func pressedWhileTheWindowIsStillSmall() async throws {
+        let play = Play(atThePhone(.open(mayReplace: true)), quick)
+        play.flow.start()
+        try await wait("small", play) { play.isSmall }
+        play.fake.steps[.phone] = .done
+        play.fake.lastPhoneAutomation = Date()
+        try await wait("the switch", play) { play.flow.phonePart == .automate && play.isBig }
+        #expect(play.flow.stars.contains(.phone) && !play.flow.movesOn)
+        try await settles(play)
+        #expect(play.isBig && play.flow.phonePart == .automate, "an older Wake Mac doesn't say that it was pressed, and one press never counts twice")
+        play.window.close()
+    }
+
+    @Test func notNowAndTheRedButton() async throws {
+        let play = Play(atThePhone(), quick)
+        play.flow.start()
+        try await wait("small", play) { play.isSmall }
+        play.flow.skip()
+        try await wait("big again", play) { play.isBig && play.flow.page == .finish }
+        try await settles(play)
+        play.window.close()
+
+        let closed = Play(atThePhone(), quick)
+        closed.flow.start()
+        try await wait("small", closed) { closed.isSmall }
+        weak let mover = closed.mover
+        closed.window.close()
+        try await wait("nothing looks for the other app any more") { mover == nil }
+        let came = closed.window.came
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!closed.window.isVisible && closed.window.came == came && closed.flow.sentTo == nil)
+    }
+
+    /// It is in front of everything, so someone may put it into the Dock while the browser downloads.
+    @Test func minimizedWhileItIsSmall() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .notNeeded, .codex: .notNeeded])
+        fake.results = [.claude: [.notNeeded], .codex: [.notNeeded], .phone: [.needsYou("")]]
+        let play = Play(fake, quick)
+        play.flow.start()
+        play.flow.getsAgent()
+        try await wait("small", play) { play.isSmall }
+        play.window.miniaturize(nil)
+        fake.results[.claude] = [.needsYou("")]
+        try await wait("found it", play) { play.flow.sentTo == nil }
+        try await wait("big again", play) { play.isBig && play.window.isVisible }
+        play.window.close()
+    }
+
+    enum Way: CaseIterable { case sent, closed, noAirDrop, next, press, notNow, redButton }
+
+    /// macOS's AirDrop window belongs to Yawn. However that ends, setup is big again, and nothing goes on behind it.
+    @Test(arguments: Way.allCases, [false, true]) func everyWayOutOfAirDrop(way: Way, isInDock: Bool) async throws {
+        let fake = atThePhone(.added)
+        fake.phoneShortcut = .added
+        fake.sendings = way == .sent ? [.sent] : way == .closed ? [.closed] : way == .noAirDrop ? [.notPossible] : []
+        if way == .noAirDrop { fake.shortcuts = [.added, .code] }
+        var pace = quick
+        (pace.look, pace.offer, pace.listen) = (.milliseconds(300), .milliseconds(60), .milliseconds(60))
+        let play = Play(fake, pace)
+        play.flow.start()
+        try await wait("the press", play) { play.flow.phonePart == .press && fake.steps[.phone] == .needsYou("") }
+        try await settles(play)
+        play.flow.sendShortcut()
+        try await wait("small", play) { play.window.frame.width == SmallSetup.width && play.window.collectionBehavior.contains(.canJoinAllSpaces) }
+        #expect(play.window.level == .normal, "macOS's window opens later and has to stay on top")
+        if fake.sendings.isEmpty { try await wait("AirDrop is open", play) { fake.sent == 1 && play.flow.hasNext } }
+        if isInDock { play.window.miniaturize(nil) }
+        switch way {
+        case .sent, .closed, .noAirDrop: break
+        case .next: play.flow.next()
+        case .press: fake.steps[.phone] = .done
+        case .notNow: play.flow.skip()
+        case .redButton: play.window.close()
+        }
+        if way == .redButton {
+            try await wait("over") { fake.sendingsEnded == 1 && play.mover == nil }
+        } else {
+            try await wait("big again", play) { play.isBig && play.window.isVisible && play.flow.sentTo == nil }
+            try await settles(play)
+            #expect(play.isBig && fake.sendingsEnded == ([.sent, .closed, .noAirDrop].contains(way) ? 0 : 1))
+        }
+        #expect(play.flow.phonePart == (way == .noAirDrop ? .code : way == .press ? .automate : [.notNow, .redButton].contains(way) ? .send : .press))
+        if way == .notNow || way == .redButton {
+            var said: [String] = []
+            play.flow.announce = { said.append($0) }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(said.isEmpty && !play.flow.isSlow, "its clocks have stopped")
+        }
+        play.window.close()
+    }
+}
