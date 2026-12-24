@@ -6,7 +6,7 @@ public struct AgentMonitor: AgentMonitoring {
     struct Pace {
         /// Something is working or asking: notice when a command ends or is approved. No event says either.
         var working = 2.0
-        /// Waiting for the user, and the grace period is running.
+        /// Waiting for the user, and the grace period is running. Or an agent without events may be at work.
         var waiting = 15.0
         /// Nothing going on: only an agent without working hooks can start unnoticed, and it must be busy for minutes anyway.
         var idle = 60.0
@@ -140,7 +140,7 @@ private final class Watch: @unchecked Sendable {
         let busy = current.contains { $0.state == .working || $0.runningCommands > 0 || $0.question != nil }
         // An hour is longer than anyone's grace period.
         let waiting = current.contains { clock.now.time - $0.since.timeIntervalSince1970 < 3600 }
-        let next = busy ? pace.working : waiting ? pace.waiting : pace.idle
+        let next = busy ? pace.working : waiting || tracker.isUnsure ? pace.waiting : pace.idle
         timer.schedule(deadline: lastLook + next, leeway: .milliseconds(Int(next * 100)))
     }
 

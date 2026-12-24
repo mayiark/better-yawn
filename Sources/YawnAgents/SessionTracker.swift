@@ -3,7 +3,8 @@ import YawnCore
 
 /// Turns hook events and running processes into sessions. Ages here never count time the Mac was asleep.
 struct SessionTracker {
-    /// Agents measured 0.00-0.11% of a CPU core when idle, and 0.25% or more while an answer streams in.
+    /// Agents measured 0.00-0.11% of a CPU core when idle, and 0.25% or more while an answer streams in. But an open window of
+    /// Claude Code takes 0.35-0.60% once it wrote a file in a git folder or shows the list of chats, see `AgentProcess.drew`.
     var busyAgent = 0.0018
     /// Below this, a command that listens on a port is a server waiting around, not a build or a test run.
     var busyServer = 0.1
@@ -13,6 +14,8 @@ struct SessionTracker {
     var silentAboutInterrupts: Set<AgentKind> = []
     /// Since when each agent's events should arrive. One that starts later and works must send some.
     var expected: [AgentKind: TimeInterval] = [:]
+    /// Whether an agent without events may be at work, so the next look should come soon.
+    private(set) var isUnsure = false
     /// Agents that clearly work and never sent an event.
     private(set) var unheard: Set<AgentKind> = []
     /// The commands of each process without events, by when both started.
@@ -179,6 +182,7 @@ struct SessionTracker {
             }
             sessions.append(session)
         }
+        isUnsure = false
         for agent in AgentKind.allCases {
             // Also when hooks are installed: they may be blocked, or the agent may use another settings folder.
             // A doorman is never at work, and asking for news every 2 seconds is enough to look like it.
@@ -324,7 +328,9 @@ struct SessionTracker {
         guard !processes.isEmpty else { lastBusy[agent] = nil; return nil }
         let commands = processes.reduce(0) { $0 + worthwhile($1, silent: .infinity, unfinishedSince: nil, shared: false).count }
         let busy = processes.contains { one in
-            !drawing.contains(one.pid) && loads[Limit(pid: one.pid, share: busyAgent)]?.above.map { clock.now.awake - $0 >= 180 } ?? false
+            guard !drawing.contains(one.pid), let above = loads[Limit(pid: one.pid, share: busyAgent)]?.above else { return false }
+            isUnsure = true
+            return clock.now.awake - above >= 180
         }
         if commands > 0 || busy { lastBusy[agent] = clock.now }
         guard let last = lastBusy[agent] else { return nil }
@@ -380,6 +386,8 @@ struct SessionTracker {
     private mutating func measure(_ processes: [AgentProcess], _ clock: Clock) {
         now = clock.now.awake
         let commands = processes.flatMap(\.commands)
+        /// Claude Codes that rest, however busy they look. The list of chats draws once a minute, one that works every second.
+        let still = Set(processes.filter { $0.drew.map { clock.now.time - $0 >= 15 } ?? false }.map(\.pid))
         // An agent seen for the first time may have been idle for hours before Yawn was opened. It gets 5 minutes to
         // show that it works, or each start of Yawn would give an old turn another hour.
         let all = processes.map { ($0.pid, $0.cpu, busyAgent, now - patience($0.agent) + 300) }
@@ -393,7 +401,7 @@ struct SessionTracker {
                 let keep = exp(-passed / 60)
                 load.average = load.average * keep + max(0, cpu - load.cpu) / passed * (1 - keep)
                 load.cpu = cpu; load.at = now
-                if load.average > share { load.above = load.above ?? load.at; load.below = nil }
+                if load.average > share, share != busyAgent || !still.contains(pid) { load.above = load.above ?? load.at; load.below = nil }
                 else { load.below = load.below ?? load.at; load.above = nil }
             }
             next[limit] = load

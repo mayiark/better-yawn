@@ -18,6 +18,9 @@ struct AgentProcess: Equatable {
     var started: TimeInterval
     var cpu: TimeInterval = 0
     var commands: [Command] = []
+    /// When Claude Code last drew on its terminal. At work it does so every second, also while the model says nothing.
+    /// Nil if it has none, or only prints its answer at the end.
+    var drew: TimeInterval?
     /// In Terminal, Codex starts a server in the background that does all the work, and the program in the window only shows
     /// it. But a `worker` does its own: Claude Code, the ChatGPT app's Codex, `codex exec` and `codex --no-daemon`.
     /// `claude remote-control` is a `doorman`: it waits for the phone and starts a program of its own for each chat. So does
@@ -41,7 +44,7 @@ enum ProcessSnapshot {
             children[parent, default: []].append(pid)
             if let agent = agent(at: path(of: pid)) {
                 agents.append(AgentProcess(agent: agent, pid: pid, parent: parent, started: started, cpu: cpu(of: pid),
-                                           role: agent == .codex ? codexRole(pid) : claudeRole(pid)))
+                                           drew: agent == .claude ? drew(pid) : nil, role: agent == .codex ? codexRole(pid) : claudeRole(pid)))
             }
         }
         let known = Set(agents.map(\.pid)), now = Clock.read().now.awake
@@ -131,16 +134,31 @@ enum ProcessSnapshot {
     }
 
     /// When it last wrote to the file or terminal its output goes to. Pipes don't say.
-    static func output(_ pid: pid_t) -> TimeInterval? {
-        [1, 2].compactMap { (number: Int32) -> TimeInterval? in
-            var info = vnode_fdinfowithpath()
-            let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
-            guard proc_pidfdinfo(pid, number, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
-            let file = info.pvip.vip_vi.vi_stat
-            let path = withUnsafeBytes(of: info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            // Everybody shares /dev/null, so its time says nothing.
-            return mode_t(file.vst_mode) & S_IFMT == S_IFREG || path.hasPrefix("/dev/ttys") ? TimeInterval(file.vst_mtime) : nil
-        }.max()
+    static func output(_ pid: pid_t) -> TimeInterval? { [1, 2].compactMap { written(pid, $0)?.time }.max() }
+
+    private static func written(_ pid: pid_t, _ number: Int32) -> (time: TimeInterval, toTerminal: Bool)? {
+        var info = vnode_fdinfowithpath()
+        let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        guard proc_pidfdinfo(pid, number, PROC_PIDFDVNODEPATHINFO, &info, size) == size else { return nil }
+        let file = info.pvip.vip_vi.vi_stat
+        let path = withUnsafeBytes(of: info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        // Everybody shares /dev/null, so its time says nothing.
+        let toTerminal = path.hasPrefix("/dev/ttys")
+        return toTerminal || mode_t(file.vst_mode) & S_IFMT == S_IFREG ? (TimeInterval(file.vst_mtime), toTerminal) : nil
+    }
+
+    /// See `AgentProcess.drew`.
+    static func drew(_ pid: pid_t) -> TimeInterval? {
+        guard let last = written(pid, 1), last.toTerminal, withArguments(of: pid, onlyPrints) == false else { return nil }
+        return last.time
+    }
+
+    /// `claude -p`, also as `claude -cp`. If in doubt it does.
+    static func onlyPrints(in block: UnsafeRawBufferPointer) -> Bool {
+        let dash = UInt8(ascii: "-")
+        return hasArgument(in: block) { number, text in
+            number > 0 && text.first == dash && (text.starts(with: "--print".utf8) || text.dropFirst().first != dash && text.contains(UInt8(ascii: "p")))
+        }
     }
 
     /// macOS only gives a program's arguments together with its environment, which may hold passwords. So nothing in there
