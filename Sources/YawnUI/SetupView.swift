@@ -218,7 +218,8 @@ struct SetupView: View {
             }
         } else {
             Screen {
-                title(flow.movesOn && !isAboutSwitch ? PhoneWords.works : PhoneWords.long(flow.phonePart, flow.phoneApp), width: 296)       // the laptop is close
+                title(flow.movesOn && !isAboutSwitch ? PhoneWords.works : PhoneWords.long(flow.phonePart, flow.phoneApp),
+                      width: flow.phonePart == .send ? PhoneWords.wide : 296)       // the laptop is close
                 if flow.phonePart == .automate { text(PhoneWords.automation) }
                 if flow.movesOn, !isAboutSwitch, flow.tapsEachTime { text(PhoneWords.eachTime(flow.phoneApp)) }
                 if let help = flow.help {
@@ -434,6 +435,9 @@ enum PhoneWords {
     static let needs = "Your iPhone needs this Mac’s Apple Account, and Wi-Fi and Bluetooth on."
 
     static let newKey = "Do this if someone else could have your key. The old Wake Mac stops working right away. Delete it, then add the new one. Remove a lost iPhone from your Apple Account first."
+
+    /// Without the laptop there is room for this, so the title doesn't end with "on it" in a line of its own.
+    static let wide = 324.0
 
     static func long(_ part: SetupFlow.PhonePart, _ app: String) -> String {
         switch part {

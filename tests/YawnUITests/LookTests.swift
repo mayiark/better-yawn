@@ -22,6 +22,7 @@ import YawnCore
             Lines.lines(text, .fat(size, 900), NSFont.fatTracking(size) - 0.4, width, keepingNames: true)
         }
         #expect(lines("Click Add Shortcut", 296) == ["Click", "Add Shortcut"])
+        #expect(lines(PhoneWords.long(.send, "Claude"), PhoneWords.wide) == ["Click your iPhone,", "then tap Accept and", "Add Shortcut on it"])
         #expect(lines("Install Claude Code or Codex", 318) == ["Install Claude Code", "or Codex"])
         #expect(lines("Yawn found Claude Code and Codex", 318).count == 2, "but not if that needs a line more")
         #expect(lines("Add Shortcut", 120) == ["Add", "Shortcut"], "or doesn't fit")
