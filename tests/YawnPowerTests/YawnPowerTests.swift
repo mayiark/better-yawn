@@ -1947,13 +1947,18 @@ private extension HelperSleepBlocker {
     #expect(!mac.disabled && !mac.marker && mac.alwaysMarked)
 }
 
+/// Any of its three files, also alone, or nothing could take the rest away.
 @Test func removingOnlyAsksForThePasswordIfTheHelperIsThere() throws {
     let top = NSTemporaryDirectory() + "yawn-test-" + UUID().uuidString
     defer { try? FileManager.default.removeItem(atPath: top) }
     let files = YawnPower.RootFiles(top: top, owner: getuid())
     let blocker = HelperSleepBlocker(installer: AdminInstaller(files: files), link: FakeLink())
     #expect(!blocker.removingNeedsPassword)
-    try FileManager.default.createDirectory(atPath: files.toolsFolder, withIntermediateDirectories: true)
-    FileManager.default.createFile(atPath: files.helper, contents: nil)
-    #expect(blocker.removingNeedsPassword)
+    for path in [files.helper, files.plist, files.marker] {
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: path, contents: nil)
+        #expect(blocker.removingNeedsPassword, "\(path)")
+        unlink(path)
+        #expect(!blocker.removingNeedsPassword)
+    }
 }
