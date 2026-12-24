@@ -148,6 +148,7 @@ import YawnCore
             for _ in 0..<30 { stage.advance(by: 1 / 60); pillows.append(stage.pillow) }
             #expect(StageTests.isSmooth(pillows.map { ($0.left, $0.right) }, asleep: new != .awake), "\(old) \(new)")
             #expect(abs(pillows[1].starTurn - pillows[0].starTurn) < 0.2, "it breathes on from where it was")
+            #expect(zip(pillows, pillows.dropFirst()).allSatisfy { abs($1.squash - $0.squash) < 0.04 }, "\(old) \(new)")
         }
     }
 

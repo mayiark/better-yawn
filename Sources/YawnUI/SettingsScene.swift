@@ -73,7 +73,7 @@ struct SettingsScene: View {
     }
 
     private enum Part: Int, CaseIterable {
-        case y, tilt, left, right, squash, lookX, lookY, shut, away, cry, sobs, star, starTurn
+        case y, tilt, left, right, squash, sunk, lookX, lookY, shut, away, cry, sobs, star, starTurn
         case battery, level, clock, pie, drop1, drop2, drop3, phone
     }
 
@@ -201,7 +201,7 @@ struct SettingsScene: View {
         let open = mood == .awake ? 1.0 : 0
         go(.left, open); go(.right, open)
         go(.tilt, mood == .awake ? -3 : isCrying && !isWaiting ? 0 : 4)
-        go(.star, mood == .off ? 0.86 : 1)
+        go(.star, mood == .off ? 0.86 : 1); go(.sunk, mood == .off ? 0.05 : 0)
         go(.shut, isCrying ? 1 : 0); go(.away, isWaiting ? 1 : 0)
         go(.cry, isCrying ? 1 : 0); go(.sobs, !isCrying ? 0 : mood == .sad || isWaiting ? 0.5 : 1)
         var battery = 0.0, face = 0.0, drops = 0, phone = 0.0
@@ -279,7 +279,7 @@ struct SettingsScene: View {
         pillow.tilt = self[.tilt] + 0.7 * sin(Double.pi * tears.time / 3.4) * sobs
         pillow.left = self[.left] * blink
         pillow.right = self[.right] * blink
-        pillow.squash = self[.squash] * 0.5 - breath * 0.012 + (mood == .off ? 0.05 : 0) - 0.022 * Tears.sob(at: tears.time) * sobs
+        pillow.squash = self[.squash] * 0.5 - breath * 0.012 + self[.sunk] - 0.022 * Tears.sob(at: tears.time) * sobs
         pillow.star = dark ? Brand.yellow : Brand.pink
         pillow.starScale = self[.star]
         pillow.starTurn = self[.starTurn] + breath * 4 + 3 * Tears.sob(at: tears.time - 0.5) * sobs
