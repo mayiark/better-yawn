@@ -581,6 +581,15 @@ private final class Setup {
         try await s.events.connected(2)
     }
 
+    @Test func aRelayThatHadTooMuchIsLeftForAWhile() async throws {
+        let s = try Setup()
+        try await s.connect()
+        s.relay.push(opcode: 8, [0x0f, 0xa8])  // 4008, "too many messages"
+        try await s.logged("not connected: noisy")
+        try await s.pretendSleep(20)
+        try await s.events.expect(states: [false, true, false])
+    }
+
     /// Rare enough to stay under any limit per minute, but each would wake a closed Mac.
     @Test(arguments: ["junk", "unasked pong", "unfinished message", "unfinished frame", "control frame"]) func rareJunkIsNotEndless(kind: String) async throws {
         let s = try Setup()
