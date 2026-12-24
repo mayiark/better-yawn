@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import YawnCore
 @testable import YawnAgents
@@ -58,6 +59,25 @@ private func question(_ events: [(String, Double)], commandAt: Double? = nil) ->
         return [AgentProcess(agent: .claude, pid: 7, started: 1, commands: approved ? [.init(pid: 9, started: now.now.awake + 0.5, cpu: 0, listens: false)] : [])]
     })
     for await list in monitor.sessions() where list.first?.runningCommands == 1 { break }
+}
+
+/// Before a closed Mac may sleep. No event says that this command began, and the next look would only come after hours.
+@Test(.timeLimit(.minutes(5))) func aLookFindsWhatNoEventSaid() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID())"), began = OSAllocatedUnfairLock(initialState: false)
+    let paths = AgentPaths(claude: folder, codex: folder, yawn: folder), now = Clock.read()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: paths.events, withIntermediateDirectories: true)
+    let event = AgentEvent(agent: .claude, session: "s", event: "Stop", time: now.now.time, total: now.now.total, awake: now.now.awake, boot: now.boot, pid: 7, started: 1)
+    try JSONEncoder().encode(event).write(to: paths.events.appending(path: "claude_s_Stop.json"))
+    let monitor = AgentMonitor(paths: paths, pace: .init(working: 9999, waiting: 9999, idle: 9999), hooksWork: { _ in true }, processes: {
+        [AgentProcess(agent: .claude, pid: 7, started: 1, commands: began.withLock { $0 } ? [.init(pid: 9, started: now.now.awake, cpu: 0, listens: false)] : [])]
+    })
+    #expect(await monitor.look() == nil, "nobody listens yet")
+    var updates = monitor.sessions().makeAsyncIterator()
+    #expect(await updates.next()?.first?.isBusy == false)
+    began.withLock { $0 = true }
+    #expect(await monitor.look()?.first?.isBusy == true)
+    #expect(await updates.next()?.first?.isBusy == true, "those who listen hear of it too")
 }
 
 /// While it is listed, Yawn looks every 2 seconds and so notices the answer.

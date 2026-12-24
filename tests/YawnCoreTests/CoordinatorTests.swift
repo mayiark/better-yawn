@@ -97,6 +97,9 @@ private final class FakeClock: TimeKeeping, @unchecked Sendable {
 private struct FakeAgents: AgentMonitoring {
     let input = Feed<[AgentSession]>()
     func sessions() -> AsyncStream<[AgentSession]> { input.stream }
+    /// What a look does and finds, if anything.
+    let looks = OSAllocatedUnfairLock<(@Sendable () async -> [AgentSession]?)?>(initialState: nil)
+    func look() async -> [AgentSession]? { await looks.withLock { $0 }?() }
 }
 private struct FakeSensors: MacSensing {
     let input = Feed<MacState>()
@@ -534,9 +537,9 @@ private struct FakeSensors: MacSensing {
         w.blocker.calls = []
         w.clock.nap(asleep)
         await w.settle()
+        #expect(w.blocker.calls.contains(.block) == (asleep < 60))
         if asleep > 60 { await w.wait(5) }
         #expect(press.reply?.awake == (asleep < 60))
-        #expect(w.blocker.calls.contains(.block) == (asleep < 60))
         if asleep < 60 { #expect(await Press(w).reply?.awake == true, "pressed again after the wake") }
     }
 
@@ -703,6 +706,40 @@ private struct FakeSensors: MacSensing {
         Task { await w.yawn.stop() }
         await w.settle()        // no time passes
         #expect(w.blocker.count(.release) == 1)
+    }
+
+    /// On a busy Mac the news of the agents can be many seconds late. So only a look that begins after the wait counts.
+    @Test(arguments: [false, true]) func aClosedMacIsHeldUntilSomebodyHasLookedAgain(goesOn: Bool) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        let session = AgentSession(id: "a", agent: .claude, state: .working, since: w.clock.now)
+        w.agents.looks.withLock { $0 = { [clock = w.clock] in try? await clock.sleep(20); return goesOn ? [session] : [] } }
+        await w.agent(nil)
+        for _ in 1...24 { await w.wait(1) }
+        #expect(w.blocker.count(.release) == 0 && w.blocker.count(.block) >= 20, "and the hold is renewed meanwhile")
+        await w.wait(1)
+        #expect(w.blocker.count(.release) == (goesOn ? 0 : 1) && w.blocker.count(.sleep) == (goesOn ? 0 : 1))
+        #expect((w.yawn.status.decision == .hold(.agentsWorking)) == goesOn)
+    }
+
+    /// A look that never ends must not keep the Mac awake in a bag. Heat, the battery and quitting don't wait for it at all.
+    @Test(arguments: ["hangs", "heat", "battery", "quits"]) func aLookThatHangsDoesNotKeepTheMacAwake(what: String) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.agents.looks.withLock { $0 = { [clock = w.clock] in try? await clock.sleep(100_000); return nil } }
+        await w.agent(nil)
+        for _ in 1...10 { await w.wait(1) }
+        #expect(w.blocker.count(.release) == 0)
+        switch what {
+        case "heat": w.change { $0.heat = .critical }; await w.settle(); await w.wait(1)
+        case "battery": w.change { $0.onBattery = true; $0.batteryPercent = 5 }; await w.settle(); await w.wait(1)
+        case "quits": Task { await w.yawn.stop() }; await w.settle()
+        default:
+            for _ in 1...54 { await w.wait(1) }
+            #expect(w.blocker.count(.release) == 0)
+            for _ in 1...2 { await w.wait(1) }
+        }
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep] && w.blocker.count(.release) == 1)
     }
 
     /// Without an iPhone, a limit and what the user chose let it sleep at once.
@@ -1374,7 +1411,7 @@ private struct FakeSensors: MacSensing {
         w.blocker.calls = []
         w.clock.nap(3600)       // the Mac slept anyway, and woke long after the grace period
         await w.settle(); await w.wait(5)
-        #expect(w.blocker.calls == [.release, .sleep])
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep])
     }
 
     @Test func aPressStillWorksAfterTheClockWasSetBack() async {
@@ -2361,7 +2398,7 @@ private extension World {
         w.blocker.calls = []
         w.yawn.skipPlannedRuns()
         await w.settle(); await w.wait(5)
-        #expect(!w.holds && w.blocker.calls == [.release, .sleep])
+        #expect(!w.holds && w.blocker.calls.suffix(2) == [.release, .sleep])
     }
 
     /// With a display connected people work with the lid closed.

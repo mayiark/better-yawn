@@ -31,6 +31,12 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
 public protocol AgentMonitoring: Sendable {
     /// While an agent is working, repeats the list at least once a minute, as a sign of life.
     func sessions() -> AsyncStream<[AgentSession]>
+    /// Looks now, from the beginning. Nil if there is nothing to add to `sessions`.
+    func look() async -> [AgentSession]?
+}
+
+extension AgentMonitoring {
+    public func look() async -> [AgentSession]? { nil }
 }
 
 extension AgentSession {

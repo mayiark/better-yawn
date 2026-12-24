@@ -635,7 +635,10 @@ public struct SystemClock: TimeKeeping {
         // Meanwhile an agent may go on: sometimes one thing has ended, and the next only begins a moment later.
         if wasOnline || status.decision == .allowSleep(.agentsDone), mac?.lidClosedSince != nil, releaseFailures == 0, !quitting {
             if wasOnline { phone.check() }
-            let check = Task { _ = try? await clock.sleep(Self.timeToCheckPhone) }
+            let check = Task {
+                _ = try? await clock.sleep(Self.timeToCheckPhone)
+                if !Task.isCancelled { await lookAgain() }
+            }
             phoneCheck = check
             await check.value
             phoneCheck = nil
@@ -670,6 +673,19 @@ public struct SystemClock: TimeKeeping {
         // The iPhone or an agent may have asked for the Mac during the release.
         if refresh().isHold { changed = true; return }
         fallAsleep(failure: failure)
+    }
+
+    /// Waits until somebody has looked at the agents once more. On a busy Mac the news can be many seconds late, so time
+    /// alone says nothing. A look that hangs must not keep a Mac awake in a bag, and a limit doesn't wait for it.
+    private func lookAgain() async {
+        let wait = Task {
+            for _ in 1...60 where status.decision == .allowSleep(.agentsDone) {
+                try? await blocker.hold(until: limits.heatLimit)
+                try await clock.sleep(1)
+            }
+        }
+        Task { if let new = await agents.look() { agentsChanged(to: new) }; wait.cancel() }
+        await withTaskCancellationHandler { _ = try? await wait.value } onCancel: { wait.cancel() }
     }
 
     private var awake: Double { clock.steady - clock.timeAsleep }

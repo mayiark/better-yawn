@@ -1,4 +1,5 @@
 import Foundation
+import os
 import YawnCore
 
 public struct AgentMonitor: AgentMonitoring {
@@ -18,6 +19,7 @@ public struct AgentMonitor: AgentMonitoring {
         var hour = 3600.0
     }
 
+    private let watching = OSAllocatedUnfairLock<Watch?>(initialState: nil)
     fileprivate let paths: AgentPaths
     fileprivate let pace: Pace
     fileprivate let processes: @Sendable () -> [AgentProcess]
@@ -56,10 +58,13 @@ public struct AgentMonitor: AgentMonitoring {
     public func sessions() -> AsyncStream<[AgentSession]> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let watch = Watch(self) { continuation.yield($0) }
+            watching.withLock { $0 = watch }
             continuation.onTermination = { _ in watch.stop() }
             watch.start()
         }
     }
+
+    public func look() async -> [AgentSession]? { await watching.withLock { $0 }?.lookNow() }
 }
 
 /// Looks when the events folder changes, and now and then in between. Everything runs on `queue`.
@@ -98,6 +103,13 @@ private final class Watch: @unchecked Sendable {
             timer.cancel()
             folders.values.forEach { $0.source.cancel() }
             folders = [:]
+        }
+    }
+
+    /// Ahead of other work: with an agent that uses the whole Mac, a look can otherwise be many seconds late.
+    func lookNow() async -> [AgentSession]? {
+        await withCheckedContinuation { done in
+            queue.async(qos: .userInitiated, flags: .enforceQoS) { self.look(); done.resume(returning: self.stopped ? nil : self.previous) }
         }
     }
 
