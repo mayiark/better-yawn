@@ -88,6 +88,9 @@ test("messages are limited to 6 a minute and 60 an hour", async () => {
 test("a missing or silent Mac gives a clear error", async () => {
   assert.equal((await relay({ connected: false }).post()).body.error, "mac_not_connected");
   assert.equal((await relay({ answer: false }).post()).body.error, "mac_timeout");
+  const r = relay();
+  r.core.p.send = () => false;      // it went away just now
+  assert.equal((await r.post()).body.error, "mac_not_connected");
 });
 test("the Mac refuses bad keys, repeats and old messages", async () => {
   const now = 1_800_000_000_000;
