@@ -347,10 +347,15 @@ extension PopUpKeeper {
 
     // MARK: Pop-up
 
-    private func followPopUp() {
+    /// Call once. It goes on by itself, and a second one would say every pop-up twice.
+    func followPopUp() {
         withObservationTracking { _ = keeper?.popUp } onChange: { [weak self] in
             Task { @MainActor in self?.followPopUp() }
         }
+        showPopUp()
+    }
+
+    private func showPopUp() {
         keeper?.follow(isAsking: isAsking, menu: stage.isMenu ? stage.card?.words.title ?? "" : nil, waiting: controller?.status.waiting,
                        show: { show(.ask(ask($0))) }, hide: { if case .ask = stage.content { stage.hide() } })
     }
@@ -401,7 +406,7 @@ extension PopUpKeeper {
         if inWindow { await makeRoom(time) } else { isHere = await lookAway() }
         let result = await work()
         questions -= 1
-        if isHere, hangs { lookBack(happy: worked(result)) } else if !isAsking, keeper?.popUp != nil { followPopUp() }
+        if isHere, hangs { lookBack(happy: worked(result)) } else if !isAsking, keeper?.popUp != nil { showPopUp() }
         return result
     }
 
@@ -431,7 +436,7 @@ extension PopUpKeeper {
         stage.after(happy ? 1.1 : 0.6) { [weak self] in
             guard let self else { return }
             looksBack = false
-            if keeper?.popUp != nil { followPopUp() } else { stage.hide() }
+            if keeper?.popUp != nil { showPopUp() } else { stage.hide() }
         }
     }
 
@@ -498,7 +503,7 @@ extension PopUpKeeper {
     private func takeDown() {
         drop()
         IconMotion.shared.isShowingWink = false
-        if !isAsking, keeper?.popUp != nil { followPopUp() }     // something new came while it was leaving
+        if !isAsking, keeper?.popUp != nil { showPopUp() }     // something new came while it was leaving
     }
 
     private func drop() {

@@ -346,4 +346,29 @@ import YawnCore
         if case .ask = top.stage.content {} else { Issue.record("it asks") }
         keeper.stop()
     }
+
+    /// However often the pillow has looked away before.
+    @Test func voiceOverHearsEachPopUpOnce() async throws {
+        let place = try await Place(nil), keeper = place.keeper
+        func next(_ session: String) async {
+            place.session = session
+            for _ in 0..<200 where keeper.popUp == nil { try? await Task.sleep(for: .milliseconds(5)); place.pass(1) }
+            #expect(keeper.popUp != nil)
+        }
+        var said: [String] = []
+        top.say = { said.append($0) }
+        top.controller = FakeController()
+        top.keeper = keeper
+        top.followPopUp()
+        for session in ["b", "c", "d"] {
+            await top.whileLookingAway(inWindow: true, worked: { $0 }) { await next(session); return true }
+        }
+        said = []
+        keeper.close()
+        await next("e")
+        try await wait("says it") { !said.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(said.count == 1)
+        keeper.stop()
+    }
 }
