@@ -22,7 +22,12 @@ import YawnCore
     /// Where the icon is on the screen. Nil before it is there, or if there is no room for it in the menu bar.
     static var iconFrame: NSRect? { hanger.icon?.frame }
 
-    static func openMenu() { hanger.openMenu() }
+    /// At the end of setup, nobody clicked the icon.
+    static func openMenu() { hanger.openMenu(byItself: true) }
+
+    /// Someone who is already typing in another app must not lose the next letters to a menu that opens by itself. A click
+    /// still works in it. With VoiceOver it's only of use with the keyboard.
+    static func takesKeyboard(byItself: Bool, yawnIsActive: Bool, voiceOver: Bool) -> Bool { !byItself || yawnIsActive || voiceOver }
 
     /// Yawn shuts its eyes and turns away, then `work` may open macOS's password window. After that it looks back.
     /// Only one pillow does that. `inWindow` is for a window that the user can see and whose own pillow looks away meanwhile.
@@ -234,7 +239,7 @@ extension PopUpKeeper {
         openMenu(on: isClick ? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } : nil)
     }
 
-    func openMenu(on screen: NSScreen? = nil) {
+    func openMenu(on screen: NSScreen? = nil, byItself: Bool = false) {
         guard let controller, !stage.isMenu, !isAsking else { return }
         // A pop-up on this screen turns into the menu. One on another screen can't.
         if let panel, let screen, panel.screen != screen { drop() }
@@ -242,7 +247,7 @@ extension PopUpKeeper {
         stage.show(.menu(card(controller)))
         keeper?.close()
         panel.isMenu = true
-        panel.makeKeyAndOrderFront(nil)
+        if YawnPopUp.takesKeyboard(byItself: byItself, yawnIsActive: NSApp.isActive, voiceOver: stage.staysOpen) { panel.makeKeyAndOrderFront(nil) }
         watchOutside()
     }
 
@@ -352,13 +357,13 @@ extension PopUpKeeper {
     }
 
     func hello() {
-        guard !stage.isOpen, !isAsking else { return openMenu() }
+        guard !stage.isOpen, !isAsking else { return openMenu(byItself: true) }
         IconMotion.shared.isShowingWink = true
         show(.hello)
         stage.after(1.6) { [weak self] in
             guard let self, stage.content == .hello else { return }
             IconMotion.shared.isShowingWink = false
-            openMenu()
+            openMenu(byItself: true)
         }
     }
 

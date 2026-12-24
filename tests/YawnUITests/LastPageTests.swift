@@ -214,6 +214,14 @@ import YawnCore
         #expect(YawnWindows.goodbye(.notAllowed, still: false) == .close && YawnWindows.goodbye(.notAllowed, still: true) == .close)
     }
 
+    /// The menu opens more than two seconds after Done. By then someone may be typing in another app.
+    @Test func theLastMenuLeavesTheKeyboardWhereItIs() {
+        #expect(!YawnPopUp.takesKeyboard(byItself: true, yawnIsActive: false, voiceOver: false))
+        #expect(YawnPopUp.takesKeyboard(byItself: true, yawnIsActive: true, voiceOver: false), "nobody else has it")
+        #expect(YawnPopUp.takesKeyboard(byItself: true, yawnIsActive: false, voiceOver: true))
+        #expect(YawnPopUp.takesKeyboard(byItself: false, yawnIsActive: false, voiceOver: false), "someone clicked the icon")
+    }
+
     /// Return presses the black button, and the other one is there for Tab.
     @Test func theKeyboardWorks() throws {
         var closed = 0
