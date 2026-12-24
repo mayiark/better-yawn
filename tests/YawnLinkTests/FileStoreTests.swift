@@ -26,6 +26,7 @@ import Testing
         #expect(try store().load() == secrets)
         #expect(try mode(file) == 0o600 && mode(folder) == 0o700)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [FileStore.name])
+        try Data("half".utf8).write(to: folder.appending(path: PrivateFile.unfinished(FileStore.name)))     // stopped while saving
         try store().delete()
         try store().delete()
         #expect(try store().load() == nil && FileManager.default.contentsOfDirectory(atPath: folder.path) == [])
