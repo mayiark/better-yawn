@@ -1521,7 +1521,10 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     #expect(throws: InstanceLock.Problem.alreadyRunning) { try InstanceLock(folder: folder) }
     withExtendedLifetime(first) {}
     first = nil
-    _ = try InstanceLock(folder: folder)
+    var next = try? InstanceLock(folder: folder)
+    // Another test may start a program right now, and until that begins, it has the lock too.
+    for _ in 0..<200 where next == nil { usleep(5000); next = try? InstanceLock(folder: folder) }
+    #expect(next != nil)
 }
 
 @Test func aFolderThatCannotBeUsedIsNotAnotherYawn() throws {
