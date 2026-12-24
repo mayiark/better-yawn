@@ -351,7 +351,7 @@ struct SessionTracker {
     /// chats are often in one process, so there many commands over half an hour are enough too.
     private mutating func lookForSilentWork(_ agent: AgentKind, _ processes: [AgentProcess]) {
         guard let expected = expected[agent] else { silentWork[agent] = nil; unheard.remove(agent); return }
-        for process in processes where process.started > expected + 60 && loads[Limit(pid: process.pid, share: busyAgent)]?.above != nil {
+        for process in processes where !process.hasOwnSettings && process.started > expected + 60 && loads[Limit(pid: process.pid, share: busyAgent)]?.above != nil {
             silentWork[agent, default: [:]][process.started, default: []].formUnion(process.commands.map(\.started))
         }
         let work = silentWork[agent, default: [:]].filter { $0.key > expected + 60 }.values     // the agent may have been updated since

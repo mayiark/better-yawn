@@ -41,6 +41,20 @@ import Testing
         #expect(!isRC(block(count: 1, ["claude", "rc"])) && !isRC(block(count: 2, ["claude", "--yes", "rc"])), "not an argument")
     }
 
+    /// These leave out the user's settings, so that no event comes from them (tried with Claude Code 2.1.355).
+    @Test func settingsOfItsOwn() {
+        func hasOwn(_ path: String, _ texts: [String]) -> Bool {
+            block(count: Int32(texts.count), texts + ["--bare", "--setting-sources="]).withUnsafeBytes { ProcessSnapshot.hasOwnSettings(path, in: $0) }
+        }
+        for own in [["--bare"], ["--safe-mode"], ["--setting-sources="], ["--setting-sources", ""], ["--setting-sources=project,local", "-p"], ["-p", "--setting-sources", "project"]] {
+            #expect(hasOwn("/x/claude", ["claude"] + own), "\(own)")
+        }
+        for usual in [[], ["-p", "what does --bare do"], ["--setting-sources=user"], ["--setting-sources", "user,project,local"], ["--setting-sources"]] {
+            #expect(!hasOwn("/x/claude", ["claude"] + usual), "\(usual)")
+        }
+        #expect(hasOwn("/x/Developer/Xcode/CodingAssistant/Agents/codex", ["codex"]))
+    }
+
     @Test func onlyThePathIsRead() {
         func path(_ bytes: [UInt8]) -> String { bytes.withUnsafeBytes { ProcessSnapshot.path(in: $0) } }
         #expect(path(block(count: 1, path: "/x/claude", ["claude", "PASSWORD=secret"])) == "/x/claude")

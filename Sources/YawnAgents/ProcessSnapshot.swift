@@ -30,6 +30,8 @@ struct AgentProcess: Equatable {
     /// ChatGPT also works in the cloud, and has a `hand` here that runs its commands. No events come from that.
     enum Role { case worker, server, window, doorman, hand }
     var role = Role.worker
+    /// Whether it doesn't use the user's settings. Then it tells nothing, however well Yawn is connected.
+    var hasOwnSettings = false
 }
 
 enum ProcessSnapshot {
@@ -43,9 +45,11 @@ enum ProcessSnapshot {
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == getuid() else { continue }
             let started = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6, parent = pid_t(info.pbi_ppid)
             children[parent, default: []].append(pid)
-            if let agent = agent(at: path(of: pid)) {
+            let path = path(of: pid)
+            if let agent = agent(at: path) {
                 agents.append(AgentProcess(agent: agent, pid: pid, parent: parent, started: started, cpu: cpu(of: pid),
-                                           drew: agent == .claude ? drew(pid) : nil, role: agent == .codex ? codexRole(pid) : claudeRole(pid)))
+                                           drew: agent == .claude ? drew(pid) : nil, role: agent == .codex ? codexRole(pid) : claudeRole(pid),
+                                           hasOwnSettings: withArguments(of: pid) { hasOwnSettings(path, in: $0) } ?? false))
             }
         }
         let known = Set(agents.map(\.pid)), now = Clock.read().now.awake
@@ -95,6 +99,18 @@ enum ProcessSnapshot {
         withArguments(of: pid) { block in
             isCommand(["remote-control", "rc", "remote", "sync", "bridge", "daemon", "agents"], in: block) ? .doorman : .worker
         } ?? .worker
+    }
+
+    /// Xcode keeps both agents in its own folder, and gives each another one for its settings. Other programs, and scripts,
+    /// tell Claude Code to leave the user's settings out.
+    static func hasOwnSettings(_ path: String, in block: UnsafeRawBufferPointer) -> Bool {
+        var next = false        // `--setting-sources user` and `--setting-sources=user` are the same
+        return path.contains("/Xcode/") || hasArgument(in: block) { _, one in
+            let name = "--setting-sources", value = next ? one[...] : one.starts(with: (name + "=").utf8) ? one.dropFirst(name.utf8.count + 1) : nil
+            next = one.elementsEqual(name.utf8)
+            return ["--bare", "--safe-mode"].contains { one.elementsEqual($0.utf8) }
+                || value.map { !$0.split(separator: UInt8(ascii: ",")).contains { $0.elementsEqual("user".utf8) } } ?? false
+        }
     }
 
     /// `withEnded` adds the children it waited for until they ended.

@@ -38,7 +38,7 @@ private func event(_ name: String, _ seconds: Double) -> AgentEvent {
         ("remote-control", AgentProcess.Role.doorman), ("remote-control --spawn=same-dir", .doorman), ("rc", .doorman),
         ("daemon run --origin transient", .doorman), ("agents", .doorman), ("attach x", .worker),
         ("--dangerously-skip-permissions agents", .doorman), ("--model opus remote-control", .doorman), ("--model opus fix agents", .worker),
-        ("--remote-control", .worker), ("--rc", .worker), ("--print --sdk-url x", .worker), ("fix remote-control", .worker), ("", .worker),
+        ("--remote-control", .worker), ("--rc", .worker), ("--print --sdk-url x", .worker), ("fix remote-control", .worker), ("", .worker), ("--bare fix", .worker),
     ]) func tellsThemApart(arguments: String, role: AgentProcess.Role) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())"), run = Process()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -51,6 +51,6 @@ private func event(_ name: String, _ seconds: Double) -> AgentEvent {
         kill(run.processIdentifier, SIGSTOP)                                                // or it would end after 2 seconds
         let found = ProcessSnapshot.now().first { $0.pid == run.processIdentifier }
         kill(run.processIdentifier, SIGKILL); run.waitUntilExit()
-        #expect(found?.role == role)
+        #expect(found?.role == role && found?.hasOwnSettings == arguments.hasPrefix("--bare"))
     }
 }

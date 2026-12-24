@@ -9,12 +9,12 @@ import YawnCore
 
     /// An agent that is busy and runs a command of 20 s every minute, for a number of commands. The Mac started 1000 s before.
     private struct Agent {
-        var pid: pid_t, starts: Double, commands = 5, cpu = 0.02, parent: pid_t = 0, says = false, role = AgentProcess.Role.worker
+        var pid: pid_t, starts: Double, commands = 5, cpu = 0.02, parent: pid_t = 0, says = false, role = AgentProcess.Role.worker, own = false
         func at(_ t: Double, _ kind: AgentKind) -> AgentProcess? {
             guard t >= starts else { return nil }
             let since = t - starts, number = Int(since / 60), runs = number >= 1 && number <= commands && since.truncatingRemainder(dividingBy: 60) < 20
             return AgentProcess(agent: kind, pid: pid, parent: parent, started: boot + starts, cpu: min(since, Double(commands + 1) * 60) * cpu,
-                                commands: runs ? [.init(pid: pid * 100 + pid_t(number), started: 1000 + starts + Double(number) * 60, cpu: 0, listens: false)] : [], role: role)
+                                commands: runs ? [.init(pid: pid * 100 + pid_t(number), started: 1000 + starts + Double(number) * 60, cpu: 0, listens: false)] : [], role: role, hasOwnSettings: own)
         }
     }
 
@@ -62,6 +62,8 @@ import YawnCore
         #expect(!isUnheard(one, Agent(pid: 2, starts: 300, commands: 0)), "somebody is typing")
         #expect(!isUnheard(one, Agent(pid: 2, starts: 300, parent: 1)), "one started the other")
         #expect(!isUnheard(one, Agent(pid: 2, starts: 300, says: true)))
+        #expect(!isUnheard(one, Agent(pid: 2, starts: 300, own: true)), "another program started it, without the user's settings")
+        #expect(!isUnheard(Agent(pid: 1, starts: 100, commands: 40, own: true), kind: .codex, for: 2700))
     }
 
     private struct Place {
