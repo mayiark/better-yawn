@@ -791,6 +791,7 @@ extension SessionTracker {
         let e = AgentEvent(agent: .codex, session: "s", event: "Stop", time: now.now.time, total: now.now.total, awake: now.now.awake, boot: now.boot)
         try JSONEncoder().encode(e).write(to: box.paths.events.appending(path: "s_Stop.json"), options: .atomic)
         #expect(await updates.next()?.map(\.agent) == [.codex])
+        #expect(Clock.read().now.awake - now.now.awake < 25, "the next look by itself would find it too")
     }
 
     /// While somebody saves Claude Code's settings, or writes a mistake into them, Yawn can't read them. The agent goes on
