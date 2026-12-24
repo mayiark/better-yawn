@@ -295,6 +295,8 @@ struct SessionTracker {
                 guard working != false else { break }
                 set(false, e); answered()
                 if e.event != "IdleReminder" { now.questions[e.event == "RequestReminder" ? "?" : by] = e.moment }
+            // 3 minutes after the user looked away, Claude writes a short summary of the chat. That ends like a subagent, but none is left.
+            case "SubagentStop" where working == false && turnOver && now.tasks == 0: break
             case "SubagentStop", "Stop", "StopFailure":
                 if e.by != nil, working != nil {
                     // It worked until now, but its own events are gone. What is left may be an old reminder of its question.

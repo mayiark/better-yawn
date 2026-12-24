@@ -109,6 +109,12 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(slept.first.map { abs($0 - 640 - Self.grace) <= 4 } ?? false)
     }
 
+    /// Once the user looks away, Claude writes a short summary for later. It isn't a reply.
+    @Test mutating func aSummaryStartsNoNewWait() {
+        let events = [event("UserPromptSubmit", 0, .claude), event("Stop", 10, .claude, shells: 0, tasks: 0), event("SubagentStop", 190, .claude, shells: 0, tasks: 0, by: "one")]
+        #expect(asleep(until: 1500, events).first.map { abs($0 - 10 - Self.grace) <= 4 } ?? false)
+    }
+
     /// The reply came long after the command.
     @Test(arguments: AgentKind.allCases) mutating func notFromACommandThatEndedBeforeTheReply(agent: AgentKind) {
         let events = [event("UserPromptSubmit", 0, agent), event("PostToolBatch", 60, agent), event("Stop", 700, agent)]
