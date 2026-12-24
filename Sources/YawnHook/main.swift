@@ -179,8 +179,10 @@ if let tasks = hook["background_tasks"] as? [[String: Any]], let chat = hook["tr
     if !subagents.isEmpty { saved["subagents"] = Array(subagents.prefix(50)); saved["chat"] = String(chat.dropLast(6)) }
 }
 
+/// How the names of this chat's files begin.
+let prefix = "\(agent)_\(session)_"
 /// What the chat's last event of a kind left.
-func before(_ event: String) -> [String: Any]? { parse((try? Data(contentsOf: folder.appending(path: "\(agent)_\(session)_\(event).json"))) ?? Data()) }
+func before(_ event: String) -> [String: Any]? { parse((try? Data(contentsOf: folder.appending(path: "\(prefix)\(event).json"))) ?? Data()) }
 /// When the last of these events was, in seconds awake.
 func last(_ events: String...) -> Double { events.compactMap { before($0)?["awake"] as? Double }.max() ?? 0 }
 // The news that a subagent or a command is done starts a turn. At a used-up limit that one is refused at once, and no event says
@@ -199,17 +201,17 @@ if event == "SessionEnd" {
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
     // A chat that was only opened and closed again did nothing, so there is nothing new to wait for. Codex also ends one half
     // an hour after somebody looked at it. If it ended before, the wait of that time goes on.
-    let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [], ending = "\(agent)_\(session)_SessionEnd.json"
-    if !files.contains(where: { $0.hasPrefix("\(agent)_\(session)_") && $0 != ending }) {
-        let before = parse((try? Data(contentsOf: folder.appending(path: ending))) ?? Data())
-        if before?["byHand"] as? Bool == false, before?["boot"] as? String == bootID(), let ended = before?["awake"] as? Double, ended < awake {
-            saved["idle"] = awake - ended + (before?["idle"] as? Double ?? 0)
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    if !files.contains(where: { $0.hasPrefix(prefix) && $0 != "\(prefix)SessionEnd.json" }) {
+        let earlier = before("SessionEnd")
+        if earlier?["byHand"] as? Bool == false, earlier?["boot"] as? String == bootID(), let ended = earlier?["awake"] as? Double, ended < awake {
+            saved["idle"] = awake - ended + (earlier?["idle"] as? Double ?? 0)
         } else { saved["byHand"] = true }
     }
 }
 
 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-let prefix = "\(agent)_\(session)_", name = "\(prefix)\(event)\(own).json"
+let name = "\(prefix)\(event)\(own).json"
 let temporary = folder.appending(path: ".\(getpid()).tmp").path
 if let data = try? JSONSerialization.data(withJSONObject: saved) {
     let written = FileManager.default.createFile(atPath: temporary, contents: data, attributes: [.posixPermissions: 0o600])
