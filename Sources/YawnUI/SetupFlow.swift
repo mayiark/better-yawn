@@ -135,6 +135,7 @@ import YawnCore
         self.controller = controller
         self.pace = pace
         self.page = page
+        watch()     // Yawn may be removed before setup begins
     }
 
     // MARK: - What the screens show
@@ -243,10 +244,9 @@ import YawnCore
 
     /// Goes to the first page that isn't done, or to `page`.
     func start(at page: Page? = nil) {
-        closed = false
-        if isPhoneAgain { watch(); return go(to: isDone(.keepAwake) ? .phone : .password) }
+        if closed { closed = false; watch() }
+        if isPhoneAgain { return go(to: isDone(.keepAwake) ? .phone : .password) }
         for page in [Page.password, .agents, .phone] where !isMissing(page) { stars.insert(page) }
-        watch()
         if let page { go(to: page) } else { goOn(to: next(after: .welcome)) }
         // macOS still asks, from before this window was closed or from the menu.
         if self.page == .password, controller.steps[.keepAwake] == .working { enterPassword() }

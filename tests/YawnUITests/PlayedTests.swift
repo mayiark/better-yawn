@@ -219,6 +219,17 @@ import YawnCore
         try await wait("setup is gone", play) { !play.window.isVisible }
     }
 
+    /// Someone reads the first page and decides against it. Nothing of setup may stay beside the last page.
+    @Test func yawnIsRemovedBeforeSetupBegan() async throws {
+        let play = Play(FakeController(steps: [:]), quick)
+        #expect(play.flow.page == .welcome && play.window.isVisible)
+        play.fake.removal = .running
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(play.window.isVisible, "the user may still say no")
+        play.fake.removal = .done("Something")
+        try await wait("setup is gone", play) { !play.window.isVisible }
+    }
+
     // MARK: - The password
 
     /// macOS asks a moment after a window came to the front, or while the small one is in front of everything. None of Yawn's
