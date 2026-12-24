@@ -79,6 +79,38 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
         #expect(left == [])
     }
 
+    /// The one for AirDrop. Shortcuts on this Mac has nothing to do with it.
+    @Test func itMakesAFileWithoutOpeningIt() async throws {
+        try await link.makeKeys()
+        let secrets = try #require(store.load())
+        let file = try await own.file()
+        #expect(mac.opened.isEmpty && mac.calls.map { $0[0] } == ["sign"])
+        #expect(file.lastPathComponent == "Wake Mac.shortcut", "that is its name on the iPhone")
+        #expect(mac.unsigned.contains(secrets.key) && mac.unsigned.hasSuffix("1800000|1800001"), "as new as the time it was made")
+        let rights = { try FileManager.default.attributesOfItem(atPath: $0)[.posixPermissions] as? Int }
+        #expect(try rights(file.path) == 0o600 && rights(file.deletingLastPathComponent().path) == 0o700)
+        #expect(!mac.calls.joined().contains { $0.contains(secrets.key) || $0.contains(secrets.pass) })
+        let newer = try await own.file()
+        #expect(left == [newer.deletingLastPathComponent().lastPathComponent], "there is never more than one")
+        own.delete(file)
+        #expect(FileManager.default.fileExists(atPath: newer.path))
+        own.delete(newer)
+        #expect(left == [])
+        own.delete(folder.appending(path: "template.xml"))
+        #expect(FileManager.default.fileExists(atPath: folder.appending(path: "template.xml").path), "only its own")
+    }
+
+    @Test func withoutSigningThereIsNoFile() async throws {
+        try await link.makeKeys()
+        mac.signs = false
+        await #expect(throws: OwnShortcut.Problem.self) { try await own.file() }
+        mac.signs = true
+        let left = Task { [own] in try await own.file() }        // the user leaves the page at once
+        left.cancel()
+        await #expect(throws: CancellationError.self) { try await left.value }
+        #expect(self.left == [])
+    }
+
     @Test func filesFromACrashGoAndNothingElse() async throws {
         let old = temporary.appending(path: OwnShortcut.prefix + "crashed")
         try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)

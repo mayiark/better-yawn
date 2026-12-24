@@ -2,6 +2,7 @@ import Foundation
 import os
 
 /// Makes Wake Mac with this Mac's key inside and opens it in Shortcuts, where the user adds it. iCloud brings it to the iPhone.
+/// If it doesn't, `file` makes the same one for AirDrop.
 /// The steps come from a template that iphone/make-shortcuts.py made. Here only text is replaced.
 ///
 /// The key is never an argument of a program, because every program on this Mac can read those. The files with it are in a
@@ -33,20 +34,37 @@ public final class OwnShortcut: Sendable {
     /// Needs the keys, see `PhoneLink.makeKeys`. Answers whether there may be a Wake Mac already. If the new one replaces it,
     /// `wasAdded` may not notice.
     public func add() async throws -> Bool {
-        clean()
-        let text = try Self.fill(String(contentsOf: template, encoding: .utf8), with: try await link.inside(), at: now())
         let old = await wakeMacs()
         before.withLock { $0 = old }
+        let file = try await file()
+        guard await open(file) else {
+            delete(file)
+            throw Problem.opening
+        }
+        return old?.isEmpty != true
+    }
+
+    /// Always a new one, because Wake Mac only opens its own page after a press for a while after it was made. Whoever asks
+    /// for it has to `delete` it.
+    public func file() async throws -> URL {
+        clean()
+        let text = try Self.fill(String(contentsOf: template, encoding: .utf8), with: try await link.inside(), at: now())
         let folder = try newFolder()
         do {
             let file = try await sign(text, in: folder)
             try Task.checkCancellation()        // the user left the page meanwhile
-            guard await open(file) else { throw Problem.opening }
+            return file
         } catch {
             try? FileManager.default.removeItem(at: folder)     // only this one: the user may have begun again already
             throw error
         }
-        return old?.isEmpty != true
+    }
+
+    /// Only this one. A newer one may be on its way already.
+    public func delete(_ file: URL) {
+        let folder = file.deletingLastPathComponent()
+        guard folder.lastPathComponent.hasPrefix(Self.prefix) else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// Looks whether a Wake Mac came that wasn't there before.
@@ -58,7 +76,7 @@ public final class OwnShortcut: Sendable {
     /// Whether the user has any Wake Mac, also one from before. True if nobody knows.
     public func isThere() async -> Bool { await wakeMacs()?.isEmpty != true }
 
-    /// Deletes every file `add` made, also what is left if Yawn crashed.
+    /// Deletes every file that was made here, also what is left if Yawn crashed.
     public func clean() {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
         for name in files where name.hasPrefix(Self.prefix) { try? FileManager.default.removeItem(at: parent.appending(path: name)) }
