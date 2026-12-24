@@ -255,7 +255,7 @@ def make_nonce(s):
 
 def mark_press(s, key, nonce):
     """The same first half, but the second one tells the Mac that this was a press by hand, so that setup doesn't take it for
-    the automation. Only someone with the key can see that. For the server it's as random as any other."""
+    the automation. Only someone with the key can make that."""
     half = s.match("First half", nonce, "^[0-9a-f]{16}")
     return s.match("Marked", s.write("Halves", half, s.proof("By hand", key, "yawn1-by-hand\n", half)), "^[0-9a-f]{32}")
 
