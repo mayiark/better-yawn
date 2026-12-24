@@ -27,11 +27,12 @@ enum Pressed {
     static let moment = 1.2
     /// Where the user is. Tests have their own.
     var pressed: (Double) -> Bool = { Pressed.since($0) }
-    var isActive = { NSApp.isActive }, screen = { ScreenWindow.all() }
+    var isActive = { NSApp.isActive }, screen = { ScreenWindow.all() }, passwordWindow = { PasswordWatch.window() }
     var now = { ProcessInfo.processInfo.systemUptime }, pause: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
 
     func bring() {
         settling?.cancel()
+        if AroundPassword.waits(self) { return showBehind() }
         let start = now()
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.level = .floating
@@ -59,8 +60,17 @@ enum Pressed {
         }
     }
 
-    /// Right before macOS asks for the password. Yawn stands still then, and a window that is still on the higher level could lie
-    /// on macOS's until the user has answered.
+    /// While macOS asks for the password, its window keeps the front and the keyboard.
+    private func showBehind() {
+        guard isClosed else { return }
+        window.level = .normal
+        if let password = passwordWindow() { window.order(.below, relativeTo: password) } else { window.orderFrontRegardless() }
+    }
+
+    var isClosed: Bool { !window.isVisible && !window.isMiniaturized }
+
+    /// Right before macOS asks for the password. A window that is still on the higher level could lie on macOS's until the user
+    /// has answered.
     func makeWay() {
         settling?.cancel()
         window.level = .normal
@@ -124,30 +134,42 @@ struct ScreenWindow: Equatable {
 
 /// Around macOS's password window. Whatever of Yawn was in front before is in front again after it, however it ended.
 @MainActor enum AroundPassword {
+    /// Windows that were to come to the front meanwhile, for example because Yawn was opened again. Nil if macOS isn't asking.
+    private static var late: [InFront]?
+
+    /// True if the window has to wait. It comes to the front afterwards.
+    static func waits(_ window: InFront) -> Bool {
+        guard let others = late else { return false }
+        late = others.filter { $0 !== window } + [window]
+        return true
+    }
+
     /// Call this right before macOS asks, and what it returns right after.
     static func begin(_ windows: [HostWindow]) -> () -> Void {
         let all = ScreenWindow.all()
         let inFront = windows.filter { $0.window.isVisible && ScreenWindow.isInFront($0.window.windowNumber, in: all) }
-            .sorted { a, b in place(a, all) > place(b, all) }       // the front one comes last, and gets the keyboard
+            .sorted { a, b in place(a, all) > place(b, all) }.map(\.front)       // the front one comes last, and gets the keyboard
+        late = []
         windows.forEach { $0.front.makeWay() }
         CATransaction.flush()       // a new level only counts from here on, and otherwise that would be after the password
         let watch = PasswordWatch()
         watch.start()
         return {
+            let asked = late ?? []
+            late = nil
             windows.forEach { $0.front.goOn() }
             let left = watch.stop()
             // The click may have been on Yawn itself.
             if left, NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() { return }
-            for window in inFront where window.window.isVisible { window.front.bring() }
+            for window in inFront.filter({ front in !asked.contains { $0 === front } }) + asked where !window.isClosed { window.bring() }
         }
     }
 
     private static func place(_ window: HostWindow, _ all: [ScreenWindow]) -> Int { all.firstIndex { $0.number == window.window.windowNumber } ?? .max }
 }
 
-/// Yawn itself stands still while the password window is open, and goes on doing so until its helper is installed. The user
-/// may go on in another app meanwhile. So this looks, on a thread of its own, when the window went away, and whether
-/// there was a click after it.
+/// Yawn only hears how it ended once its helper is installed, and the user may go on in another app before that. So this looks
+/// when the window went away, and whether there was a click after it. On a thread of its own, because Yawn may stand still.
 final class PasswordWatch: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false, wasOpen = false
@@ -184,8 +206,9 @@ final class PasswordWatch: @unchecked Sendable {
     }
 
     /// These two draw macOS's password windows. The names of programs, unlike the titles of windows, need no permission.
-    static let isOnScreen: @Sendable () -> Bool = {
+    static func window() -> Int? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.contains { ["SecurityAgent", "coreautha"].contains($0[kCGWindowOwnerName as String] as? String) }
+        return list.first { ["SecurityAgent", "coreautha"].contains($0[kCGWindowOwnerName as String] as? String) }?[kCGWindowNumber as String] as? Int
     }
+    static let isOnScreen: @Sendable () -> Bool = { window() != nil }
 }

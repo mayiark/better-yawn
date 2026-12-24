@@ -45,6 +45,28 @@ import Testing
         #expect(!left([true, true], click: 0.5), "still there")
     }
 
+    /// Yawn is opened again, or its menu opens a window. macOS's window stays in front and keeps the keyboard until it is gone.
+    @Test func aWindowThatIsOpenedMeanwhileWaits() {
+        func window(_ password: Int?) -> (PlayedTests.Pretend, InFront) {
+            let window = PlayedTests.Pretend(), front = InFront(window)
+            window.isReleasedWhenClosed = false
+            front.passwordWindow = { password }
+            return (window, front)
+        }
+        let (new, newFront) = window(7), (open, openFront) = window(7), (early, earlyFront) = window(nil), (gone, goneFront) = window(7)
+        open.orderFrontRegardless()
+        let after = AroundPassword.begin([])
+        for front in [newFront, openFront, openFront, earlyFront, goneFront] { front.bring() }
+        #expect(new.isBehind && new.came == 0 && new.level == .normal)
+        #expect(open.came == 1 && !open.isBehind && open.level == .normal, "it stays where it is")
+        #expect(early.came == 1 && early.level == .normal, "macOS's window isn't there yet, and comes above it")
+        gone.close()
+        after()
+        #expect(new.came == 1 && new.level == .floating && open.came == 2 && early.came == 2 && gone.came == 0)
+        openFront.bring()
+        #expect(open.came == 3, "and from here on as always")
+    }
+
     @Test func theMainScreenCountsFromTheTop() {
         #expect(ScreenWindow.flipped(.init(x: 10, y: 30, width: 100, height: 200), mainHeight: 900) == .init(x: 10, y: 670, width: 100, height: 200))
         // Above the main screen.

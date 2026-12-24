@@ -16,7 +16,7 @@ import YawnCore
         override func deminiaturize(_ sender: Any?) { isSmallInDock = false }
         override func orderFrontRegardless() { isShown = true; came += 1 }
         override func makeKeyAndOrderFront(_ sender: Any?) { orderFrontRegardless() }
-        override func order(_ place: NSWindow.OrderingMode, relativeTo other: Int) { isBehind = place == .below }
+        override func order(_ place: NSWindow.OrderingMode, relativeTo other: Int) { isBehind = place == .below; isShown = true }
         private(set) var isBehind = false
         override func makeKey() {}
         override func close() { super.close(); isShown = false }
@@ -221,9 +221,17 @@ import YawnCore
 
     // MARK: - The password
 
-    /// macOS asks a moment after a window came to the front, or while the small one is in front of everything. All of Yawn stands
-    /// still then, so none of its windows may be on a higher level than others.
-    @Test(arguments: [false, true]) func nothingLiesOnMacOSsWindow(isSmall: Bool) async throws {
+    /// macOS asks a moment after a window came to the front, or while the small one is in front of everything. None of Yawn's
+    /// windows may be on a higher level than others then. In a process of its own, because meanwhile no window comes to the
+    /// front, also not those of other tests.
+    @Test(arguments: [false, true]) func nothingLiesOnMacOSsWindow(isSmall: Bool) async {
+        await #expect(processExitsWith: .exitCode(7)) { [isSmall] in
+            try await PlayedTests().nothingLiesOnIt(isSmall)
+            exit(7)
+        }
+    }
+
+    private func nothingLiesOnIt(_ isSmall: Bool) async throws {
         let play = Play(atThePhone(), quick)
         if isSmall {
             play.flow.start()
