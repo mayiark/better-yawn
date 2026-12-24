@@ -69,6 +69,7 @@ import YawnCore
         fake.steps[.phone] = .done
         try await wait { flow.movesOn || flow.phonePart == .automate }
         #expect(flow.movesOn && words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
+        #expect(!words(flow).contains { $0.contains("each time") })
         try await wait { flow.page == .finish }
         #expect(flow.phone == .works)
     }
@@ -84,8 +85,9 @@ import YawnCore
     }
 
     /// Wake Mac from an older macOS comes without its automation. Nothing may say otherwise, whenever it was added.
-    @Test(arguments: [false, true]) func withoutTheAutomationThePressIsAll(wasAdded: Bool) async throws {
+    @Test(arguments: [false, true], ["Claude", "ChatGPT"]) func withoutTheAutomationThePressIsAll(wasAdded: Bool, app: String) async throws {
         let (flow, fake) = try await start {
+            if app == "ChatGPT" { $0.steps[.claude] = .notNeeded }
             ($0.sendsAutomation, $0.phoneShowsList) = (false, false)
             if wasAdded { $0.phoneShortcut = .added; $0.shortcuts = [.added] }
         }
@@ -96,8 +98,9 @@ import YawnCore
         fake.steps[.phone] = .done
         try await wait { flow.movesOn }
         #expect(words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
+        #expect(words(flow).contains("Tap Wake Mac each time before you open \(app)."), "\(words(flow))")
         try await wait { parts.insert(flow.phonePart); return flow.page == .finish }
-        #expect(parts == [.press] && flow.phone == .works && said.last == PhoneWords.works)
+        #expect(parts == [.press] && flow.phone == .works && said.last == "\(PhoneWords.works). \(PhoneWords.eachTime(app))")
         #expect(!said.contains { $0.contains("Turn on") || $0.contains("Automation") }, "\(said)")
     }
 

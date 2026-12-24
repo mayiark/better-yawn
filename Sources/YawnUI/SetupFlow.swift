@@ -631,7 +631,7 @@ import YawnCore
             if controller.lastPhoneAutomation != automationBefore { finish(PhoneWords.works) }     // pressing the button again isn't enough
             else if showsList, !controller.phoneShowsList { showsList = false; show(.find) }       // there is a pop-up now instead of the list
         case .phone where isDone(.phone) && phonePart != .again && controller.phoneShowsList && !saidNothing: showSwitch()
-        case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(PhoneWords.works)
+        case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(works)
         case .phone where newKey == .wanted && phoneBegan && request != nil:
             newKey = .made
             show(.add)
@@ -665,6 +665,10 @@ import YawnCore
         show(.automate, after: PhoneWords.works)
     }
 
+    /// This Mac's macOS can't make a Wake Mac with its automation. The one that comes with the code has it.
+    var tapsEachTime: Bool { !controller.sendsAutomation && !usesCode }
+    private var works: String { tapsEachTime ? "\(PhoneWords.works). \(PhoneWords.eachTime(phoneApp))" : PhoneWords.works }
+
     private func finish(_ words: String, after least: Duration = .zero) {
         movesOn = true
         sending?.cancel()
@@ -678,7 +682,7 @@ import YawnCore
             guard !Task.isCancelled else { return }
             self?.stars.insert(page)
             // The iPhone's star takes a moment to reach the Mac, and there is a sentence to read.
-            try? await Task.sleep(for: page == .phone ? pace.done * 1.6 : pace.done)
+            try? await Task.sleep(for: page == .phone ? pace.done * (self?.tapsEachTime == true ? 2.5 : 1.6) : pace.done)
             guard !Task.isCancelled, let self else { return }
             if isLast { return leave() }
             movesOn = false

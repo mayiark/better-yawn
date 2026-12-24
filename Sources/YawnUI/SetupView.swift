@@ -220,6 +220,7 @@ struct SetupView: View {
             Screen {
                 title(flow.movesOn && !isAboutSwitch ? PhoneWords.works : PhoneWords.long(flow.phonePart, flow.phoneApp), width: 296)       // the laptop is close
                 if flow.phonePart == .automate { text(PhoneWords.automation) }
+                if flow.movesOn, !isAboutSwitch, flow.tapsEachTime { text(PhoneWords.eachTime(flow.phoneApp)) }
                 if let help = flow.help {
                     Lines(help, 14, 600, line: 18, width: Self.column).padding(.top, 12).transition(.opacity)
                 }
@@ -420,6 +421,7 @@ private struct Screen<Content: View>: View {
 
 enum PhoneWords {
     static let works = "Your iPhone can wake your Mac"
+    static func eachTime(_ app: String) -> String { "Tap Wake Mac each time before you open \(app)." }
     static let automation = "Opening Claude or ChatGPT will then wake your Mac too."
     static let noSwitch = "No switch? It needs iOS 27. Wake Mac works without it."
     /// The iPhone opened its list, so it has iOS 27. After another press this page shows the way there.
