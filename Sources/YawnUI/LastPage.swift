@@ -92,11 +92,20 @@ struct RemoteStart: Equatable {
 
     static func app(_ agent: AgentKind) -> String { agent == .claude ? "Claude" : "ChatGPT" }
 
-    /// Beside the app, which may show something else first, such as its sign-in.
-    static func place(_ agent: AgentKind) -> String {
+    /// What to look for in the settings that Yawn opened. No link leads further than to their page.
+    static func setting(_ agent: AgentKind) -> Setting {
         switch agent {
-        case .claude: "It’s in Claude’s settings under Claude Code. Choose “Continue and start new sessions”."
-        case .codex: "It’s in ChatGPT’s settings under Connections. Add your iPhone at “Control this Mac”."
+        case .claude: Setting(name: "Use Remote Control from your phone and other devices", act: "Choose", choice: ["Continue and start new sessions"])
+        // The button has the second name once there is a device.
+        case .codex: Setting(name: "Devices that can control this Mac", act: "Click", choice: ["Set up", "Add"])
         }
+    }
+
+    /// Word for word as in the app.
+    struct Setting: Equatable {
+        var name: String, act: String, choice: [String]
+        var choices: String { choice.map { "“\($0)”" }.joined(separator: " or ") }
+        /// For VoiceOver, in one piece.
+        var sentence: String { "Find “\(name)”. \(act) \(choices)." }
     }
 }

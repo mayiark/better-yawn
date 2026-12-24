@@ -100,7 +100,7 @@ import YawnCore
         #expect(read(noKey).contains("Set up your iPhone"))
     }
 
-    /// The settings open beside a small window that says where they are. Yawn never hears that it is done.
+    /// The settings open beside a small window that says what to look for. Yawn never hears that it is done.
     @Test func theButtonsOpenTheSettings() async throws {
         let fake = fake()
         var pace = quick
@@ -109,10 +109,10 @@ import YawnCore
         func small() -> [String] { Accessible.elements(SmallSetup(flow: flow, settled: true)).map(\.label).filter { !$0.isEmpty } }
         #expect(Accessible.press("Open ChatGPT", in: SetupView(flow: flow, settled: true) {}))
         #expect(fake.openedRemoteControl == [.codex] && flow.sentTo == .remoteControl(.codex))
-        #expect(small() == ["Turn on Remote Control", RemoteStart.place(.codex), "Back"])
+        #expect(small() == ["Turn on Remote Control", RemoteStart.setting(.codex).sentence, "Back"])
         // Signed out or older, the app shows something else.
         try await wait("can open it again") { flow.isSlow }
-        #expect(small() == ["Turn on Remote Control", RemoteStart.place(.codex), PhoneWords.openAgain, "Back"])
+        #expect(small() == ["Turn on Remote Control", RemoteStart.setting(.codex).sentence, PhoneWords.openAgain, "Back"])
         #expect(Accessible.press(PhoneWords.openAgain, in: SmallSetup(flow: flow, settled: true)))
         #expect(fake.openedRemoteControl == [.codex, .codex] && !flow.isSlow && flow.page == .finish)
         #expect(Accessible.press("Back", in: SmallSetup(flow: flow, settled: true)))
@@ -120,9 +120,15 @@ import YawnCore
         try await Task.sleep(for: .milliseconds(120))
         #expect(!flow.isSlow, "the clock stops")
         #expect(Accessible.press("Open Claude", in: SetupView(flow: flow, settled: true) {}))
-        #expect(fake.openedRemoteControl.last == .claude && small().contains(RemoteStart.place(.claude)))
+        #expect(fake.openedRemoteControl.last == .claude && small().contains(RemoteStart.setting(.claude).sentence))
         flow.close()
         #expect(flow.sentTo == nil && fake.ran.isEmpty)
+    }
+
+    /// Nothing leads further than to the page, so people look for these names there.
+    @Test func theSmallWindowNamesTheSettingWordForWord() {
+        #expect(RemoteStart.setting(.claude).sentence == "Find “Use Remote Control from your phone and other devices”. Choose “Continue and start new sessions”.")
+        #expect(RemoteStart.setting(.codex).sentence == "Find “Devices that can control this Mac”. Click “Set up” or “Add”.")
     }
 
     @Test func withoutAnAgentItSaysSo() {

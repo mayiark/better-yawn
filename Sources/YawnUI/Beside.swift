@@ -253,6 +253,7 @@ struct SmallSetup: View {
                 // The iPhone's picture leaves less room.
                 Lines(text, isAirDrop ? 14 : 15, 600, line: isAirDrop ? 18 : 20, width: Self.width - 2 * Self.side, most: isAirDrop ? 1.12 : 1.3).padding(.top, 8)
             }
+            if case .remoteControl(let agent) = flow.sentTo { FindSetting(setting: RemoteStart.setting(agent), width: Self.width - 2 * Self.side).padding(.top, 10) }
             drawing
             HStack(spacing: 14) {
                 if hasNext { Button("Next") { flow.next() }.buttonStyle(FatButton(height: 40, side: 18, size: 15)).fixedSize() }
@@ -291,7 +292,7 @@ struct SmallSetup: View {
         case .airDrop: (PhoneWords.long(.send, flow.phoneApp), flow.help)
         case .agent: ("Approve Yawn", flow.request)
         case .browser: ("Install Claude Code or Codex", "Setup continues as soon as it’s installed.")
-        case .remoteControl(let agent): ("Turn on Remote Control", RemoteStart.place(agent))
+        case .remoteControl: ("Turn on Remote Control", nil)
         }
     }
 
@@ -317,4 +318,23 @@ struct SmallSetup: View {
                 .accessibilityHidden(true)
         }
     }
+}
+
+/// The names to look for stand out by their weight.
+struct FindSetting: View {
+    let setting: RemoteStart.Setting, width: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            line("Find", 15, 600)
+            line("“\(setting.name)”", 16, 900)
+            line(setting.act, 15, 600).padding(.top, 7)
+            line(setting.choices, 16, 900)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(setting.sentence)
+        .accessibilityAddTraits(.isStaticText)
+    }
+
+    private func line(_ words: String, _ size: Double, _ weight: Int) -> some View { Lines(words, size, weight, line: 20, width: width) }
 }
