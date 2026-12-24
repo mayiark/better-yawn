@@ -32,11 +32,13 @@ import Testing
         #expect(has("wanted", block(count: 1, [String(repeating: "wante", count: 100_000) + "wanted", "PASSWORD=secret"])), "a long one")
     }
 
-    @Test func theFirstArgument() {
-        func isFirst(_ text: String, _ bytes: [UInt8]) -> Bool { bytes.withUnsafeBytes { ProcessSnapshot.isFirstArgument(text, in: $0) } }
-        #expect(isFirst("rc", block(count: 2, ["claude", "rc"])))
-        for others in [["claude", "--rc"], ["claude", "rc now"], ["claude", "fix", "rc"], ["rc"], ["claude", ""]] { #expect(!isFirst("rc", block(count: Int32(others.count), others))) }
-        #expect(!isFirst("rc", block(count: 1, ["claude", "rc"])), "not an argument")
+    @Test func theCommand() {
+        func isRC(_ bytes: [UInt8]) -> Bool { bytes.withUnsafeBytes { ProcessSnapshot.isCommand(["x", "rc"], in: $0) } }
+        for one in [["claude", "rc"], ["claude", "--yes", "rc", "now"], ["claude", "--model", "opus", "--yes", "rc"]] { #expect(isRC(block(count: Int32(one.count), one))) }
+        for others in [["claude", "--rc"], ["claude", "rc now"], ["claude", "fix", "rc"], ["claude", "--model", "opus", "fix", "rc"], ["rc"], ["claude", ""]] {
+            #expect(!isRC(block(count: Int32(others.count), others)))
+        }
+        #expect(!isRC(block(count: 1, ["claude", "rc"])) && !isRC(block(count: 2, ["claude", "--yes", "rc"])), "not an argument")
     }
 
     @Test func onlyThePathIsRead() {

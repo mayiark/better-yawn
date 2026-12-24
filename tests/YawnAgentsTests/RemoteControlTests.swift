@@ -8,6 +8,7 @@ private func event(_ name: String, _ seconds: Double) -> AgentEvent {
 }
 
 /// `claude remote-control` stays open and asks for messages from the phone every 2 seconds. Each chat is a program of its own.
+/// `claude --bg` starts a `claude daemon` that does the same for chats without a window.
 @Suite struct RemoteControlTests {
     /// The one that waits (7) and a chat it started (8), looked at every 2 s for 20 minutes.
     private func look(_ role: AgentProcess.Role, chat: Double? = nil, _ events: [AgentEvent] = []) -> [AgentSession] {
@@ -35,6 +36,8 @@ private func event(_ name: String, _ seconds: Double) -> AgentEvent {
 
     @Test(arguments: [
         ("remote-control", AgentProcess.Role.doorman), ("remote-control --spawn=same-dir", .doorman), ("rc", .doorman),
+        ("daemon run --origin transient", .doorman), ("agents", .doorman), ("attach x", .worker),
+        ("--dangerously-skip-permissions agents", .doorman), ("--model opus remote-control", .doorman), ("--model opus fix agents", .worker),
         ("--remote-control", .worker), ("--rc", .worker), ("--print --sdk-url x", .worker), ("fix remote-control", .worker), ("", .worker),
     ]) func tellsThemApart(arguments: String, role: AgentProcess.Role) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())"), run = Process()

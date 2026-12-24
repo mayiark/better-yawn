@@ -20,7 +20,10 @@ struct AgentProcess: Equatable {
     var commands: [Command] = []
     /// In Terminal, Codex starts a server in the background that does all the work, and the program in the window only shows
     /// it. But a `worker` does its own: Claude Code, the ChatGPT app's Codex, `codex exec` and `codex --no-daemon`.
-    /// `claude remote-control` is a `doorman`: it waits for the phone and starts a program of its own for each chat.
+    /// `claude remote-control` is a `doorman`: it waits for the phone and starts a program of its own for each chat. So does
+    /// `claude daemon`, which stays there after `claude --bg`, and `claude agents` only shows a list of those chats.
+    /// All three keep asking for news, which is enough to look like work. Whatever else stays open without a chat only waits
+    /// and stays below `busyAgent`, also on slow cores: MCP servers, signing in, the lists of old chats, Codex's servers.
     enum Role { case worker, server, window, doorman }
     var role = Role.worker
 }
@@ -82,9 +85,11 @@ enum ProcessSnapshot {
         } ?? .worker
     }
 
-    /// Claude Code has five names for it. `claude --remote-control` is a normal chat.
+    /// Claude Code has five names for the first. `claude --remote-control` is a normal chat.
     private static func claudeRole(_ pid: pid_t) -> AgentProcess.Role {
-        withArguments(of: pid) { block in ["remote-control", "rc", "remote", "sync", "bridge"].contains { isFirstArgument($0, in: block) } } ?? false ? .doorman : .worker
+        withArguments(of: pid) { block in
+            isCommand(["remote-control", "rc", "remote", "sync", "bridge", "daemon", "agents"], in: block) ? .doorman : .worker
+        } ?? .worker
     }
 
     /// `withEnded` adds the children it waited for until they ended.
@@ -165,9 +170,18 @@ enum ProcessSnapshot {
         hasArgument(in: block) { memmem($1.baseAddress!, $1.count, text, text.utf8.count) != nil }
     }
 
-    /// Whether `text` is all of what comes right after the program's name.
-    static func isFirstArgument(_ text: String, in block: UnsafeRawBufferPointer) -> Bool {
-        hasArgument(in: block) { $0 == 1 && $1.elementsEqual(text.utf8) }
+    /// Whether the first word after the program's name is one of `names`. Many people have an alias that puts options before
+    /// it, as in `claude --model opus agents`. The word right after an option may be its value.
+    static func isCommand(_ names: [String], in block: UnsafeRawBufferPointer) -> Bool {
+        var found = false, isAfterOption = false
+        _ = hasArgument(in: block) { number, text in
+            if number == 0 { return false }
+            found = names.contains { text.elementsEqual($0.utf8) }
+            let isOption = text.first == UInt8(ascii: "-"), isLast = found || !isOption && !isAfterOption
+            isAfterOption = isOption
+            return isLast
+        }
+        return found
     }
 
     private static func hasArgument(in block: UnsafeRawBufferPointer, _ isIt: (_ number: Int, UnsafeRawBufferPointer) -> Bool) -> Bool {
