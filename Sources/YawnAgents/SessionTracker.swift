@@ -51,7 +51,7 @@ struct SessionTracker {
             var asked: TimeInterval
         }
         let late: Set = ["ModelRequestDone", "ReviewRequestDone", "CompactionDone", "SubagentStop", "RequestReminder", "OpenQuestion"]
-        var live: [Live] = [], finished: [AgentSession] = [], covered: Set<pid_t> = []
+        var live: [Live] = [], finished: [AgentSession] = [], covered: Set<pid_t> = [], left: [(session: AgentSession, last: AgentEvent, process: AgentProcess)] = []
         let usable = events.filter { hooked.contains($0.agent) && $0.boot == clock.boot }
         for (id, group) in Dictionary(grouping: usable, by: { "\($0.agent.rawValue)-\($0.session)" }) {
             let sorted = group.sorted { $0.awake < $1.awake }
@@ -67,6 +67,8 @@ struct SessionTracker {
             guard let state, process != nil || last.pid == nil else {
                 if let left = state.map({ $0.over ? $0.since : nil }) ?? last.leftSince, clock.age(of: left) < 3600 {
                     finished.append(AgentSession(id: id, agent: last.agent, state: .waitingForUser, since: clock.date(of: left), hasEnded: true))
+                } else if let process, last.agent == .claude {
+                    left.append((AgentSession(id: id, agent: last.agent, state: .waitingForUser, since: clock.date(of: last.moment)), last, process))
                 }
                 continue
             }
@@ -80,6 +82,14 @@ struct SessionTracker {
                                                    runs: Self.runs(in: sorted, clock).map(Date.init(timeIntervalSince1970:))),
                              events: sorted, last: last, state: state, process: process,
                              asked: (sorted.last { !late.contains($0.event) } ?? last).awake))
+        }
+
+        // What Claude left running goes on after `/clear`, `/resume` and `/branch`. The new chat sends nothing before its first prompt.
+        for (session, last, process) in left where last.awake == latest[process.started] {
+            var session = session
+            let silent = clock.age(of: last.moment)
+            session.runningCommands = worthwhile(process, silent: silent, unfinishedSince: nil, shared: false).count + (silent < 3600 ? last.tasks ?? 0 : 0)
+            if session.runningCommands > 0 { finished.append(session) }
         }
 
         // One Codex process can hold many sessions, and nothing says which of them started a command or is busy.

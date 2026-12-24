@@ -162,6 +162,22 @@ extension SessionTracker {
         #expect(look(ended + [event("UserPromptSubmit", 5)]).map(\.state) == [.working])
     }
 
+    /// Claude Code keeps commands and subagents going after `/clear`, `/resume` and `/branch`, and the new chat sends nothing before its first prompt.
+    @Test func whatGoesOnAfterClearStillCounts() {
+        var end = event("SessionEnd", 10)
+        end.byHand = true
+        let working = [process(.claude, commands: [command()])], ended = [event("Stop", 30, shells: 1), end]
+        #expect(decision(look(ended, working)) == .hold(.agentsWorking))
+        #expect(look(ended, [process(.claude)]).isEmpty)
+        end.tasks = 1
+        #expect(decision(look([event("Stop", 30, tasks: 1), end], [process(.claude)])) == .hold(.agentsWorking))
+        #expect(look([event("Stop", 30, tasks: 1), end], [process(.claude)], clock(after: 3700)).isEmpty)
+        #expect(look([event("Stop", 30, tasks: 1), end], []).isEmpty)
+        // From its first event on, the new chat tells about both.
+        let new = look([event("Stop", 30, tasks: 1), end, event("Stop", 5, session: "new", shells: 1, tasks: 0)], working)
+        #expect(new.map(\.id) == ["claude-new"] && new[0].runningCommands == 1)
+    }
+
     /// Codex says the same however it is closed, and Claude Code when its Terminal window is.
     @Test(arguments: AgentKind.allCases) func anAgentThatIsGoneIsNotWaiting(agent: AgentKind) {
         let done = [event("UserPromptSubmit", 60, agent), event("Stop", 30, agent)]
@@ -819,6 +835,21 @@ extension SessionTracker {
         for reason in ["prompt_input_exit", "clear", "resume", "logout"] {
             #expect(try end(reason, after: ["UserPromptSubmit", "Stop"]).leftSince == nil)
         }
+    }
+
+    @Test func clearKeepsHowManySubagentsGoOn() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func clear() throws -> AgentEvent {
+            try fire(box, #"{"session_id":"s","hook_event_name":"SessionEnd","reason":"clear"}"#)
+            return try #require(AgentEvent.read(from: box.paths.events).first?.event)
+        }
+        try fire(box, #"{"session_id":"s","hook_event_name":"Stop","background_tasks":[{"id":"a","type":"subagent"},{"id":"b","type":"subagent"},{"id":"c","type":"shell"}]}"#)
+        #expect(try clear().tasks == 2)
+        try fire(box, #"{"session_id":"s","hook_event_name":"Stop","background_tasks":[{"id":"a","type":"subagent"}]}"#)
+        try fire(box, #"{"session_id":"s","hook_event_name":"SubagentStop","agent_id":"a","background_tasks":[{"id":"a","type":"subagent"}]}"#)
+        #expect(try clear().tasks == 0)
+        #expect(try clear().tasks == nil)
     }
 
     /// Codex always says "other". An old chat that was only read, or one closed without a word, isn't work that ended.

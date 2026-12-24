@@ -180,7 +180,8 @@ if event == "UserPromptSubmit", (hook["prompt"] as? String)?.hasPrefix("<task-no
 if event == "SessionEnd" {
     // Claude says "other" when a script's run is over. Codex always does.
     saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)
-    // The other files go below, so what Yawn needs from them is kept here.
+    // The other files go below, so what Yawn needs from them is kept here. Subagents go on after `/clear`.
+    saved["tasks"] = [before("Stop"), before("SubagentStop")].compactMap { $0 }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }?["tasks"]
     let done = last("Stop", "StopFailure", "Interrupt")
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
     // A chat that was only opened and closed again did nothing, so there is nothing new to wait for. Codex also ends one half
