@@ -59,6 +59,18 @@ import YawnCore
         }
     }
 
+    /// Setup is on the second screen, and macOS says where the icon is on the first one.
+    @Test(arguments: [CGRect(x: 1500, y: 0, width: 1900, height: 1000), .init(x: -1900, y: 200, width: 1900, height: 1000)])
+    func thePillowStaysOnTheScreenOfItsWindow(second: CGRect) {
+        let first = CGRect(x: 0, y: 0, width: 1500, height: 900), icon = CGRect(x: 1200, y: 870, width: 30, height: 30)
+        let start = CGPoint(x: second.midX, y: second.midY), size = 420.0
+        let x = NSScreen.middle(of: icon, on: first, seenOn: second)
+        #expect(second.maxX - x == first.maxX - icon.midX, "as far from the right edge on both")
+        let way = Flight.area(size, start, .init(x: x, y: second.maxY - 15)), before = Flight.area(size, start, .init(x: icon.midX, y: icon.midY))
+        #expect(!way.intersects(first.insetBy(dx: size, dy: 0)) && before.intersects(first.insetBy(dx: size / 2, dy: 0)))
+        #expect(NSScreen.middle(of: icon, on: first, seenOn: first) == icon.midX)
+    }
+
     @Test func aWindowStartsStillAndHasTheRightSize() {
         let window = HostWindow(title: "Test") { close in
             SetupView(flow: SetupFlow(controller: FakeController()), onClose: close)

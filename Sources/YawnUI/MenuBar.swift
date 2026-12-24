@@ -17,10 +17,15 @@ import YawnCore
     static let hanger = Hanger()
 
     /// The end of setup: only the pillow for a moment, then the menu.
-    static func hello() { hanger.hello() }
+    static func hello(on screen: NSScreen?) { hanger.hello(on: screen) }
 
-    /// Where the icon is on the screen. Nil before it is there, or if there is no room for it in the menu bar.
-    static var iconFrame: NSRect? { hanger.icon?.frame }
+    /// The middle of the icon on this screen. Nil before it is there, or if there is no room for it in the menu bar.
+    static func iconMiddle(on screen: NSScreen?) -> CGPoint? {
+        guard let icon = hanger.icon, let frame = icon.frame else { return nil }
+        guard let screen, icon.window?.screen != screen else { return .init(x: frame.midX, y: frame.midY) }
+        let place = screen.place(of: icon)
+        return .init(x: place.x, y: place.y + frame.height / 2)
+    }
 
     /// At the end of setup, nobody clicked the icon.
     static func openMenu() { hanger.openMenu(byItself: true) }
@@ -67,17 +72,19 @@ import YawnCore
     }
 }
 
-private extension NSScreen {
+extension NSScreen {
     /// The middle of the icon and the lower edge of the menu bar.
-    @MainActor func place(of icon: MenuBarItem?) -> CGPoint {
+    @MainActor fileprivate func place(of icon: MenuBarItem?) -> CGPoint {
         // The icon is as far from the right edge on every screen. If it can't be found, the corner will do.
-        var fromRight = PopUpStage.edge
-        if let window = icon?.window, let its = window.screen, window.frame.width > 0 { fromRight = its.frame.maxX - window.frame.midX }
-        return .init(x: frame.maxX - fromRight, y: frame.maxY - (menuBarHeight ?? safeAreaInsets.top))
+        var x: CGFloat = frame.maxX - PopUpStage.edge
+        if let window = icon?.window, let its = window.screen, window.frame.width > 0 { x = Self.middle(of: window.frame, on: its.frame, seenOn: frame) }
+        return .init(x: x, y: frame.maxY - (menuBarHeight ?? safeAreaInsets.top))
     }
 
+    static func middle(of icon: CGRect, on its: CGRect, seenOn screen: CGRect) -> CGFloat { screen.maxX - (its.maxX - icon.midX) }
+
     /// Nil while there is no menu bar, for example over a full-screen app. Needs no permission.
-    var menuBarHeight: Double? {
+    fileprivate var menuBarHeight: Double? {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         for window in list where window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)) {
             guard let bounds = window[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds),
@@ -356,10 +363,10 @@ extension PopUpKeeper {
         }
     }
 
-    func hello() {
+    func hello(on screen: NSScreen?) {
         guard !stage.isOpen, !isAsking else { return openMenu(byItself: true) }
         IconMotion.shared.isShowingWink = true
-        show(.hello)
+        show(.hello, on: screen)
         stage.after(1.6) { [weak self] in
             guard let self, stage.content == .hello else { return }
             IconMotion.shared.isShowingWink = false
@@ -414,8 +421,8 @@ extension PopUpKeeper {
     }
 
     /// False if there is no screen.
-    @discardableResult private func show(_ content: PopUpStage.Content) -> Bool {
-        guard putUp() else { return false }
+    @discardableResult private func show(_ content: PopUpStage.Content, on screen: NSScreen? = nil) -> Bool {
+        guard putUp(on: screen) else { return false }
         stage.show(content)
         if case .ask(let ask) = content { say(ask.text) }
         return true
