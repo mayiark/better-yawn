@@ -42,6 +42,7 @@ GitHub runs all of these on pull requests, except the tests that need Codex.
 - `Sources/YawnCrash`: notices a crash, so that Yawn can be opened again.
 - `Sources/YawnLink`: the connection to the server. `relay/`: the server. [docs/relay-protocol.md](docs/relay-protocol.md) says how they talk.
 - `counter/`: a second server, which counts how many Macs use Yawn.
+- `tests/`: the tests of the app, and tools for trying things on a real Mac. `docs/`: how the parts talk.
 - `iphone/`: the iPhone shortcut. `website/`: the website. `design/`: the logo and pictures for installing. `scripts/`: packing, installing and releasing.
 
 ## Tests you can leave out
@@ -49,6 +50,9 @@ GitHub runs all of these on pull requests, except the tests that need Codex.
 These check a real Mac by hand. Someone has to close the lid and wait, some need a server of your own or the password, and one takes many nights:
 `tests/battery/battery.mjs`, `tests/lid/run.mjs`, `tests/server-wake/run.mjs` and `tests/sleep-keepalive/run.mjs`.
 Each says at the top what it does. Their own `*.test.mjs` files run without any of that.
+
+`scripts/make-app.sh && tests/update/run.sh` and `tests/update/again.sh` try updates with small stand-ins for Yawn. No lid needed.
+If a press on the iPhone didn't wake your Mac, `node tests/phone/why.mjs` says why. It only reads macOS's logs.
 
 ## Pull requests
 
