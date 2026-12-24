@@ -508,6 +508,7 @@ public struct SystemClock: TimeKeeping {
 
     /// One change to the block at a time. News that arrives meanwhile is handled right after.
     private func act() {
+        if problems[.saving] != nil, !quitting { save() }       // the disk may have room again
         // Nobody who needs the Mac waits for the end of the test, above all not a press.
         if refresh().isHold { phoneCheck?.cancel() }
         changed = true
@@ -539,7 +540,7 @@ public struct SystemClock: TimeKeeping {
         let usual: Double? = if shouldLook { max(0, nextLook - clock.steady) }
             else if retrying { min(Self.retry, max(0, Self.retry - (clock.steady - lastTry))) }
             else if failingSince != nil && status.decision.isHold { 1.0 }
-            else { held ? Self.renewal : nil }
+            else { held ? Self.renewal : isSaved ? nil : Self.retry }
         // It also runs out during sleep, so it is the first thing after a timed wake.
         guard let wait = [usual, plans.nextWake(after: clock.now)?.timeIntervalSince(clock.now)].compactMap({ $0 }).min() else { return }
         let due = clock.steady + wait       // the Mac may fall asleep before the task begins

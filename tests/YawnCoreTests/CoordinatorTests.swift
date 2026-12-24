@@ -2008,6 +2008,31 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.settings == expected)
     }
 
+    /// The disk was full, and then somebody made space. Nobody changes a setting just to see whether that helped.
+    @Test func whatCouldNotBeSavedIsSavedLater() async throws {
+        let w = await World(), folder = w.file.deletingLastPathComponent()
+        try? FileManager.default.removeItem(at: folder)
+        try Data().write(to: folder)        // so no file can be made in it
+        w.yawn.settings.batteryFloor = 35
+        await w.agent(.working)
+        await w.wait(60)
+        #expect(w.yawn.status.problem == "Yawn couldn't save your settings.", "it lasts")
+        try FileManager.default.removeItem(at: folder)
+        await w.wait(60)
+        #expect(w.yawn.status.problem == nil)
+        #expect(await World(file: w.file).yawn.settings.batteryFloor == 35)
+        // And with nothing to do.
+        await w.agent(nil)
+        try? FileManager.default.removeItem(at: folder)
+        try Data().write(to: folder)
+        w.yawn.settings.batteryFloor = 20
+        #expect(w.yawn.status.problem != nil)
+        try FileManager.default.removeItem(at: folder)
+        await w.hours(0.2)
+        #expect(w.yawn.status.problem == nil)
+        #expect(await World(file: w.file).yawn.settings.batteryFloor == 20)
+    }
+
     /// Wherever the file is cut off, or one of its bytes got lost, nothing is on that was off, and "Hot" stays "Hot".
     @Test(arguments: [nil, 0, 0xFF] as [UInt8?]) func aDamagedFileTurnsNothingOn(byte: UInt8?) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())"), file = folder.appending(path: "state.json")
