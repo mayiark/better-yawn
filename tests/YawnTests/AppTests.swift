@@ -1725,19 +1725,40 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         signal(SIGTERM, SIG_DFL)
     }
 
-    /// Quitting then would freeze Yawn for good. AppleScript lets other things run on the main thread while it waits,
-    /// and that is how the wish to quit gets in. This script asks for no password.
+    /// The usual way, with a second Yawn, here a pretend one. It ends with the first one, and macOS's window with it.
+    @Test func yawnCanQuitWhileMacOSAsks() async {
+        await #expect(processExitsWith: .exitCode(7)) {
+            try await Task { @MainActor in
+                let file = FileManager.default.temporaryDirectory.appending(path: "yawn-quit-\(UUID())")
+                try Data("#!/bin/sh\necho asking; read -r line\n".utf8).write(to: file)
+                chmod(file.path, 0o755)
+                let delegate = AppDelegate()
+                let asks = Task { try await PasswordWindow(child: PasswordChild { file }).run(.init(job: .remove, script: "exit 1", explaining: nil)) }
+                while !PasswordWindow.isOpen { await Task.yield() }
+                try await Task.sleep(for: .milliseconds(300))
+                #expect(HelperSleepBlocker.isAskingForPassword && delegate.applicationShouldTerminate(.shared) == .terminateNow)
+                _ = asks
+                try FileManager.default.removeItem(at: file)
+            }.value
+            exit(7)
+        }
+    }
+
+    /// Without the second Yawn, quitting then would freeze Yawn for good. AppleScript lets other things run on the main thread
+    /// while it waits, and that is how the wish to quit gets in. This script asks for no password.
     ///
     /// In a process of its own, because AppleScript can stop the main thread's run loop seconds later. That would end all
     /// tests in the middle, and it would look as if they had passed. 7 is only reached at the end.
-    @Test func nothingQuitsYawnWhileThePasswordWindowIsOpen() async {
+    @Test func nothingQuitsYawnWhileItStandsStill() async {
         await #expect(processExitsWith: .exitCode(7)) {
             try await Task { @MainActor in
                 let delegate = AppDelegate()
-                var answers: [NSApplication.TerminateReply] = []
-                outsideMainQueue { answers.append(delegate.applicationShouldTerminate(.shared)) }
+                nonisolated(unsafe) var answers: [NSApplication.TerminateReply] = []
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) {
+                    outsideMainQueue { #expect(PasswordWindow.standsStill); answers.append(delegate.applicationShouldTerminate(.shared)) }
+                }
                 let window = PasswordWindow(child: PasswordChild { nil })
-                try await window.run(.init(job: .install, script: "sleep 0.5", explaining: nil))
+                try await window.run(.init(job: .install, script: "sleep 1.5", explaining: nil))
                 #expect(answers == [.terminateCancel])
                 #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
                 await #expect(throws: HelperError.failed(1)) { try await window.run(.init(job: .install, script: "exit 1", explaining: nil)) }

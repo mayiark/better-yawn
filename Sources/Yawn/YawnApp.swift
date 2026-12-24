@@ -146,9 +146,9 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Quitting has to wait for tasks that can't run before the password window is gone, so Yawn would freeze.
-        // Logging out stops here too, until the user has answered.
-        if HelperSleepBlocker.isAskingForPassword { return .terminateCancel }
+        // Usually macOS's password window just goes away with Yawn. But if Yawn stands still while it asks, quitting would wait
+        // for tasks that can't run, for good. Logging out stops here too then, until the user has answered.
+        if HelperSleepBlocker.standsStill { return .terminateCancel }
         guard started else { return .terminateNow }
         guard !quitting else { return .terminateLater }
         // macOS gives a reason only when it is logging out, restarting or shutting down.
