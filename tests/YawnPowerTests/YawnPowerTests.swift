@@ -1360,7 +1360,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(server.queue.sync { server.stop() } && ContinuousClock.now - began < .seconds(3))
         wakes.hang = nil
         hang.signal()
-        #expect(await eventually { wakes.yawns.isEmpty })
+        #expect(await eventually { wakes.changes == ["add 1", "remove 1"] }, "it came through after all, and goes again")
     }
 
     // MARK: Yawn in the Trash
