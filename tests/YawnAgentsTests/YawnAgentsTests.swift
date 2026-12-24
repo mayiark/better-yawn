@@ -384,7 +384,8 @@ extension SessionTracker {
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(port, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
-        #expect(bound == 0 && listen(port, 1) == 0)
+        #expect(bound == 0 && !ProcessSnapshot.listens(getpid()), "it has a port, but nobody can connect to it yet")
+        #expect(listen(port, 1) == 0)
         #expect(ProcessSnapshot.listens(getpid()))
     }
 }
