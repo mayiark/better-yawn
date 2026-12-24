@@ -52,6 +52,22 @@ import YawnCore
         await link.stop()
     }
 
+    /// The new key was never used, so it goes when the user leaves the page.
+    @Test(arguments: [true, false]) func aPressWithTheOldKeySaysNothingAboutTheNewOne(withFile: Bool) async throws {
+        if withFile { _ = try await pair() } else {
+            try await link.makeKeys()
+            await link.start { _ in PhoneReply(battery: 81, charging: true, agents: [], lastSleep: nil) }
+            try await until("connected") { events.withLock { $0.last } == .connected(true) }
+        }
+        press(try #require(store.saved))
+        try await until("a press") { presses == 1 }
+        #expect(try await !link.unpairIfUnused())
+        #expect(try await link.makeKeys(replacing: true) == withFile)
+        #expect(try await link.unpairIfUnused())
+        #expect(!link.isPaired && store.saved == nil)
+        await link.stop()
+    }
+
     /// Yawn quit in between, and hasn't connected again yet.
     @Test(arguments: [true, false]) func aPressBeforeYawnWasOpenedAgainKeepsThemToo(pressed: Bool) async throws {
         let secrets = try await pair()
