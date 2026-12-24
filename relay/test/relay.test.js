@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { limitKey, macAccepts, macId, networkKey, parseRequest, proof, replyText, requestText } from "../src/protocol.js";
+import { macAccepts } from "./mac.js";
+import { limitKey, macId, networkKey, parseRequest, proof, replyText, requestText } from "../src/protocol.js";
 import { RelayCore } from "../src/core.js";
 import { waitingRoom } from "../../tests/server-wake/waiting-room.mjs";
 

@@ -1,4 +1,4 @@
-// Message rules shared by the relay and the tests. See docs/relay-protocol.md.
+// Message rules shared by the relay, the counter and the tests. See docs/relay-protocol.md.
 // Anything else is refused.
 export const TYPES = ["wake"];
 // Every place Cloudflare lets us ask for.
@@ -18,13 +18,6 @@ export async function sha256hex(text) {
 export const proof = async (key, text) => sha256hex(key + (await sha256hex(key + text)));
 export const requestText = (m) => `yawn1\n${m.type}\n${m.ts}\n${m.nonce}\n${m.lane}`;
 export const replyText = (nonce, body) => `yawn1-reply\n${nonce}\n${body}`;
-
-export function sameText(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 // "Bearer <pass>" -> the private name of that Mac's object, or null. The pass itself is never stored.
 export async function macId(authorization) {
@@ -58,17 +51,3 @@ export function limitKey(ip) {
 // Many providers give one customer up to 65,536 such /64, a whole /48. So those together have a limit too, a higher one.
 // Null for IPv4.
 export const networkKey = (ip) => ip?.includes(":") ? limitKey(ip).split(":").slice(0, 3).join(":") : null;
-
-// The Mac's own check. `state` is { newest, seen: Map of nonce -> ts } and must survive a restart.
-// `forwarded` comes from the relay, so it may be a lie: `newest` stops old messages being used again.
-export async function macAccepts(m, key, state, now, forwarded) {
-  if (!m || !TYPES.includes(m.type)) return false;
-  if (!sameText(m.proof, await proof(key, requestText(m)))) return false;
-  const near = (ms) => Number.isFinite(ms) && Math.abs(ms / 1000 - m.ts) <= WINDOW;
-  if (!near(now) && !near(forwarded)) return false;
-  if (m.ts <= state.newest - WINDOW || state.seen.has(m.nonce)) return false;
-  state.newest = Math.max(state.newest, m.ts);
-  state.seen.set(m.nonce, m.ts);
-  for (const [nonce, ts] of state.seen) if (ts <= state.newest - WINDOW) state.seen.delete(nonce);
-  return true;
-}

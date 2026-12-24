@@ -20,6 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROTOCOL_JS = HERE.parent / "relay" / "src" / "protocol.js"
+MAC_JS = HERE.parent / "relay" / "test" / "mac.js"
 PROTOCOL_MD = HERE.parent / "docs" / "relay-protocol.md"
 spec = importlib.util.spec_from_file_location("make_shortcuts", HERE / "make-shortcuts.py")
 make = importlib.util.module_from_spec(spec)
@@ -666,10 +667,10 @@ class FileTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node") and PROTOCOL_JS.exists(), "needs node and relay/src/protocol.js")
     def test_the_real_relay_code_accepts_it(self):
         message = press().sent[0]["WFJSONValues"]
-        code = f"""const p = await import({json.dumps(PROTOCOL_JS.as_uri())});
+        code = f"""const p = await import({json.dumps(PROTOCOL_JS.as_uri())}), mac = await import({json.dumps(MAC_JS.as_uri())});
             const m = p.parseRequest({json.dumps(json.dumps(message))}), now = {NOW.timestamp() * 1000};
             const state = {{ newest: 0, seen: new Map() }}, key = {json.dumps(K)};
-            console.log(await p.macAccepts(m, key, state, now, now), await p.macAccepts(m, key, state, now, now));"""
+            console.log(await mac.macAccepts(m, key, state, now, now), await mac.macAccepts(m, key, state, now, now));"""
         out = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, check=True).stdout
         self.assertEqual(out.split(), ["true", "false"])  # accepted once, refused the second time
 
