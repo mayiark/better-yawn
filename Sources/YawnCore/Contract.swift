@@ -284,6 +284,9 @@ public enum PhoneTrouble: Sendable {
     func sendShortcut() async -> PhoneSending
     /// The next run of the iPhone step uses the code.
     func useCodeForPhone()
+    /// Whether the Wake Mac from this Mac still has its automation on the iPhone. An older macOS leaves it out. The shared one
+    /// from the code never was on this Mac.
+    var sendsAutomation: Bool { get }
     /// When the iPhone's automation last woke this Mac, since Yawn was opened. The Wake Mac that comes with the code and
     /// iPhones before iOS 27 never say that they were pressed instead, so there every press counts.
     var lastPhoneAutomation: Date? { get }

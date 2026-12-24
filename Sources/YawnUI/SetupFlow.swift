@@ -633,7 +633,7 @@ import YawnCore
         sentTo = nil
         if page != .password { cameBack() }     // after macOS's window that already happened, see `AroundPassword`
         announce(words)
-        let page = page, isLast = page != .phone || phonePart == .find || phonePart == .automate || !usesCode && saidNothing
+        let page = page, isLast = page != .phone || phonePart == .find || phonePart == .automate || !usesCode && (saidNothing || !controller.sendsAutomation)
         if least == .zero { stars.insert(page) }
         work.append(Task { [weak self, pace, entered] in
             try? await Task.sleep(until: entered + least)

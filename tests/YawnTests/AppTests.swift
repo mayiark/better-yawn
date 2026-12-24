@@ -213,9 +213,11 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     var off: Bool? = false, forgot = false, trashed = 0, quits = 0, trashFails = false
     var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?, own: Own?, airDrop: (@MainActor (URL) async -> PhoneSending)?
     var realBlocker: (any RemovableBlocking)?
+    /// Never this Mac's own, so that the tests are the same on every Mac.
+    var macOS = 27
     lazy var app = Controller(Pieces(
         agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: realBlocker ?? blocker,
-        phone: phone.map { ($0, URL(filePath: "/")) }, ownShortcut: own, airDrop: airDrop, login: login, thisMac: thisMac, clock: clock, folder: folder,
+        phone: phone.map { ($0, URL(filePath: "/")) }, ownShortcut: own, airDrop: airDrop, login: login, macOS: macOS, thisMac: thisMac, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
         trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
         keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }))
@@ -1173,6 +1175,35 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(!asked && w.app.phoneIsPaired)
         flow.close()
         await w.end()
+    }
+
+    /// Before macOS 27, Wake Mac loses its automation on the Mac, whatever the iPhone has. The shared one never was on this Mac.
+    @Test(arguments: [15, 26, 27], [false, true]) func onlyAWakeMacWithItsAutomationIsAskedToBeTurnedOn(macOS: Int, usesCode: Bool) async {
+        let (w, phone, own) = World.own()
+        w.macOS = macOS
+        await w.app.start()
+        let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)))
+        flow.start(at: .phone)
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
+        if usesCode {
+            flow.showCode()
+            #expect(await w.until { w.needsYou(.phone) && w.app.phoneShortcut == .code })
+        }
+        var asked = false
+        phone.press(byHand: !usesCode)      // the shared one never says that somebody pressed it
+        #expect(await w.until { asked = asked || flow.phonePart == .automate || flow.phonePart == .find; return asked || flow.page != .phone })
+        #expect(asked == (macOS == 27 || usesCode) && w.app.phoneIsPaired)
+        #expect(w.app.phoneShowsList == (macOS == 27 && !usesCode), "the list on the iPhone would be empty")
+        flow.close()
+        await w.end()
+    }
+
+    @Test func knowsThisMacsVersion() throws {
+        let program = Process(), output = Pipe()
+        (program.executableURL, program.arguments, program.standardOutput) = (URL(filePath: "/usr/bin/sw_vers"), ["-productVersion"], output)
+        try program.run()
+        let said = String(decoding: try output.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self)
+        #expect(said.hasPrefix("\(Pieces.macOS)."), "\(said)")
     }
 
     /// After five minutes Yawn only looks twice a minute. But whoever comes back to its window wants to go on.

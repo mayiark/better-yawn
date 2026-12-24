@@ -18,6 +18,7 @@ import YawnCore
     var shortcuts: [PhoneShortcut] = [.open(mayReplace: false)]
     var lastPhoneAutomation: Date?
     var phoneShowsList = true
+    var sendsAutomation = true
     /// Its iPhone opens Claude again and again once the iPhone step is done, as someone does who turned the automation on.
     var opensClaude = false
     private(set) var usedCode = 0

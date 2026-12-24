@@ -83,6 +83,24 @@ import YawnCore
         #expect(flow.page == .finish && flow.phone == .works && flow.stars.contains(.phone))
     }
 
+    /// Wake Mac from an older macOS comes without its automation. Nothing may say otherwise, whenever it was added.
+    @Test(arguments: [false, true]) func withoutTheAutomationThePressIsAll(wasAdded: Bool) async throws {
+        let (flow, fake) = try await start {
+            ($0.sendsAutomation, $0.phoneShowsList) = (false, false)
+            if wasAdded { $0.phoneShortcut = .added; $0.shortcuts = [.added] }
+        }
+        var said: [String] = [], parts: Set<SetupFlow.PhonePart> = []
+        flow.announce = { said.append($0) }
+        if !wasAdded { fake.shortcutWasAdded() }
+        try await wait { flow.phonePart == .press }
+        fake.steps[.phone] = .done
+        try await wait { flow.movesOn }
+        #expect(words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
+        try await wait { parts.insert(flow.phonePart); return flow.page == .finish }
+        #expect(parts == [.press] && flow.phone == .works && said.last == PhoneWords.works)
+        #expect(!said.contains { $0.contains("Turn on") || $0.contains("Automation") }, "\(said)")
+    }
+
     @Test(arguments: SetupFlow.PhonePart.allCases.filter { ![.again, .find, .automate].contains($0) })
     func aPressCountsWhateverThePageShows(part: SetupFlow.PhonePart) async throws {
         let (flow, fake) = try await start()

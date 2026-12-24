@@ -19,6 +19,8 @@ struct Pieces {
     /// Sends a file with AirDrop, and waits until macOS's window for that is closed.
     var airDrop: (@MainActor (URL) async -> PhoneSending)?
     var login: any LoginItem
+    /// The version of macOS, without what comes after the point.
+    var macOS = Self.macOS
     /// The same every time, and different on every Mac. Nil if nobody knows.
     var thisMac: String?
     /// Nil if this copy can't update itself.
@@ -46,6 +48,13 @@ struct Pieces {
     /// knows whether that works.
     typealias KeepReachable = @Sendable (_ tell: @escaping @Sendable (PhoneTrouble?) async -> Void) async -> Void
     var keepPhoneReachable: KeepReachable?
+
+    /// From the system itself, because macOS may tell a program that was built with an older Xcode another number.
+    static let macOS: Int = {
+        var text = [CChar](repeating: 0, count: 32), size = text.count - 1
+        guard sysctlbyname("kern.osproductversion", &text, &size, nil, 0) == 0 else { return 0 }
+        return Int(String(cString: text).prefix { $0 != "." }) ?? 0
+    }()
 }
 
 /// An agent someone only has in the Terminal is approved with other words.
@@ -123,6 +132,7 @@ struct NoPhone: PhoneLinking {
     private(set) var phoneShortcut: PhoneShortcut?
     var lastPhoneAutomation: Date? { coordinator.lastAutomation }
     var phoneShowsList: Bool { coordinator.lastWasFirst }
+    var sendsAutomation: Bool { pieces.macOS >= 27 }
     private(set) var ownServer: String?
     private(set) var phoneIsPaired = false
     /// Also before the first press.
@@ -852,7 +862,7 @@ struct NoPhone: PhoneLinking {
                 newKey = false
                 if !isAdded {
                     phoneShortcut = .open(mayReplace: try await own.add())
-                    coordinator.madeWakeMac()
+                    if sendsAutomation { coordinator.madeWakeMac() }       // otherwise the iPhone's list would be empty
                 }
             } catch {
                 try Task.checkCancellation()
