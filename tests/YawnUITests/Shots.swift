@@ -8,11 +8,11 @@ import YawnCore
 @MainActor enum Shots {
     struct Shot { var name: String; var view: AnyView }
 
-    /// A moment of setup. `picture` is what the design's prototype calls the same one.
+    /// A moment of setup. `picture` is the name that the tests use for it.
     struct Moment { var picture: String, view: AnyView }
 
     static func setup(_ page: SetupFlow.Page, _ steps: [SetupStep: StepState] = [:], looksAway: Bool = false, movesOn: Bool = false,
-                      taken: Bool = false, inTerminal: Bool = false, claudeInTerminal: Bool = false, isAdmin: Bool = true, shares: Bool? = nil,
+                      taken: Bool = false, inTerminal: Bool = false, claudeInTerminal: Bool = false, isAdmin: Bool = true, counts: Bool? = nil,
                       trouble: PhoneTrouble? = nil, isOff: Bool = false, sleepTrouble: SleepTrouble? = nil, part: SetupFlow.PhonePart = .add, scale: Double = 1) -> AnyView {
         let order: [SetupFlow.Page] = [.password, .sleep, .agents, .phone]
         var all: [SetupStep: StepState] = [:]
@@ -25,7 +25,7 @@ import YawnCore
         fake.phoneIsTaken = taken
         fake.codexIsInTerminal = inTerminal
         fake.claudeIsInTerminal = claudeInTerminal
-        fake.countsThisMac = shares
+        fake.countsThisMac = counts
         fake.phoneTrouble = trouble
         fake.settings.enabled = !isOff
         fake.sleepIsOffElsewhere = page == .sleep
@@ -42,7 +42,7 @@ import YawnCore
         let everything: [SetupStep: StepState] = [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done]
         return [
             Moment(picture: "welcome", view: setup(.welcome, scale: scale)),
-            Moment(picture: "welcomeshares", view: setup(.welcome, shares: true, scale: scale)),
+            Moment(picture: "welcomecounted", view: setup(.welcome, counts: true, scale: scale)),
             Moment(picture: "password", view: setup(.password, scale: scale)),
             Moment(picture: "typing", view: setup(.password, looksAway: true, scale: scale)),
             Moment(picture: "allowed", view: setup(.password, [.keepAwake: .done], movesOn: true, scale: scale)),

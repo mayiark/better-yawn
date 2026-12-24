@@ -57,16 +57,16 @@ private struct Login: LoginItem {
     private(set) var noted: [Bool] = []
     private(set) var app: Controller!
 
-    init(folder: URL = FileManager.default.temporaryDirectory.appending(path: "yawn-telemetry-\(UUID())"), shares: Bool = true, sender: UsageSender? = nil) {
+    init(folder: URL = FileManager.default.temporaryDirectory.appending(path: "yawn-telemetry-\(UUID())"), counts: Bool = true, sender: UsageSender? = nil) {
         self.folder = folder
-        let share: (@Sendable (Bool) async -> Bool)? = if shares { { [weak self] in await self?.share(isFirst: $0) ?? true } } else { nil }
+        let send: (@Sendable (Bool) async -> Bool)? = if counts { { [weak self] in await self?.send(isFirst: $0) ?? true } } else { nil }
         app = Controller(Pieces(
             agents: around, hooks: Hooks(), installedAgents: { [.claude: .app] }, sensors: around, blocker: Helper(), login: Login(),
-            sendCount: sender?.send ?? share, clock: clock, folder: folder,
+            sendCount: sender?.send ?? send, clock: clock, folder: folder,
             sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}))
     }
 
-    private func share(isFirst: Bool) async -> Bool {
+    private func send(isFirst: Bool) async -> Bool {
         firsts.append(isFirst)
         let file = (try? String(contentsOf: folder.appending(path: "state.json"), encoding: .utf8)) ?? ""
         noted.append(file.contains("\"lastCounted\":\(Int(clock.now.timeIntervalSince1970 / 86_400))"))
@@ -152,7 +152,7 @@ private struct Login: LoginItem {
     }
 
     @Test func withoutAServerThereIsNoSwitch() {
-        let w = World(shares: false)
+        let w = World(counts: false)
         w.app.countsThisMac = true
         #expect(w.app.countsThisMac == nil)
     }
@@ -189,7 +189,7 @@ private struct Login: LoginItem {
     }
 
     /// Rather one too few than one too many.
-    @Test(arguments: [#"{"settings":{},"setupWasBegun":true"#, #"{"setupWasBegun":true,"lastCounted":"?"}"#, #"{"setupWasBegun":true,"lastSha"#, ""])
+    @Test(arguments: [#"{"settings":{},"setupWasBegun":true"#, #"{"setupWasBegun":true,"lastCounted":"?"}"#, #"{"setupWasBegun":true,"lastCou"#, ""])
     func aDamagedFileIsNoNewMac(text: String) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-telemetry-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -230,7 +230,7 @@ private struct Login: LoginItem {
 
     /// Its first screen said nothing about sending, so the newer copy must not start with it.
     @Test func whoSetUpACopyWithoutACounterIsNeverCounted() async throws {
-        let old = World(shares: false)
+        let old = World(counts: false)
         old.app.beginSetup()
         await old.app.start()
         old.app.finishSetup()
