@@ -1597,6 +1597,23 @@ private final class FakeApp: @unchecked Sendable {
         DNSServiceRefDeallocate(control)
     }
 
+    /// The pretend call notes what it was asked for. It can't take a list along, so that one is outside.
+    @Test func macOSHearsTheRightNumbers() {
+        let ends = ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001)
+        let letGo = SleepKeepalive.request(ends, on: .main, gone: {}) { _, _, mac, server, seconds, _, _ in
+            func text(_ end: UnsafePointer<sockaddr>) -> String {
+                end.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { end in
+                    "\(end.pointee.sin_family == AF_INET ? "" : "not ")IPv4 \(String(cString: inet_ntoa(end.pointee.sin_addr))):\(UInt16(bigEndian: end.pointee.sin_port))"
+                }
+            }
+            let words = "\(text(mac)) to \(text(server)) every \(seconds) s"
+            heardByMacOS.withLock { $0.append(words) }
+            return DNSServiceErrorType(kDNSServiceErr_Refused)
+        }
+        #expect(letGo == nil)
+        #expect(heardByMacOS.withLock { $0 } == ["IPv4 192.168.1.20:50123 to IPv4 104.18.0.1:443 every 180 s"])
+    }
+
     /// Only looks the call up, and never makes it.
     @Test func aMacOSWithoutTheCallOnlyMeansNo() {
         #expect(SleepKeepalive.find("DNSServiceSomethingThatIsGone") == nil)
@@ -1606,6 +1623,8 @@ private final class FakeApp: @unchecked Sendable {
         #expect(180...240 ~= SleepKeepalive.seconds)
     }
 }
+
+private let heardByMacOS = OSAllocatedUnfairLock<[String]>(initialState: [])
 
 private final class Kept: @unchecked Sendable {
     private let lock = NSLock()
