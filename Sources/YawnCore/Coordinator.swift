@@ -304,6 +304,7 @@ public struct SystemClock: TimeKeeping {
         sleeper?.cancel()
         releaseFailures = 0
         if !releaseConfirmed { held = true }    // an earlier release may have failed, so try again
+        phoneCheck?.cancel()
         act()
         await worker?.value
         await sleeper?.value
@@ -630,14 +631,15 @@ public struct SystemClock: TimeKeeping {
 
     private func letGo() async {
         // A Mac that falls asleep on a dead connection can't be woken, so it is tested while the Mac still can't sleep.
-        if wasOnline, mac?.lidClosedSince != nil, releaseFailures == 0, !quitting {
-            phone.check()
+        // Meanwhile an agent may go on: sometimes one thing has ended, and the next only begins a moment later.
+        if wasOnline || status.decision == .allowSleep(.agentsDone), mac?.lidClosedSince != nil, releaseFailures == 0, !quitting {
+            if wasOnline { phone.check() }
             let check = Task { _ = try? await clock.sleep(Self.timeToCheckPhone) }
             phoneCheck = check
             await check.value
             phoneCheck = nil
             if refresh().isHold { changed = true; return }
-            if check.isCancelled {
+            if check.isCancelled, !quitting {
                 // Something needed the Mac and is over already. So the whole wait begins again, with a renewal, as always for a hold.
                 try? await blocker.hold(until: limits.heatLimit)
                 changed = true

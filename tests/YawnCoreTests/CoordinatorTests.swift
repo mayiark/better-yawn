@@ -167,7 +167,7 @@ private struct FakeSensors: MacSensing {
         w.blocker.failSleep = true
         await w.wait(2)
         #expect(w.log.last == "problem: none any more")
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         #expect(w.log.last == "asking for sleep failed")
     }
 
@@ -297,13 +297,13 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.block) >= 6 && w.blocker.count(.block) <= 8)
 
         w.blocker.calls = []
-        await w.agent(kind, nil)
-        #expect(w.blocker.calls == [.release, .sleep])
+        await w.agent(kind, nil); await w.wait(5)
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep])
         #expect(w.yawn.status.lastSleep == .agentsDone)
         // Nothing ticks once the Mac may sleep, and it is never asked to sleep again.
         #expect(w.clock.waiting == 0)
         await w.wait(300)
-        #expect(w.blocker.calls == [.release, .sleep])
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep] && w.blocker.count(.sleep) == 1)
     }
 
     @Test func lidOpenOnlyReleases() async {
@@ -334,7 +334,7 @@ private struct FakeSensors: MacSensing {
     @Test func wakeHoldsAtOnceEvenAfterANightAsleep() async {
         let w = await World()
         await w.workWithLidClosed()
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         w.blocker.calls = []
         w.clock.nap(9 * 3600)
         await w.pressWake()     // no time passes
@@ -488,7 +488,7 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         await w.workWithLidClosed()
         w.blocker.during[.release] = { await w.pressWake(turns: 50) }
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         #expect(w.blocker.count(.sleep) == 0 && w.blocker.calls.last == .block)
         #expect(w.yawn.status.decision == .hold(.phoneInUse))
     }
@@ -508,7 +508,7 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         w.blocker.ignoresSleep = true
         await w.workWithLidClosed()
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         await w.wait(3)
         let first = await Press(w)
         #expect(w.blocker.calls.last == .block && first.reply == nil)
@@ -527,13 +527,14 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         w.blocker.ignoresSleep = true
         await w.workWithLidClosed()
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         await w.wait(3)
         let press = await Press(w)
         await w.wait(1)
         w.blocker.calls = []
         w.clock.nap(asleep)
         await w.settle()
+        if asleep > 60 { await w.wait(5) }
         #expect(press.reply?.awake == (asleep < 60))
         #expect(w.blocker.calls.contains(.block) == (asleep < 60))
         if asleep < 60 { #expect(await Press(w).reply?.awake == true, "pressed again after the wake") }
@@ -544,14 +545,14 @@ private struct FakeSensors: MacSensing {
     func everyOtherPressIsAnsweredAtOnce(when: String) async {
         let w = await World()
         switch when {
-        case "asleep": await w.workWithLidClosed(); await w.agent(nil)
+        case "asleep": await w.workWithLidClosed(); await w.agent(nil); await w.wait(5)
         case "agent works": await w.workWithLidClosed()
         case "agent works, lid open": await w.agent(.working)
         case "never asked": await w.lid(closed: true)
         case "long ago", "lid opened":
             w.blocker.ignoresSleep = true
             await w.workWithLidClosed()
-            await w.agent(nil)
+            await w.agent(nil); await w.wait(5)
             if when == "lid opened" { await w.wait(3); await w.lid(closed: false) } else { await w.wait(200) }
         default: break
         }
@@ -676,6 +677,47 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.calls.suffix(2) == [.release, .sleep])
     }
 
+    /// One thing ends and the next only begins a moment later: Claude hears of a subagent's end, or a script starts its next `claude -p`.
+    @Test(arguments: [false, true]) func workThatGoesOnAMomentLaterKeepsAClosedMacAwake(hasPhone: Bool) async {
+        let w = await World()
+        if hasPhone { w.phone.input.yield(.connected(true)) }
+        await w.workWithLidClosed()
+        for pause in [0, 1, 4] {
+            await w.agent(nil)
+            if pause > 0 { await w.wait(pause) }
+            await w.agent(.working)
+            await w.wait(20)
+            #expect(w.blocker.count(.release) == 0 && w.blocker.count(.sleep) == 0)
+        }
+        await w.agent(nil)
+        await w.wait(5)
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep] && w.phone.checks == (hasPhone ? 4 : 0))
+    }
+
+    @Test(arguments: [false, true]) func quittingDoesNotWaitForWorkThatMayGoOn(hasPhone: Bool) async {
+        let w = await World()
+        if hasPhone { w.phone.input.yield(.connected(true)) }
+        await w.workWithLidClosed()
+        await w.agent(nil)
+        #expect(w.blocker.count(.release) == 0)
+        Task { await w.yawn.stop() }
+        await w.settle()        // no time passes
+        #expect(w.blocker.count(.release) == 1)
+    }
+
+    /// Without an iPhone, a limit and what the user chose let it sleep at once.
+    @Test(arguments: ["heat", "battery", "turned off"]) func onlyWorkThatMayGoOnIsWaitedFor(why: String) async {
+        let w = await World()
+        await w.workWithLidClosed()
+        switch why {
+        case "heat": w.change { $0.heat = .critical }
+        case "battery": w.change { $0.onBattery = true; $0.batteryPercent = 5 }
+        default: w.yawn.settings.enabled = false
+        }
+        await w.settle()
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep])
+    }
+
     @Test func anOldPressDoesNothing() async {
         let w = await World()
         await w.lid(closed: true)
@@ -726,7 +768,7 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         await w.workWithLidClosed()
         w.blocker.during[.release] = { w.lidReally(closed: false) }
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         #expect(w.blocker.calls.last == .release)
         await w.lid(closed: false)
         #expect(w.blocker.count(.sleep) == 0 && w.clock.waiting == 0)
@@ -1176,7 +1218,7 @@ private struct FakeSensors: MacSensing {
         #expect(w.yawn.status.decision == .hold(.phoneInUse))
         w.yawn.settings.wakesFromPhone = false
         w.phone.input.yield(.connected(false))
-        await w.settle()
+        await w.settle(); await w.wait(5)
         #expect(w.phone.ask == nil && w.blocker.calls.last == .sleep)
         // What was still on its way doesn't count.
         await w.pressWake()
@@ -1331,7 +1373,7 @@ private struct FakeSensors: MacSensing {
         await w.agent(.waitingForUser)
         w.blocker.calls = []
         w.clock.nap(3600)       // the Mac slept anyway, and woke long after the grace period
-        await w.settle()
+        await w.settle(); await w.wait(5)
         #expect(w.blocker.calls == [.release, .sleep])
     }
 
@@ -1516,7 +1558,7 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         await w.workWithLidClosed()
         w.blocker.failRelease = true
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         #expect(w.blocker.count(.sleep) == 0 && w.yawn.status.problem?.contains("15 seconds") == true)
         w.blocker.failRelease = false
         await w.wait(8)
@@ -1537,7 +1579,7 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         await w.workWithLidClosed()
         if fails { w.blocker.failSleep = true } else { w.blocker.ignoresSleep = true }
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.problem == nil)
         await w.wait(45)
         #expect(w.blocker.count(.sleep) == 2 && w.yawn.status.problem?.contains("stayed awake") == true)
@@ -1552,7 +1594,7 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         await w.workWithLidClosed()
         w.blocker.ignoresSleep = true
-        await w.agent(nil)
+        await w.agent(nil); await w.wait(5)
         await w.lid(closed: false)
         await w.wait(100)
         #expect(w.blocker.count(.sleep) == 1 && w.clock.waiting == 0)
@@ -1877,7 +1919,7 @@ private struct FakeSensors: MacSensing {
         let w = await World()
         await w.workWithLidClosed()
         w.agents.input.finish()
-        await w.settle()
+        await w.settle(); await w.wait(5)
         #expect(w.blocker.calls.last == .sleep && w.yawn.status.problem?.contains("agents") == true)
     }
 
@@ -2293,7 +2335,7 @@ private extension World {
         #expect(w.holds)
         w.blocker.calls = []
         w.yawn.skipPlannedRuns()
-        await w.settle()
+        await w.settle(); await w.wait(5)
         #expect(!w.holds && w.blocker.calls == [.release, .sleep])
     }
 
