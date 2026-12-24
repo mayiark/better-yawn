@@ -64,19 +64,34 @@ extension EnvironmentValues {
 
 // MARK: - Buttons
 
+/// Tells a style whether its button has the keyboard. Inside a `ButtonStyle`, SwiftUI's own `isFocused` stays false.
+private struct WithKeyboard<Style: ButtonStyle>: View {
+    let configuration: PrimitiveButtonStyleConfiguration
+    let style: (Bool) -> Style
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Button(configuration).buttonStyle(style(focused)).focused($focused).focusEffectDisabled()
+    }
+}
+
 /// The one thing to press.
-struct FatButton: ButtonStyle {
+struct FatButton: PrimitiveButtonStyle {
     var height = 50.0, side = 25.0, size = 18.0, weight = 850
     var fill: Color?, text: Color?
     var wide = false
 
-    func makeBody(configuration: Configuration) -> some View { Face(style: self, configuration: configuration) }
+    func makeBody(configuration: Configuration) -> some View { WithKeyboard(configuration: configuration) { Inner(style: self, focused: $0) } }
+
+    private struct Inner: ButtonStyle {
+        let style: FatButton, focused: Bool
+        func makeBody(configuration: Configuration) -> some View { Face(style: style, focused: focused, configuration: configuration) }
+    }
 
     private struct Face: View {
-        let style: FatButton
-        let configuration: Configuration
+        let style: FatButton, focused: Bool
+        let configuration: ButtonStyleConfiguration
         @Environment(\.colorScheme) private var scheme
-        @Environment(\.isFocused) private var focused
         @Environment(\.accessibilityReduceMotion) private var still
         @Environment(\.textScale) private var scale
         @State private var hovering = false
@@ -103,16 +118,20 @@ struct FatButton: ButtonStyle {
     }
 }
 
-struct QuietButton: ButtonStyle {
+struct QuietButton: PrimitiveButtonStyle {
     var size = 16.0
 
-    func makeBody(configuration: Configuration) -> some View { Face(size: size, configuration: configuration) }
+    func makeBody(configuration: Configuration) -> some View { WithKeyboard(configuration: configuration) { Inner(size: size, focused: $0) } }
+
+    private struct Inner: ButtonStyle {
+        let size: CGFloat, focused: Bool
+        func makeBody(configuration: Configuration) -> some View { Face(size: size, focused: focused, configuration: configuration) }
+    }
 
     private struct Face: View {
-        let size: CGFloat
-        let configuration: Configuration
+        let size: CGFloat, focused: Bool
+        let configuration: ButtonStyleConfiguration
         @Environment(\.colorScheme) private var scheme
-        @Environment(\.isFocused) private var focused
         @Environment(\.textScale) private var scale
 
         var body: some View {
