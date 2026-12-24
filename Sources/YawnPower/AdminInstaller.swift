@@ -17,19 +17,23 @@ struct AdminInstaller: HelperInstalling {
         return files.areIntact() ? .ready : .notInstalled
     }
 
-    func install() async throws {
-        guard app == HelperWire.appPath else { throw HelperError.wrongPlace }
-        guard let expectedHash, let text = script.install(hash: expectedHash) else { throw HelperError.noHelperInApp }
-        try await runner.run(text, explaining: """
-            Yawn wants to install a helper that keeps your Mac awake with the lid closed. It runs with administrator \
-            rights, and removing it needs your password again.
-            """)
-    }
+    func install() async throws { try await runner.run(request(.install)) }
+    func remove() async throws { try await runner.run(request(.remove)) }
 
-    func remove() async throws {
-        try await runner.run(script.remove(), explaining: """
-            Yawn wants to turn normal sleep back on and remove its helper.
-            """)
+    func request(_ job: AdminJob) throws -> AdminRequest {
+        switch job {
+        case .install:
+            guard app == HelperWire.appPath else { throw HelperError.wrongPlace }
+            guard let expectedHash, let text = script.install(hash: expectedHash) else { throw HelperError.noHelperInApp }
+            return .init(job: job, script: text, explaining: """
+                Yawn wants to install a helper that keeps your Mac awake with the lid closed. It runs with administrator \
+                rights, and removing it needs your password again.
+                """)
+        case .remove:
+            return .init(job: job, script: script.remove(), explaining: """
+                Yawn wants to turn normal sleep back on and remove its helper.
+                """)
+        }
     }
 
     func leftovers() -> Bool {
@@ -40,32 +44,50 @@ struct AdminInstaller: HelperInstalling {
     func isSwitchedOff() -> Bool { SMAppService.statusForLegacyPlist(at: URL(filePath: files.plist)) == .requiresApproval }
 }
 
+struct AdminRequest: Sendable {
+    /// Only tests have nothing to explain, and then macOS doesn't ask.
+    var job: AdminJob, script: String, explaining: String?
+    var source: String { PasswordWindow.source(script, explaining: explaining) }
+}
+
 protocol AdminRunning: Sendable {
-    func run(_ script: String, explaining: String) async throws
+    func run(_ request: AdminRequest) async throws
 }
 
 /// macOS's own admin password window. The password goes to macOS and never to Yawn.
 struct PasswordWindow: AdminRunning {
     @MainActor private(set) static var isOpen = false
+    /// Yawn asks by itself, and nothing else gets its turn on the main thread.
+    @MainActor private(set) static var standsStill = false
     @MainActor static var around: (() -> () -> Void)?
+    var child = PasswordChild()
 
-    /// AppleScript only works on the main thread, so Yawn's own windows pause while the password window is open.
-    @MainActor func run(_ script: String, explaining: String) async throws {
-        try Self.execute(Self.source(script, explaining: explaining))
+    @MainActor func run(_ request: AdminRequest) async throws {
+        guard !Self.isOpen else { throw HelperError.cancelled }     // never two at once
+        let after = Self.around?()
+        Self.isOpen = true
+        defer { Self.isOpen = false; after?() }
+        // Without the second Yawn it works too, but this one stands still meanwhile.
+        let number = await child.ask(request.job) ?? Self.executeHere(request.source)
+        if number != 0 { throw Self.error(for: number) }
     }
 
     static func source(_ script: String, explaining: String?) -> String {
         "do shell script \(quoted(script))" + (explaining.map { " with prompt \(quoted($0)) with administrator privileges" } ?? "")
     }
 
-    @MainActor static func execute(_ source: String) throws {
+    @MainActor private static func executeHere(_ source: String) -> Int {
+        standsStill = true
+        defer { standsStill = false }
+        return execute(source)
+    }
+
+    /// AppleScript's number for what went wrong, or 0.
+    @MainActor static func execute(_ source: String) -> Int {
+        guard let script = NSAppleScript(source: source) else { return -1 }
         var problem: NSDictionary?
-        let after = around?()
-        isOpen = true
-        defer { isOpen = false; after?() }
-        withoutEnvironment { _ = NSAppleScript(source: source)?.executeAndReturnError(&problem) }
-        guard let problem else { return }
-        throw Self.error(for: problem[NSAppleScript.errorNumber] as? Int ?? -1)
+        withoutEnvironment { _ = script.executeAndReturnError(&problem) }
+        return problem.map { $0[NSAppleScript.errorNumber] as? Int ?? -1 } ?? 0
     }
 
     static func error(for code: Int) -> HelperError {
@@ -80,7 +102,7 @@ struct PasswordWindow: AdminRunning {
         }
     }
 
-    /// AppleScript hands the script to a shell, along with this app's environment. Whoever started Yawn chose that
+    /// AppleScript hands the script to a shell, along with this program's environment. Whoever started Yawn chose that
     /// environment, and some of it (SHELLOPTS with PS4, exported functions) is run by the shell as commands, before
     /// the script itself can clean up. So for this moment there is no environment at all.
     @MainActor private static func withoutEnvironment(_ body: () -> Void) {
@@ -101,8 +123,10 @@ struct PasswordWindow: AdminRunning {
 }
 
 extension HelperSleepBlocker {
-    /// macOS is asking for the password, and until that ends, nothing else gets its turn on the main thread.
+    /// macOS is asking for the password, or the helper is being installed or removed.
     @MainActor public static var isAskingForPassword: Bool { PasswordWindow.isOpen }
+    /// The same, but without a second Yawn, so until that ends, nothing else gets its turn on the main thread.
+    @MainActor public static var standsStill: Bool { PasswordWindow.standsStill }
     /// Called right before macOS asks, whoever wanted that. What it returns is called right after.
     @MainActor public static func aroundPassword(_ work: @escaping () -> () -> Void) { PasswordWindow.around = work }
 }

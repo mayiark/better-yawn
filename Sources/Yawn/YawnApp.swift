@@ -28,6 +28,7 @@ enum Launch: Equatable {
 
 @main enum Main {
     static func main() {
+        PasswordChild.runIfAsked()
         guard Launch.current != .refused else {
             fputs("Open Yawn.app, or set YAWN_DEMO=1 for a pretend version that changes nothing.\n", stderr)
             exit(1)

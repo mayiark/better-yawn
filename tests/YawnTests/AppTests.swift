@@ -1371,7 +1371,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     /// macOS would never ask for the password there, so nothing may say that it's missing.
     @Test func outsideApplicationsYawnSaysSoAtOnce() async {
         struct Never: AdminRunning, HelperLinking {
-            func run(_ script: String, explaining: String) async throws { Issue.record("asks for the password") }
+            func run(_ request: AdminRequest) async throws { Issue.record("asks for the password") }
             func send(_ op: HelperOp, _ connection: ConnectionEnds?) async throws -> UInt64 { throw HelperError.noAnswer }
         }
         let w = World()
@@ -1732,16 +1732,17 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     /// tests in the middle, and it would look as if they had passed. 7 is only reached at the end.
     @Test func nothingQuitsYawnWhileThePasswordWindowIsOpen() async {
         await #expect(processExitsWith: .exitCode(7)) {
-            try await MainActor.run {
+            try await Task { @MainActor in
                 let delegate = AppDelegate()
                 var answers: [NSApplication.TerminateReply] = []
                 outsideMainQueue { answers.append(delegate.applicationShouldTerminate(.shared)) }
-                try PasswordWindow.execute(PasswordWindow.source("sleep 0.5", explaining: nil))
+                let window = PasswordWindow(child: PasswordChild { nil })
+                try await window.run(.init(job: .install, script: "sleep 0.5", explaining: nil))
                 #expect(answers == [.terminateCancel])
                 #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
-                #expect(throws: HelperError.failed(1)) { try PasswordWindow.execute(PasswordWindow.source("exit 1", explaining: nil)) }
-                #expect(!PasswordWindow.isOpen)
-            }
+                await #expect(throws: HelperError.failed(1)) { try await window.run(.init(job: .install, script: "exit 1", explaining: nil)) }
+                #expect(!PasswordWindow.isOpen && !PasswordWindow.standsStill)
+            }.value
             exit(7)
         }
     }

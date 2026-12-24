@@ -271,9 +271,10 @@ import Testing
             try await MainActor.run {
                 let one = try AdminScriptTests()
                 defer { one.clean() }
-                try PasswordWindow.execute(PasswordWindow.source(try #require(one.script.install(hash: one.hash)), explaining: nil))
+                #expect(PasswordWindow.execute(PasswordWindow.source(try #require(one.script.install(hash: one.hash)), explaining: nil)) == 0)
                 #expect(one.files.areIntact())
-                #expect(throws: HelperError.unsafeFolder) { try PasswordWindow.execute(PasswordWindow.source("exit 10", explaining: nil)) }
+                #expect(PasswordWindow.execute(PasswordWindow.source("exit 10", explaining: nil)) == 10)
+                #expect(PasswordWindow.execute("do shell") != 0, "no script at all")
             }
             exit(7)
         }
@@ -290,7 +291,7 @@ import Testing
                 let bad = ["SHELLOPTS": "xtrace", "PS4": "$(/usr/bin/touch '\(trap)')", "BASH_ENV": trap, "ENV": trap, "IFS": "/",
                            "BASH_FUNC_true%%": "() { /usr/bin/touch '\(trap)'; }", "DYLD_YAWN_TEST": "x"]
                 for (name, value) in bad { setenv(name, value, 1) }
-                try PasswordWindow.execute(PasswordWindow.source("true; /usr/bin/env > '\(seen)'", explaining: nil))
+                #expect(PasswordWindow.execute(PasswordWindow.source("true; /usr/bin/env > '\(seen)'", explaining: nil)) == 0)
                 #expect(!isPresent(trap))
                 let names = try String(contentsOfFile: seen, encoding: .utf8).split(separator: "\n").map { $0.prefix { $0 != "=" } }
                 #expect(Set(names).isSubset(of: ["PWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"]))
@@ -315,7 +316,7 @@ import Testing
 
 private final class FakeRunner: AdminRunning, @unchecked Sendable {
     var asked: [String] = []
-    func run(_ script: String, explaining: String) async throws { asked.append(explaining) }
+    func run(_ request: AdminRequest) async throws { asked.append(request.explaining ?? "") }
 }
 
 @Suite struct AdminInstallerTests {
