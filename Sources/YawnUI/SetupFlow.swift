@@ -80,8 +80,10 @@ import YawnCore
     /// Closes the window. For `isPhoneAgain`, which has no last page, and once Yawn was removed.
     @ObservationIgnored var end: () -> Void = {}
     /// The step goes on in another app, and the window stands small beside it.
-    enum Elsewhere {
+    enum Elsewhere: Equatable {
         case shortcuts, agent, browser
+        /// In the settings of an agent's app, from the last page.
+        case remoteControl(AgentKind)
         /// In macOS's window for AirDrop, which belongs to Yawn itself.
         case airDrop
     }
@@ -171,6 +173,12 @@ import YawnCore
         case .noKey: .unsure
         case .noServer, .network, .vpnOrCable, .helper, .macOS: .later
         }
+    }
+
+    /// Which agents the iPhone can start, or nil while it can't wake the Mac.
+    var remoteStart: RemoteStart? {
+        guard phone == .works else { return nil }
+        return RemoteStart(connected, inTerminal: { [controller] in $0 == .claude ? controller.claudeIsInTerminal : controller.codexIsInTerminal })
     }
 
     /// The pages with a progress star.
@@ -397,16 +405,34 @@ import YawnCore
 
     /// The button that opens ChatGPT or Terminal.
     func openCodex() {
-        sentTo = .agent
+        go(elsewhere: .agent)
+        controller.openHelp(for: .codex)
+    }
+
+    /// The buttons on the last page that open the settings of an agent's app.
+    func openRemoteControl(for agent: AgentKind) {
+        guard page == .finish else { return }
+        go(elsewhere: .remoteControl(agent))
+        controller.openRemoteControl(for: agent)
+    }
+
+    private func go(elsewhere place: Elsewhere) {
+        sentTo = place
         isSlow = false
         listening?.cancel()
         // Whoever has to sign in there first never sees the settings, and a window is closed quickly.
         listening = Task { [weak self, pace] in
             try? await Task.sleep(for: pace.reopen)
-            guard let self, !Task.isCancelled, sentTo == .agent else { return }
+            guard let self, !Task.isCancelled, sentTo == place else { return }
             isSlow = true
         }
-        controller.openHelp(for: .codex)
+    }
+
+    /// Yawn can't see whether the user turned it on, so they say when they are done.
+    func comeBack() {
+        guard case .remoteControl = sentTo else { return }
+        listening?.cancel()
+        (sentTo, isSlow) = (nil, false)
     }
 
     /// Before the browser opens with the page of an agent.

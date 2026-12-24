@@ -55,6 +55,7 @@ extension Pieces {
             sleepIsOff: { MacSensor.sleepIsOff() }, sleepIsOffForYawn: { HelperSleepBlocker.mayHaveTurnedSleepOff() },
             allowSleep: { do { try await helper.allowSleep() } catch { macOSLog("helper: \(error)"); throw error } },
             open: { open($0) },
+            openRemoteControl: { agent in Task { await openFirst(remoteControl(of: agent, app: AgentFinder().app(of: agent)), with: openPage) } },
             forgetPreferences: {
                 OpenAgain.stop()        // the end of removing Yawn
                 UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID)
@@ -104,6 +105,36 @@ extension Pieces {
         if let app { return (app, agent == .codex ? URL(string: "codex://settings") : nil) }
         // A folder gets a new window. The one that is open may be busy, and a Codex that already runs doesn't ask about Yawn.
         return terminal.map { ($0, .homeDirectory) }
+    }
+}
+
+extension Pieces {
+    /// Something to open: a page in an app, only the app, or a page in the browser.
+    struct Place: Equatable { var app: URL?, page: URL? }
+
+    /// Where the iPhone gets its permission to start work. The best place comes first. The last one says how it is done, for
+    /// someone whose app is gone or can't be opened.
+    static func remoteControl(of agent: AgentKind, app: URL?) -> [Place] {
+        let (page, help) = switch agent {
+        case .claude: ("claude://claude.ai/settings/claude-code", "https://code.claude.com/docs/en/remote-control")
+        case .codex: ("codex://settings/connections/computer", "https://learn.chatgpt.com/docs/remote-connections")
+        }
+        return (app.map { [Place(app: $0, page: URL(string: page)), Place(app: $0)] } ?? []) + [Place(page: URL(string: help))]
+    }
+
+    /// Goes on to the next one until something opens.
+    @MainActor static func openFirst(_ places: [Place], with open: (Place) async -> Bool) async {
+        for place in places where await open(place) { return }
+    }
+
+    @MainActor private static func openPage(_ place: Place) async -> Bool {
+        let configuration = NSWorkspace.OpenConfiguration()
+        return switch (place.app, place.page) {
+        case (let app?, let page?): (try? await NSWorkspace.shared.open([page], withApplicationAt: app, configuration: configuration)) != nil
+        case (let app?, nil): (try? await NSWorkspace.shared.openApplication(at: app, configuration: configuration)) != nil
+        case (nil, let page?): NSWorkspace.shared.open(page)
+        case (nil, nil): false
+        }
     }
 }
 

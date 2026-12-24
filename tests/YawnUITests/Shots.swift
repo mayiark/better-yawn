@@ -12,7 +12,7 @@ import YawnCore
     struct Moment { var picture: String, view: AnyView }
 
     static func setup(_ page: SetupFlow.Page, _ steps: [SetupStep: StepState] = [:], looksAway: Bool = false, movesOn: Bool = false,
-                      taken: Bool = false, inTerminal: Bool = false, isAdmin: Bool = true, shares: Bool? = nil,
+                      taken: Bool = false, inTerminal: Bool = false, claudeInTerminal: Bool = false, isAdmin: Bool = true, shares: Bool? = nil,
                       trouble: PhoneTrouble? = nil, isOff: Bool = false, sleepTrouble: SleepTrouble? = nil, part: SetupFlow.PhonePart = .add, scale: Double = 1) -> AnyView {
         let order: [SetupFlow.Page] = [.password, .sleep, .agents, .phone]
         var all: [SetupStep: StepState] = [:]
@@ -24,6 +24,7 @@ import YawnCore
         let fake = FakeController(steps: all.merging(steps) { $1 }, phoneLink: FakeController.link)
         fake.phoneIsTaken = taken
         fake.codexIsInTerminal = inTerminal
+        fake.claudeIsInTerminal = claudeInTerminal
         fake.sharesModel = shares
         fake.phoneTrouble = trouble
         fake.settings.enabled = !isOff
@@ -68,6 +69,8 @@ import YawnCore
             Moment(picture: "readynophone", view: setup(.finish, everything.merging([.phone: .notNeeded]) { $1 }, scale: scale)),
             Moment(picture: "readyclaude", view: setup(.finish, everything.merging([.codex: terminal]) { $1 }, scale: scale)),
             Moment(picture: "readycodex", view: setup(.finish, everything.merging([.claude: .notNeeded]) { $1 }, scale: scale)),
+            Moment(picture: "readyclaudeterminal", view: setup(.finish, everything.merging([.codex: .notNeeded]) { $1 }, claudeInTerminal: true, scale: scale)),
+            Moment(picture: "readycodexterminal", view: setup(.finish, everything.merging([.claude: .notNeeded]) { $1 }, inTerminal: true, scale: scale)),
             Moment(picture: "readylater", view: setup(.finish, everything, trouble: .network, scale: scale)),
             Moment(picture: "readyoff", view: setup(.finish, everything, isOff: true, scale: scale)),
             Moment(picture: "notconnected", view: setup(.finish, [.keepAwake: .done, .phone: .notNeeded], scale: scale)),

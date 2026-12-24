@@ -250,6 +250,23 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     #expect(Pieces.place(of: .codex, app: nil, terminal: nil) == nil)
 }
 
+/// Nobody ends up in front of nothing: without the page the app opens, and without the app a page that says how.
+@Test @MainActor func remoteControlAlwaysOpensSomething() async {
+    let claude = URL(filePath: "/Applications/Claude.app"), chat = URL(filePath: "/Applications/ChatGPT.app")
+    let all = Pieces.remoteControl(of: .claude, app: claude)
+    #expect(all.map(\.app) == [claude, claude, nil] && all.map { $0.page?.scheme } == ["claude", nil, "https"])
+    #expect(Pieces.remoteControl(of: .codex, app: chat).first == .init(app: chat, page: URL(string: "codex://settings/connections/computer")))
+    #expect(Pieces.remoteControl(of: .codex, app: nil).map { $0.page?.scheme } == ["https"])
+    for works in all.indices {
+        var tried: [Pieces.Place] = []
+        await Pieces.openFirst(all) { tried.append($0); return tried.count == works + 1 }
+        #expect(tried == Array(all[...works]))
+    }
+    var tried = 0
+    await Pieces.openFirst(all) { _ in tried += 1; return false }
+    #expect(tried == all.count)
+}
+
 @Test func onlyTheRealAppIsReal() {
     func launch(_ id: String?, _ path: String, _ environment: [String: String] = [:]) -> Launch {
         Launch(environment: environment, bundleID: id, bundlePath: path)
@@ -544,7 +561,10 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         let run = Task { await w.app.run(.codex) }
         #expect(await w.until { w.needsYou(.codex) })
         if case .needsYou(let text) = w.app.steps[.codex] { #expect(text.contains(words)) }
-        #expect(w.app.codexIsInTerminal == (form == .command))
+        #expect(w.app.codexIsInTerminal == (form == .command) && !w.app.claudeIsInTerminal)
+        w.installed = [.claude: form]
+        #expect(w.app.claudeIsInTerminal == (form == .command) && !w.app.codexIsInTerminal)
+        w.installed = [.codex: form]
         w.hooks.states[.codex] = .installed
         await run.value
         #expect(w.app.steps[.codex] == .done)

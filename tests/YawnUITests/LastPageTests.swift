@@ -27,14 +27,14 @@ import YawnCore
             .map(\.label).filter { !$0.isEmpty }
     }
 
-    private static let title = "Yawn is ready", menuBar = "Yawn is in your menu bar"
+    private static let title = "Yawn is ready", menuBar = "Yawn is in your menu bar", starts = "To start work from your iPhone, "
     private static func awake(_ who: String) -> String { "Your closed Mac stays awake while \(who) is working" }
     private static let notConnected = "Yawn isn’t connected to Claude Code or Codex yet"
     private static let sleeps = "Your Mac will sleep when you close the lid, even if an agent is working."
     private static let mightSleep = "Your Mac might sleep when you close the lid, even if an agent is working."
 
     @Test func namesOnlyConnectedAgents() {
-        let both = [Self.title, Self.awake("Claude Code or Codex"), "Your iPhone can wake it", Self.menuBar, "Done"]
+        let both = [Self.title, Self.awake("Claude Code or Codex"), "\(Self.starts)turn on Remote Control in both", "Open Claude", "Open ChatGPT", Self.menuBar, "Done"]
         #expect(read(fake()) == both && read(fake(), scale: 1.3) == both)
         #expect(read(fake([.codex: .notNeeded]))[1] == Self.awake("Claude Code"))
         #expect(read(fake([.claude: .notNeeded]))[1] == Self.awake("Codex"))
@@ -58,7 +58,7 @@ import YawnCore
         #expect(phone(taken) == not && phone(off) == not)
         let awakeIsOff = fake()
         awakeIsOff.settings.enabled = false
-        #expect(phone(awakeIsOff) == ["Your iPhone can wake your Mac"], "nothing before it says what “it” is")
+        #expect(phone(awakeIsOff) == ["\(Self.starts)turn on Remote Control in both", "Open Claude", "Open ChatGPT"])
         awakeIsOff.phoneTrouble = .network
         #expect(phone(awakeIsOff) == ["Your iPhone can’t wake your Mac right now"])
         awakeIsOff.phoneIsTaken = true
@@ -68,6 +68,59 @@ import YawnCore
         #expect(phone(trouble) == ["Your iPhone might not wake it", "Set up your iPhone"])
         trouble.settings.enabled = false
         #expect(phone(trouble) == ["Your iPhone might not wake your Mac", "Set up your iPhone"])
+    }
+
+    /// What the iPhone needs before it can start an agent, and only for the agents that Yawn is connected to.
+    @Test(arguments: [1, 1.3]) func saysHowTheIPhoneStartsAnAgent(scale: Double) {
+        func line(_ steps: [SetupStep: StepState], inTerminal: [AgentKind] = []) -> [String] {
+            let fake = fake(steps)
+            (fake.claudeIsInTerminal, fake.codexIsInTerminal) = (inTerminal.contains(.claude), inTerminal.contains(.codex))
+            return read(fake, scale: scale).dropFirst(2).dropLast(2).map { $0.replacing(Self.starts, with: "") }
+        }
+        let claude = ["turn on Remote Control in Claude", "Open Claude"], codex = ["turn on Remote Control in ChatGPT", "Open ChatGPT"]
+        #expect(line([.codex: .notNeeded]) == claude && line([.claude: .notNeeded]) == codex)
+        #expect(line([.codex: .needsYou("")]) == claude && line([.claude: .waiting]) == codex, "Yawn doesn't hear from the other one")
+        #expect(line([:], inTerminal: [.codex]) == claude && line([:], inTerminal: [.claude]) == codex, "one with an app is enough")
+        #expect(line([.codex: .notNeeded], inTerminal: [.claude]) == ["run claude remote-control in your project"])
+        #expect(line([.claude: .notNeeded], inTerminal: [.codex]) == ["get the ChatGPT app for Mac", "Get ChatGPT"])
+        #expect(line([:], inTerminal: [.claude, .codex]) == ["run claude remote-control in your project"])
+    }
+
+    /// Before the iPhone can wake the Mac, there is nothing to start.
+    @Test func anIPhoneThatCannotWakeComesFirst() {
+        let taken = fake(), off = fake(), trouble = fake(), noKey = fake()
+        taken.phoneIsTaken = true
+        off.settings.wakesFromPhone = false
+        (trouble.phoneTrouble, noKey.phoneTrouble) = (.network, .noKey)
+        for fake in [taken, off, trouble, noKey, fake([.phone: .waiting]), fake([.phone: .needsYou("")]), fake([.phone: .failed("No.")]), fake([.phone: .notNeeded])] {
+            #expect(!read(fake).contains { $0.contains("Remote Control") || $0.hasPrefix("Open") || $0.hasPrefix("Get") })
+        }
+        #expect(read(noKey).contains("Set up your iPhone"))
+    }
+
+    /// The settings open beside a small window that says where they are. Yawn never hears that it is done.
+    @Test func theButtonsOpenTheSettings() async throws {
+        let fake = fake()
+        var pace = quick
+        pace.reopen = .milliseconds(60)
+        let flow = SetupFlow(controller: fake, pace: pace, page: .finish)
+        func small() -> [String] { Accessible.elements(SmallSetup(flow: flow, settled: true)).map(\.label).filter { !$0.isEmpty } }
+        #expect(Accessible.press("Open ChatGPT", in: SetupView(flow: flow, settled: true) {}))
+        #expect(fake.openedRemoteControl == [.codex] && flow.sentTo == .remoteControl(.codex))
+        #expect(small() == ["Turn on Remote Control", RemoteStart.place(.codex), "Back"])
+        // Signed out or older, the app shows something else.
+        try await wait("can open it again") { flow.isSlow }
+        #expect(small() == ["Turn on Remote Control", RemoteStart.place(.codex), PhoneWords.openAgain, "Back"])
+        #expect(Accessible.press(PhoneWords.openAgain, in: SmallSetup(flow: flow, settled: true)))
+        #expect(fake.openedRemoteControl == [.codex, .codex] && !flow.isSlow && flow.page == .finish)
+        #expect(Accessible.press("Back", in: SmallSetup(flow: flow, settled: true)))
+        #expect(flow.sentTo == nil && flow.page == .finish && flow.ending == .ready)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(!flow.isSlow, "the clock stops")
+        #expect(Accessible.press("Open Claude", in: SetupView(flow: flow, settled: true) {}))
+        #expect(fake.openedRemoteControl.last == .claude && small().contains(RemoteStart.place(.claude)))
+        flow.close()
+        #expect(flow.sentTo == nil && fake.ran.isEmpty)
     }
 
     @Test func withoutAnAgentItSaysSo() {
@@ -239,6 +292,10 @@ import YawnCore
         }
         try press(SetupFlow(controller: fake([.phone: .waiting]), page: .finish))
         #expect(closed == 1)
+        let ready = fake()
+        try press(SetupFlow(controller: ready, page: .finish))
+        #expect(closed == 2 && ready.openedRemoteControl.isEmpty)
+        closed = 1
         let flow = SetupFlow(controller: fake([.claude: .waiting, .codex: .notNeeded]), page: .finish)
         try press(flow)
         #expect(closed == 1 && flow.page == .agents)
@@ -287,7 +344,11 @@ import YawnCore
 
     /// Nothing touches the pillow or its star, not even large words.
     @Test(arguments: [1, 1.1, 1.15, 1.2, 1.3]) func theLinesStayClearOfThePillow(scale: Double) throws {
-        for fake in [fake(), fake([.phone: .waiting]), fake([.phone: .notNeeded]), fake([.codex: .notNeeded])] {
+        let terminal = fake([.codex: .notNeeded]), noApp = fake([.claude: .notNeeded]), off = fake()
+        terminal.claudeIsInTerminal = true
+        noApp.codexIsInTerminal = true
+        off.settings.enabled = false
+        for fake in [fake(), fake([.phone: .waiting]), fake([.phone: .notNeeded]), fake([.codex: .notNeeded]), fake([.claude: .notNeeded]), terminal, noApp, off] {
             let flow = SetupFlow(controller: fake, page: .finish)
             let elements = Accessible.elements(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)).filter { !$0.label.isEmpty }
             let pillow = Stage.pillow(in: .ready(phone: nil), textScale: scale, dark: false), unit = pillow.size / Shapes.box
@@ -316,7 +377,7 @@ import YawnCore
         for phone in [StepState.done, .notNeeded] {
             let fake = fake([.phone: phone])
             let flow = SetupFlow(controller: fake, page: .finish)
-            let lines = Accessible.elements(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)).filter { !$0.label.isEmpty }.dropFirst().dropLast()
+            let lines = Accessible.elements(SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)).filter { $0.label.hasPrefix("You") || $0.label.hasPrefix("To start") || $0.label == Self.menuBar }
             let middles = LastPage.middles(LastPage.rows(phone: phone == .done), scale)
             #expect(lines.count == middles.count)
             for (line, middle) in zip(lines, middles) { #expect(abs(line.frame.midY - middle) < 1.5, "\(line.label)") }

@@ -157,7 +157,7 @@ enum Beside {
 
     /// The first app that comes to the front is the one the user was sent to. For Shortcuts the name is known.
     @objc private func opened(_ notification: Notification) {
-        guard app == nil, flow.sentTo == .agent || flow.sentTo == .browser, let new = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        guard app == nil, ![nil, .shortcuts, .airDrop].contains(flow.sentTo), let new = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               new.processIdentifier != getpid() else { return }
         app = new.processIdentifier
         place()
@@ -257,7 +257,9 @@ struct SmallSetup: View {
             HStack(spacing: 14) {
                 if hasNext { Button("Next") { flow.next() }.buttonStyle(FatButton(height: 40, side: 18, size: 15)).fixedSize() }
                 if let openAgain, flow.isSlow, !flow.movesOn { Button(PhoneWords.openAgain, action: openAgain).buttonStyle(QuietButton(size: 14)).fixedSize() }
-                Button(flow.isPhoneAgain ? "Close" : "Not now") { flow.skip() }.buttonStyle(QuietButton(size: 14)).fixedSize()
+                if case .remoteControl = flow.sentTo { Button("Back") { flow.comeBack() }.buttonStyle(QuietButton(size: 14)).fixedSize() } else {
+                    Button(flow.isPhoneAgain ? "Close" : "Not now") { flow.skip() }.buttonStyle(QuietButton(size: 14)).fixedSize()
+                }
             }
             .environment(\.textScale, 1)        // three of them have to fit
             .frame(height: 42, alignment: .leading)
@@ -275,6 +277,7 @@ struct SmallSetup: View {
         switch flow.sentTo {
         case .shortcuts: flow.addShortcut
         case .agent: flow.openCodex
+        case .remoteControl(let agent): { flow.openRemoteControl(for: agent) }
         case .airDrop, .browser, nil: nil
         }
     }
@@ -288,6 +291,7 @@ struct SmallSetup: View {
         case .airDrop: (PhoneWords.long(.send, flow.phoneApp), flow.help)
         case .agent: ("Approve Yawn", flow.request)
         case .browser: ("Install Claude Code or Codex", "Setup continues as soon as it’s installed.")
+        case .remoteControl(let agent): ("Turn on Remote Control", RemoteStart.place(agent))
         }
     }
 
@@ -296,7 +300,7 @@ struct SmallSetup: View {
         switch flow.sentTo {
         case .shortcuts, nil: (.addShortcut, .init(x: 352, y: 0, width: 388, height: 492))
         case .airDrop: (.send, .init(x: 338, y: 36, width: 422, height: 424))
-        case .agent, .browser: nil
+        case .agent, .browser, .remoteControl: nil
         }
     }
 

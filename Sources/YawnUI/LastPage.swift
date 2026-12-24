@@ -1,4 +1,5 @@
 import SwiftUI
+import YawnCore
 
 /// The last page of setup: what Yawn can do now, one line each. `SetupView` writes the lines, and `Stage` draws the small
 /// picture in front of each one. This is what both have to know.
@@ -65,5 +66,37 @@ enum LastPage {
     @MainActor static func menuBar(in context: GraphicsContext) {
         context.box(.init(x: -22, y: -15, width: 44, height: 30), radius: 7, fill: .white, edge: edge)
         context.draw(Image(nsImage: MenuBarArt.image(.sleep, height: 26)).renderingMode(.original), at: .init(x: 0, y: -0.5))
+    }
+}
+
+/// How the iPhone can start an agent on this Mac. That takes a setting in the agent's own app. Yawn can't see whether it is on
+/// already.
+struct RemoteStart: Equatable {
+    var words: String
+    /// The apps that have the setting.
+    var apps: [AgentKind] = []
+    /// The iPhone doesn't reach Codex in Terminal without the ChatGPT app.
+    var needsChatGPT = false
+
+    init?(_ connected: [AgentKind], inTerminal: (AgentKind) -> Bool) {
+        apps = connected.filter { !inTerminal($0) }
+        if !apps.isEmpty {
+            words = "To start work from your iPhone,\nturn on Remote Control in \(apps.count > 1 ? "both" : Self.app(apps[0]))"
+        } else if connected.contains(.claude) {
+            words = "To start work from your iPhone,\nrun claude remote-control in your project"
+        } else if connected.contains(.codex) {
+            words = "To start work from your iPhone,\nget the ChatGPT app for Mac"
+            needsChatGPT = true
+        } else { return nil }
+    }
+
+    static func app(_ agent: AgentKind) -> String { agent == .claude ? "Claude" : "ChatGPT" }
+
+    /// Beside the app, which may show something else first, such as its sign-in.
+    static func place(_ agent: AgentKind) -> String {
+        switch agent {
+        case .claude: "It’s in Claude’s settings under Claude Code. Choose “Continue and start new sessions”."
+        case .codex: "It’s in ChatGPT’s settings under Connections. Add your iPhone at “Control this Mac”."
+        }
     }
 }

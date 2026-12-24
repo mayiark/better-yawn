@@ -46,6 +46,9 @@ import YawnCore
     var phoneTrouble: PhoneTrouble?
     var phoneIsTaken = false
     var codexIsInTerminal = false
+    var claudeIsInTerminal = false
+    private(set) var openedRemoteControl: [AgentKind] = []
+    func openRemoteControl(for agent: AgentKind) { openedRemoteControl.append(agent) }
     var sleepIsOffElsewhere = false
     var knowsSleepIsOff = false { didSet { sleepTrouble = nil } }
     var sleepTrouble: SleepTrouble?

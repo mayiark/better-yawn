@@ -304,12 +304,13 @@ struct SetupView: View {
             title("Yawn is ready", LastPage.title.size, line: LastPage.title.line, tracking: -1, width: 500).padding(.bottom, LastPage.title.gap)
             ForEach(Array(rows.enumerated()), id: \.element) { i, row in
                 HStack(spacing: 10) {
-                    Lines(words(row), LastPage.text.size, 800, line: LastPage.text.line, width: 600)
+                    Lines(words(row), LastPage.text.size, 800, line: LastPage.text.line, width: 600, most: row == .phone && flow.remoteStart != nil ? 1.12 : 1.3)
                     if row == .phone, flow.phone == .notYet || flow.phone == .unsure {
                         Button("Set up") { flow.setUpPhone() }.buttonStyle(QuietButton()).fixedSize()
                             .environment(\.textScale, min(textScale, 1.12))
                             .accessibilityLabel("Set up your iPhone")
                     }
+                    if row == .phone, let start = flow.remoteStart { remote(start).environment(\.textScale, min(textScale, 1.12)) }
                 }
                 .frame(height: LastPage.height(row, textScale))
                 .padding(.leading, LastPage.indent)
@@ -323,6 +324,18 @@ struct SetupView: View {
         .padding(EdgeInsets(top: LastPage.top, leading: LastPage.left, bottom: 0, trailing: 0))
     }
 
+    private func remote(_ start: RemoteStart) -> some View {
+        HStack(spacing: 6) {
+            ForEach(start.apps, id: \.self) { agent in
+                let open = "Open \(RemoteStart.app(agent))"
+                Button(start.apps.count > 1 ? RemoteStart.app(agent) : open) { flow.openRemoteControl(for: agent) }.accessibilityLabel(open)
+            }
+            if start.needsChatGPT { Link("Get ChatGPT", destination: URL(string: "https://openai.com/codex")!) }
+        }
+        .buttonStyle(QuietButton())
+        .fixedSize()
+    }
+
     /// “It” is the Mac in the line above, unless that line is about something else.
     private var mac: String { flow.controller.settings.enabled ? "it" : "your Mac" }
 
@@ -332,7 +345,7 @@ struct SetupView: View {
         case .mac: "Your closed Mac stays awake while\n\(flow.connected.map(\.name).joined(separator: " or ")) is working"
         case .phone:
             switch flow.phone {
-            case .works: "Your iPhone can wake \(mac)"
+            case .works: flow.remoteStart?.words ?? "Your iPhone can wake \(mac)"
             case .unsure: "Your iPhone might not wake \(mac)"
             case .later: "Your iPhone can’t wake \(mac) right now"
             case .notYet, nil: "Your iPhone can’t wake \(mac) yet"

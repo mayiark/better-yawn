@@ -92,6 +92,8 @@ import YawnCore
             return flow
         }
         return [
+            ("remote-claude", flow(.remoteControl(.claude), .finish, [:])),
+            ("remote-chatgpt", flow(.remoteControl(.codex), .finish, [:], isSlow: true)),
             ("shortcuts", flow(.shortcuts, .phone, [:])),
             ("shortcuts-slow", flow(.shortcuts, .phone, [:], isSlow: true, mayReplace: true)),
             ("airdrop", flow(.airDrop, .phone, [:])),

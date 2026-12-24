@@ -39,6 +39,7 @@ struct Pieces {
     /// Has the helper turn sleep back on, whoever turned it off.
     var allowSleep: @MainActor () async throws -> Void = { throw CancellationError() }
     var open: @MainActor (AgentKind) -> Void
+    var openRemoteControl: @MainActor (AgentKind) -> Void = { _ in }
     var forgetPreferences: @MainActor () -> Void
     /// Moves Yawn itself to the Trash. Throws if it can't.
     var trashYawn: @MainActor () throws -> Void
@@ -975,6 +976,9 @@ struct NoPhone: PhoneLinking {
         case .codex: pieces.open(.codex)
         }
     }
+
+    var claudeIsInTerminal: Bool { pieces.installedAgents()[.claude] == .command }
+    func openRemoteControl(for agent: AgentKind) { pieces.openRemoteControl(agent) }
 
     // MARK: - Removing
 

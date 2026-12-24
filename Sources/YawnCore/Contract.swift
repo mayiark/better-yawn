@@ -319,6 +319,10 @@ public enum PhoneTrouble: Sendable {
     func openHelp(for step: SetupStep)
     /// Codex is only there as a Terminal command, without the ChatGPT app.
     var codexIsInTerminal: Bool { get }
+    /// Claude Code is only there as a Terminal command, without the Claude app.
+    var claudeIsInTerminal: Bool { get }
+    /// Opens where an agent's app lets the iPhone start work. Yawn can't see whether that is on already.
+    func openRemoteControl(for agent: AgentKind)
     /// Sleep is turned off on this Mac, and Yawn didn't do that. Looked up each time.
     var sleepIsOffElsewhere: Bool { get }
     /// The user has read that and wants to leave it like that.
