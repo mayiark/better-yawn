@@ -57,6 +57,8 @@ test("only wake exists", async () => {
 test("junk is refused and extra fields are dropped", async () => {
   for (const bad of ["", "{", "[]", "null", "x".repeat(2000), '{"v":1}']) assert.equal(parseRequest(bad), null);
   const m = await message();
+  for (const wrong of [{ v: 2 }, { v: undefined }, { ts: 1.5 }, { ts: String(m.ts) }, { nonce: "0".repeat(31) }, { nonce: "G".repeat(32) }, { nonce: 7 }, { proof: "A".repeat(64) },
+    { proof: "" }, { lane: "" }, { lane: "a\nb" }, { lane: "a".repeat(33) }, { extra: "x".repeat(1024) }]) assert.equal(parseRequest(JSON.stringify({ ...m, ...wrong })), null, JSON.stringify(wrong));
   assert.equal("extra" in parseRequest(JSON.stringify({ ...m, extra: "run me" })), false);
 });
 test("old, future and repeated messages never reach the Mac", async () => {
