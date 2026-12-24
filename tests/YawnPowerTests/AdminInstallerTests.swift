@@ -129,16 +129,19 @@ import Testing
         #expect(calls == before)
     }
 
-    @Test func linksInPlaceOfTheFilesAreReplacedNotFollowed() throws {
+    /// A link to a folder is the tricky one: moving a file there usually puts it into the folder.
+    @Test(arguments: [false, true]) func linksInPlaceOfTheFilesAreReplacedNotFollowed(toAFolder: Bool) throws {
         defer { clean() }
         #expect(try run(script.install(hash: hash)) == 0)
-        let victim = top + "/victim"
+        let folder = top + "/folder", victim = folder + "/victim"
+        mkdir(folder, 0o755)
         try "keep me".write(toFile: victim, atomically: true, encoding: .utf8)
-        for path in [files.helper, files.plist] { unlink(path); symlink(victim, path) }
+        for path in [files.helper, files.plist] { unlink(path); symlink(toAFolder ? folder : victim, path) }
         #expect(!files.areIntact())
         #expect(try run(script.install(hash: hash)) == 0)
         #expect(files.areIntact())
         #expect(try String(contentsOfFile: victim, encoding: .utf8) == "keep me")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder) == ["victim"])
     }
 
     @Test func aFileOthersCanChangeIsNotIntact() throws {
