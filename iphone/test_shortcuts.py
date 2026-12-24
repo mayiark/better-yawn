@@ -315,6 +315,11 @@ class WakeTests(unittest.TestCase):
         for code, words in make.ERRORS.items():
             self.assertEqual(self.press(Relay(error=code)).shown, [("alert", "Couldn't wake your Mac", words)])
 
+    def test_a_mac_that_restarted_is_one_of_the_reasons(self):
+        """Yawn only opens once somebody logs in."""
+        for error, says in (("mac_not_connected", True), ("mac_timeout", False)):
+            self.assertEqual("After a restart, log in first." in self.press(Relay(error=error)).shown[0][2], says)
+
     def test_every_region_of_the_server_works(self):
         for region in ["", *make.REGIONS]:
             seen = []

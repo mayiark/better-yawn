@@ -45,7 +45,7 @@ ERRORS = {
     "mac_timeout": "Your Mac didn't answer. Press Wake Mac once more. If that doesn't help, it may have no internet, "
                    "use a VPN or a network cable, have an empty battery, or have been closed for days without power.",
     "mac_not_connected": "Your Mac can't be reached. Check that:\n• It's turned on, charged and has internet\n"
-                         "• Yawn is open on it\n• \"Let my iPhone wake this Mac\" is on in Yawn's settings\n"
+                         "• Yawn is open on it. After a restart, log in first.\n• \"Let my iPhone wake this Mac\" is on in Yawn's settings\n"
                          "• You use the newest Wake Mac, if you have two",
     "rate_limited": TOO_MANY,
     "stale": BAD_CLOCK,
