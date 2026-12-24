@@ -40,7 +40,8 @@ async function press(object, url, text) {
   if (!m) return json(400, { ok: false, error: "bad_request" });
   const answer = await object.fetch(url, { headers: { Upgrade: "websocket", "Yawn-Press": JSON.stringify({ v: 1, ...m }) } });
   const line = answer.webSocket;
-  if (!line) return answer;
+  // Checked above already, so an object that can't read it still has the code from before a deploy, or already the next one.
+  if (!line) return answer.status === 400 ? json(503, { ok: false, error: "unavailable" }) : answer;
   let timer;
   const got = new Promise((done) => {
     line.addEventListener("message", ({ data }) => done(json(200, JSON.parse(data))));
@@ -140,7 +141,9 @@ export class MacObject extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
     if (url.pathname === "/send") {
-      const { waiting, status, body } = await this.core.send(request.headers.get("Yawn-Press"));
+      const press = request.headers.get("Yawn-Press");
+      if (!press) return json(503, { ok: false, error: "unavailable" });      // the worker has other code than this object, see `press`
+      const { waiting, status, body } = await this.core.send(press);
       return waiting ? new Response(null, { status: 101, webSocket: waiting }) : json(status, body);
     }
     if (url.pathname === MISSED) {

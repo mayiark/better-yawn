@@ -215,6 +215,21 @@ test("the server remembers that the iPhone was told, also after it slept, until 
     assert.equal(outside.status, 404, "only the worker itself may ask");
   } finally { [mf, url] = usual; }
 });
+// After a deploy, a worker and an object can have different code for a moment. "bad_request" would tell people to delete Wake Mac.
+test("while the server changes, a press is only told to try again", async () => {
+  const other = {
+    object: `import { DurableObject } from "cloudflare:workers"; export { default } from "./worker.js";
+      export class MacObject extends DurableObject { fetch() { return Response.json({ ok: false, error: "bad_request" }, { status: 400 }); } }`,
+    worker: `export { MacObject } from "./worker.js"; export default { async fetch(r, env) {
+      return env.MAC.get(env.MAC.idFromName("a")).fetch(r.url, { method: "POST", body: await r.text() }); } }`,
+  };
+  for (const [which, spy] of Object.entries(other)) {
+    const { url } = await start("public", { spy });
+    const m = { v: 1, type: "wake", ts: Math.floor(Date.now() / 1000), nonce: "a".repeat(32), lane: "main", proof: "b".repeat(64) };
+    const answer = await fetch(new URL("/send", url), { method: "POST", headers: { authorization: pass(++count) }, body: JSON.stringify(m) });
+    assert.deepEqual([answer.status, (await answer.json()).error], [503, "unavailable"], `another ${which}`);
+  }
+});
 test("the public server is a worker of its own, without test settings or a workers.dev address", () => {
   const [open, own] = [config("public"), config()];
   assert.notEqual(open.name, own.name);
