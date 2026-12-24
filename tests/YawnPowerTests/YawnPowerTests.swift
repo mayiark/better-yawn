@@ -403,8 +403,10 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     }
 
     /// An update, a restart or a dropped connection. The new Yawn first asks if the helper works, then holds.
-    @Test func aReturningYawnIsNotPutToSleep() {
+    /// With Yawn's own block, that alone would stop the planned sleep. Behind another app's block only the new hold does.
+    @Test(arguments: [false, true]) func aReturningYawnIsNotPutToSleep(anotherAppsBlock: Bool) {
         mac.lid = true
+        mac.disabled = anotherAppsBlock
         let lease = mac.lease(Int.self)
         #expect(lease.hold(1))
         lease.lost(1)
