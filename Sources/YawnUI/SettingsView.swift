@@ -182,10 +182,7 @@ struct SettingsView: View {
             let before = controller.ownServer
             serverProblem = await controller.useServer(address)
             triesServer = false
-            if let serverProblem {
-                return NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                                            userInfo: [.announcement: serverProblem.text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-            }
+            if let serverProblem { return VoiceOver.say(serverProblem.text) }
             (newServer, opensServer) = (nil, false)
             if controller.ownServer != before { YawnWindows.showSetup(controller, phoneAgain: true) }
         }

@@ -1,4 +1,13 @@
+import AppKit
 import YawnCore
+
+@MainActor enum VoiceOver {
+    /// Reads this out at once and to the end. Without the priority, the title of a new page cuts it off.
+    static func say(_ words: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: words, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+}
 
 // Everything Yawn says. Short, plain, and never claiming more than has been checked.
 

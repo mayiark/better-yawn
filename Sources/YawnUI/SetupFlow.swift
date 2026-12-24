@@ -264,9 +264,10 @@ import YawnCore
             case .done:
                 page = .password
                 update()
-            case .failed(let text):
+            case .failed:
                 page = .password
-                announce(text.isEmpty ? Self.failed : text)
+                said = nil      // it may end the same way
+                update()
             default:            // the user pressed Cancel
                 skip()
             }
@@ -367,7 +368,9 @@ import YawnCore
         phonePart = part
         if part != .add, part != .send { sentTo = nil }
         isSlow = part == .press && airDrop == .closed       // the iPhone wasn't there, so this says why at once
-        announce([news, PhoneWords.all(part, phoneApp), help].compactMap { $0 }.joined(separator: ". "))
+        // VoiceOver goes to the new title by itself, and would read it twice.
+        let words = [news, PhoneWords.all(part, phoneApp), help].compactMap { $0 }.joined(separator: ". ")
+        if words != PhoneWords.long(part, phoneApp) { announce(words) }
         guard !isSlow else { return }
         listening = Task { [weak self, pace, usesCode, airDrop] in
             try? await Task.sleep(for: part == .add ? pace.reopen : part == .press && !usesCode && airDrop == nil ? pace.offer : pace.listen)

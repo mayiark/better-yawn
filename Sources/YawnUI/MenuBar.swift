@@ -144,6 +144,8 @@ extension PopUpKeeper {
     }
 
     let stage = PopUpStage()
+    /// Tells VoiceOver. Tests listen here.
+    var say: @MainActor (String) -> Void = VoiceOver.say
     /// For tests: everything as usual, but nothing comes on the screen.
     var staysHidden = false
     var hangs: Bool { panel != nil }
@@ -182,11 +184,6 @@ extension PopUpKeeper {
     private func voiceOverChanged() {
         stage.staysOpen = NSWorkspace.shared.isVoiceOverEnabled
         keeper?.staysOpen(stage.staysOpen)
-    }
-
-    private func say(_ words: String) {
-        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
-                             userInfo: [.announcement: words, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     // MARK: Icon and menu

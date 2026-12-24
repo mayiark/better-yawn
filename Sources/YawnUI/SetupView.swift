@@ -44,7 +44,7 @@ struct SetupView: View {
         .clipped()
         .animation(.easeIn(duration: 0.16), value: screen)
         .onAppear {
-            flow.announce = { AccessibilityNotification.Announcement($0).post() }
+            flow.announce = VoiceOver.say
             titleFocused = screen
         }
         .onChange(of: seen, initial: true) { flow.isSeen = seen }

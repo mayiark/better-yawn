@@ -57,7 +57,7 @@ import YawnCore
         fake.lastPhoneAutomation = Date()
         try await wait { flow.page == .finish }
         #expect(flow.phone == .works && fake.usedCode == 0)
-        #expect(said == [PhoneWords.all(.press, "Claude"), "\(PhoneWords.works). \(PhoneWords.all(.automate, "Claude"))", PhoneWords.works])
+        #expect(said == ["\(PhoneWords.works). \(PhoneWords.all(.automate, "Claude"))", PhoneWords.works])
     }
 
     /// Before iOS 27 there is no such automation, so nobody is asked for a switch that isn't there. Such an iPhone doesn't say
@@ -262,7 +262,7 @@ import YawnCore
         flow.announce = { said.append($0) }
         fake.phoneShowsList = false
         try await wait { flow.phonePart == .find }
-        #expect(said == [PhoneWords.all(.find, "Claude")] && flow.hasNext && !flow.movesOn && flow.stars.contains(.phone))
+        #expect(said.isEmpty && flow.hasNext && !flow.movesOn && flow.stars.contains(.phone), "VoiceOver reads the new title by itself")
         flow.next()
         try await Task.sleep(for: .milliseconds(40))
         #expect(flow.phonePart == .automate && !flow.movesOn)

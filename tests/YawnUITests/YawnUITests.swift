@@ -115,6 +115,24 @@ import YawnCore
         flow.close()
     }
 
+    /// Setup itself notices the failure too.
+    @Test func saysOnceThatThePasswordDidNotWork() async throws {
+        let fake = fake()
+        fake.results[.keepAwake] = [.failed("No.")]
+        let flow = SetupFlow(controller: fake, pace: quick)
+        var said: [String] = []
+        flow.announce = { said.append($0) }
+        flow.start()
+        for times in 1...2 {
+            flow.enterPassword()
+            try await wait("fails") { flow.looksAway }
+            try await wait("ends") { !flow.looksAway }
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(said == Array(repeating: "No.", count: times) && flow.page == .password)
+        }
+        flow.close()
+    }
+
     @Test func cancellingGoesOnAndTheEndOffersItAgain() async throws {
         let fake = fake()
         fake.results[.keepAwake] = [.needsYou("Later."), .needsYou("Later."), .failed("No."), .done]
