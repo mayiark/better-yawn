@@ -1074,7 +1074,8 @@ extension SessionTracker {
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == Set(others))
     }
 
-    /// A changed plugin would have to be approved again by everyone. If this fails, that must be on purpose.
+    /// A changed plugin would have to be approved again by everyone. If this fails, that must be on purpose,
+    /// and the plugin needs a new version number too.
     @Test func codexPluginStaysTheSame() throws {
         let box = try Sandbox(); defer { box.remove() }
         try box.installer.install(for: .codex)

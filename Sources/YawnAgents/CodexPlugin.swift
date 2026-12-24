@@ -6,7 +6,8 @@ import YawnCore
 /// there approves only Yawn's. Codex's own program installs the plugin.
 ///
 /// Codex wants a new approval when anything in the plugin changes, even its version number. So it has to stay as it is,
-/// unless the hooks themselves must change.
+/// unless the hooks themselves must change. Then it needs a new version number as well: with the same one, an open ChatGPT
+/// goes on with the old hooks, and an approval given there doesn't count (seen with 0.180.0).
 struct CodexPlugin: Sendable {
     struct Hook: Sendable { var event: String, matcher: String?, command: String, timeout: Int }
 
