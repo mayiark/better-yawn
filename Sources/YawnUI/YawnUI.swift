@@ -140,12 +140,16 @@ public struct YawnKeys: Scene {
     let sight = Sight()
     let front: InFront
     var onClose: () -> Void = {}
+    /// The screen it is on, without the menu bar and the Dock. Tests have their own.
+    lazy var room: () -> CGRect? = { [window] in window.isVisible ? window.screen?.visibleFrame : nil }
+    private let resizes: Bool
     static let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
 
     /// A window that `resizes` only follows the size of what's inside when it opens. After that, someone else sets it.
     init<Content: View>(title: String, resizes: Bool = false, window: NSWindow? = nil, @ViewBuilder content: (@escaping () -> Void) -> Content) {
         let window = window ?? NSWindow(contentRect: .zero, styleMask: Self.style, backing: .buffered, defer: true)
         self.window = window
+        self.resizes = resizes
         front = InFront(window)
         super.init()
         window.title = title
@@ -186,6 +190,12 @@ public struct YawnKeys: Scene {
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
         sight.visible = window.occlusionState.contains(.visible)
+    }
+
+    /// Settings grows downwards, for example when someone asks for the server's field. That must not end up under the Dock.
+    func windowDidResize(_ notification: Notification) {
+        guard !resizes, let room = room(), window.frame.minY < room.minY else { return }
+        window.setFrameOrigin(.init(x: window.frame.minX, y: min(room.minY, room.maxY - window.frame.height)))
     }
 
     func windowWillClose(_ notification: Notification) {

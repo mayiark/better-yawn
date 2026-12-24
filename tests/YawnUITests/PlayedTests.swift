@@ -314,6 +314,23 @@ import YawnCore
         other.window.close()
     }
 
+    /// On a 13-inch MacBook, the button beside the server's field was under the Dock.
+    @Test func settingsGrowsAboveTheDock() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done])
+        (fake.phoneIsPaired, fake.updatesItself, fake.sharesModel, fake.ownServer) = (true, true, true, "")
+        let room = CGRect(x: 0, y: 70, width: 1470, height: 849)
+        let host = HostWindow(title: "Test") { _ in SettingsView(controller: fake, tallest: room.height - 10) }
+        host.room = { room }
+        host.window.setFrame(Beside.middle(host.window.frame.size, of: room), display: false)
+        let before = host.window.frame
+        #expect(room.contains(before))
+        fake.ownServer = "https://example.com"
+        try await wait("grown") { host.window.contentView?.layoutSubtreeIfNeeded(); return host.window.frame.height > before.height }
+        let after = host.window.frame
+        #expect(after.minX == before.minX && after.minY == room.minY && room.contains(after))
+        #expect(!host.window.isVisible)
+    }
+
     // MARK: - Going somewhere else
 
     /// Yawn came to the front, and the user goes right back to the other app. Yawn only hears of that a little after the click,
