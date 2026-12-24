@@ -1440,11 +1440,30 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(await w.until { answer != nil })
         #expect(given == own.files && own.left == given, "it has to stay while macOS sends it")
         answer?.resume(returning: end)
-        #expect(await sending.value == end && own.left.isEmpty)
+        #expect(await sending.value == end)
+        if end != .sent { #expect(own.left.isEmpty) }
+        #expect(await w.until { own.left.isEmpty })
         #expect(own.opened == 1 && phone.newKeys == 0 && phone.isPaired && w.needsYou(.phone))
         phone.press()
         await run.value
         #expect(w.app.steps[.phone] == .done)
+        await w.end()
+    }
+
+    /// macOS can say that it was shared before the file is on its way.
+    @Test func aSentFileStaysForAMoment() async {
+        let (w, _, own) = World.own(), clock = StoppedClock()
+        w.clock = clock
+        w.airDrop = { _ in .sent }
+        await w.app.start()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        #expect(await w.app.sendShortcut() == .sent)
+        #expect(own.files.count == 1 && own.left == own.files)
+        #expect(await w.until { clock.waiting(90) == 1 })
+        clock.end(90, asleep: 0)
+        #expect(await w.until { own.left.isEmpty })
+        run.cancel(); await run.value
         await w.end()
     }
 

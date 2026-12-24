@@ -975,12 +975,19 @@ struct NoPhone: PhoneLinking {
         pieces.ownShortcut?.clean()
     }
 
-    /// The file has the key inside, so it goes as soon as macOS's window is closed or the user leaves the page.
+    /// The file has the key inside, so it goes as soon as macOS's window is closed or the user leaves the page. Only one that
+    /// was sent stays a little: macOS can say so before it has read the file. The iPhone's step ending or Yawn quitting deletes it too.
     func sendShortcut() async -> PhoneSending {
         guard let own = pieces.ownShortcut, let airDrop = pieces.airDrop, pieces.phone?.link.isPaired == true, removal == .no else { return .notPossible }
         guard let file = try? await own.file() else { return Task.isCancelled ? .closed : .notPossible }
-        defer { own.delete(file) }
-        return Task.isCancelled ? .closed : await airDrop(file)
+        let end = Task.isCancelled ? .closed : await airDrop(file)
+        if end == .sent {
+            Task { [clock = pieces.clock] in
+                try? await clock.sleep(90)
+                own.delete(file)
+            }
+        } else { own.delete(file) }
+        return end
     }
 
     func useCodeForPhone() { usesPhoneCode = true }
