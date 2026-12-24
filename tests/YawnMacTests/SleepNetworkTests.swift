@@ -9,6 +9,13 @@ import Testing
     for address in ["127.0.0.1", "192.0.2.1", "::1", ""] { #expect(!SleepNetwork.keeps(connectionFrom: address), "\(address)") }
 }
 
+/// On a network that only has IPv6, macOS sends what looks like IPv4 to its programs as IPv6. The Wi-Fi hardware can't do that.
+@Test func anAddressThatOnlyThisMacKnowsIsNotKept() {
+    func keeps(_ address: String) -> Bool { SleepNetwork.keeps(connectionFrom: address, on: ["en0"], canKeep: { $0 == "en0" }) }
+    for address in ["192.0.0.1", "192.0.0.2", "192.0.0.7"] { #expect(!keeps(address), "\(address)") }
+    for address in ["192.0.0.8", "192.0.1.2", "192.168.0.2", "172.20.10.2", "10.0.0.2"] { #expect(keeps(address), "\(address)") }
+}
+
 /// The words about a VPN or cable must not show up on Wi-Fi, and nothing is said about an address that is gone.
 @Test func onlyAConnectionOutsideTheWiFiCountsAsOne() throws {
     #expect(SleepNetwork.isWithoutWiFi(connectionFrom: "127.0.0.1") && SleepNetwork.isWithoutWiFi(connectionFrom: "::1"))

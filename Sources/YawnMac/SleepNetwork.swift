@@ -6,7 +6,18 @@ import SystemConfiguration
 public enum SleepNetwork {
     /// Goes by the network the connection leaves by, so a VPN only counts if this connection goes through it, and a cable
     /// only if this connection uses it.
-    public static func keeps(connectionFrom address: String) -> Bool { interfaces(with: address).contains(where: canKeep) }
+    public static func keeps(connectionFrom address: String) -> Bool { keeps(connectionFrom: address, on: interfaces(with: address)) }
+
+    static func keeps(connectionFrom address: String, on networks: [String], canKeep: (String) -> Bool = canKeep) -> Bool {
+        !isTranslated(address) && networks.contains(where: canKeep)
+    }
+
+    /// On a network that only has IPv6, like the hotspot of an iPhone with some providers, macOS gives itself such an address and
+    /// turns every IPv4 packet into IPv6 (RFC 7335, 192.0.0.0 to 192.0.0.7). The Wi-Fi hardware doesn't do that during sleep.
+    private static func isTranslated(_ address: String) -> Bool {
+        var ip = in_addr()
+        return inet_pton(AF_INET, address, &ip) == 1 && UInt32(bigEndian: ip.s_addr) >> 3 == 0xC000_0000 >> 3
+    }
 
     /// True for a VPN and for a cable, also one to an iPhone. False if this Mac doesn't have that address any more.
     public static func isWithoutWiFi(connectionFrom address: String) -> Bool {
