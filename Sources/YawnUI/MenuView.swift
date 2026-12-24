@@ -222,6 +222,8 @@ extension YawnStatus {
             return .init(title: waiting, text: others.isEmpty ? "\(awake)." : others.working)
         case .hold(.waitingForYou):
             return .init(title: waiting, text: "Your Mac stays awake for up to \(minutes(settings.graceMinutes)) so you can reply.")
+        case .hold(.agentEnded):
+            return questions.isEmpty ? .init(title: awake, text: "For up to \(minutes(settings.graceMinutes)) after an agent stops.") : .init(title: waiting, text: "\(awake).")
         case .hold(.phoneInUse):
             return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
         case .allowSleep(.turnedOff): return .init(title: "Your Mac goes to sleep as usual", text: "Staying awake while agents work is off.")

@@ -162,6 +162,14 @@ extension SessionTracker {
         #expect(look(ended + [event("UserPromptSubmit", 5)]).map(\.state) == [.working])
     }
 
+    /// Codex says the same however it is closed, and Claude Code when its Terminal window is.
+    @Test(arguments: AgentKind.allCases) func anAgentThatIsGoneIsNotWaiting(agent: AgentKind) {
+        let done = [event("UserPromptSubmit", 60, agent), event("Stop", 30, agent)]
+        #expect(decision(look(done)) == .hold(.waitingForYou))
+        #expect(decision(look(done + [event("SessionEnd", 10, agent)], [])) == .hold(.agentEnded))
+        #expect(decision(look(done + [event("SessionEnd", 10, agent)], []), after: 301) == .allowSleep(.agentsDone))
+    }
+
     @Test func commandsStillRunning() {
         #expect(look([event("Stop", 5, .codex)], [process(.codex, commands: [command()])])[0].runningCommands == 1)
         #expect(look([event("PermissionRequest", 5)], [process(.claude, commands: [command()])])[0].runningCommands == 1)   // approved, now running

@@ -16,9 +16,12 @@ public struct AgentSession: Codable, Equatable, Sendable, Identifiable {
     public var runningCommands: Int
     /// Set while it can't go on without an answer.
     public var question: AgentQuestion?
-    public init(id: String, agent: AgentKind, state: State, since: Date, runningCommands: Int = 0, question: AgentQuestion? = nil) {
+    /// Its program or chat is gone, and only the usual wait after it is left. Nobody can answer it any more.
+    public var hasEnded: Bool
+    public init(id: String, agent: AgentKind, state: State, since: Date, runningCommands: Int = 0, question: AgentQuestion? = nil,
+                hasEnded: Bool = false) {
         self.id = id; self.agent = agent; self.state = state; self.since = since; self.runningCommands = runningCommands
-        self.question = question
+        self.question = question; self.hasEnded = hasEnded
     }
 }
 
@@ -136,7 +139,11 @@ extension YawnSettings {
     }
 }
 
-public enum HoldReason: String, Codable, Sendable { case agentsWorking, waitingForYou, phoneInUse }
+public enum HoldReason: String, Codable, Sendable {
+    case agentsWorking, waitingForYou, phoneInUse
+    /// The same wait as `waitingForYou`, after an agent that is gone.
+    case agentEnded
+}
 public enum SleepReason: String, Codable, Sendable {
     case agentsDone, batteryFloor, heat
     /// Agents don't keep this Mac awake, because the user doesn't want that. Also while Yawn quits.

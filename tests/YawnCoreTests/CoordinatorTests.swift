@@ -153,9 +153,9 @@ private struct FakeSensors: MacSensing {
     /// The lid moves, but Yawn hasn't heard yet.
     func lidReally(closed: Bool) { sensors.closed.withLock { $0 = closed } }
     func lid(closed: Bool, turns: Int = 300) async { change { $0.lidClosedSince = closed ? clock.now : nil }; await settle(turns) }
-    func agent(_ kind: AgentKind = .claude, _ state: AgentSession.State?, asks: Bool = false) async {
+    func agent(_ kind: AgentKind = .claude, _ state: AgentSession.State?, asks: Bool = false, isGone: Bool = false) async {
         let question = asks ? AgentQuestion(session: "a", agent: kind, asked: clock.steady) : nil
-        sessions = state.map { [AgentSession(id: "a", agent: kind, state: $0, since: clock.now, question: question)] } ?? []
+        sessions = state.map { [AgentSession(id: "a", agent: kind, state: $0, since: clock.now, question: question, hasEnded: isGone)] } ?? []
         correctedBefore = clock.corrected
         agents.input.yield(sessions)
         await settle()
@@ -163,7 +163,7 @@ private struct FakeSensors: MacSensing {
     func pressWake(turns: Int = 300) async { phone.input.yield(.wake(clock.now)); await settle(turns) }
     /// An agent works with the lid closed.
     func workWithLidClosed() async { await agent(.working); await lid(closed: true) }
-    func agent(_ state: AgentSession.State?) async { await agent(.claude, state) }
+    func agent(_ state: AgentSession.State?, isGone: Bool = false) async { await agent(.claude, state, isGone: isGone) }
 }
 
 // MARK: - The normal day
@@ -855,7 +855,7 @@ private struct FakeSensors: MacSensing {
     }
 
     /// The setting may be longer, but without internet 5 minutes are enough.
-    @Test func aLongWaitEndsEarlyWithoutInternet() async {
+    @Test(arguments: [false, true]) func aLongWaitEndsEarlyWithoutInternet(isGone: Bool) async {
         let w = await World()
         w.yawn.settings.graceMinutes = 30
         w.change { $0.onBattery = true }
@@ -863,7 +863,9 @@ private struct FakeSensors: MacSensing {
         await w.workWithLidClosed()
         w.phone.input.yield(.connected(false))
         await w.wait(400)
-        await w.agent(.waitingForUser)
+        await w.agent(.waitingForUser, isGone: isGone)
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(isGone ? .agentEnded : .waitingForYou))
         await w.wait(320)
         #expect(w.blocker.count(.sleep) == 1)
     }

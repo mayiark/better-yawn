@@ -22,6 +22,19 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
     #expect(run([session(agent, .waitingForUser, 60, commands: 1)]) == .hold(.agentsWorking))
 }
 
+/// Somebody closed Codex, or a script's run is over. The wait is the same, but nobody is waiting for the user.
+@Test func anAgentThatIsGoneWaitsForNobody() {
+    var gone = session(.codex, .waitingForUser, 4)
+    gone.hasEnded = true
+    #expect(run([gone]) == .hold(.agentEnded))
+    #expect(run([gone, session(.claude, .waitingForUser, 1)]) == .hold(.waitingForYou))
+    #expect(run([gone, session(.claude, .waitingForUser, 9)]) == .hold(.agentEnded))
+    #expect(run([gone, session(.claude, .working, 1)]) == .hold(.agentsWorking))
+    #expect(run([gone], phone: ago(1)) == .hold(.phoneInUse))
+    gone.since = ago(6)
+    #expect(run([gone]) == .allowSleep(.agentsDone))
+}
+
 @Test func phoneHoldsForAFewMinutes() {
     #expect(run(phone: ago(4)) == .hold(.phoneInUse))
     #expect(run(phone: ago(6)) == .allowSleep(.agentsDone))

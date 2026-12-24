@@ -35,6 +35,15 @@ import YawnCore
         #expect(status.face == .sleep)
     }
 
+    /// Codex was closed, or a script's run is over. Yawn waits a little longer, but no agent does.
+    @Test func saysNobodyWaitsWhenTheAgentIsGone() {
+        var status = YawnStatus(decision: .hold(.agentEnded))
+        #expect(status.face == .work)
+        #expect(status.menuWords(.init()) == .init(title: "Your Mac is staying awake", text: "For up to 5 minutes after an agent stops."))
+        status.questions = [question(.claude)]
+        #expect(status.face == .needs && status.menuWords(.init()) == .init(title: "Claude Code is waiting for you", text: "Your Mac is staying awake."))
+    }
+
     /// Also after Yawn stopped staying awake for it.
     @Test func winksAsLongAsAnAgentWaits() {
         let off = "Staying awake while agents work is off.", usual = "Your Mac goes to sleep when you close the lid."

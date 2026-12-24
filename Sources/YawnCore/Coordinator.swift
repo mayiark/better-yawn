@@ -437,7 +437,7 @@ public struct SystemClock: TimeKeeping {
             if mac.heat == .serious, let hotSince, steady - hotSince < Self.heatMustLast { limited.heat = .warm }
             decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: limited, settings: settings, now: now)
 
-            if decision == .hold(.phoneInUse) || decision == .hold(.waitingForYou), mac.lidClosedSince != nil, mac.onBattery,
+            if [.hold(.phoneInUse), .hold(.waitingForYou), .hold(.agentEnded)].contains(decision), mac.lidClosedSince != nil, mac.onBattery,
                let offlineSince, steady - max(offlineSince, waitingSince(now)) >= Self.longestOffline {
                 decision = .allowSleep(settings.enabled ? .agentsDone : .turnedOff)
             }

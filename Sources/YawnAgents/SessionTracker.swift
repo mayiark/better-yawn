@@ -66,7 +66,7 @@ struct SessionTracker {
             // it crashed in the middle of a turn. An hour is longer than anyone's wait.
             guard let state, process != nil || last.pid == nil else {
                 if let left = state.map({ $0.over ? $0.since : nil }) ?? last.leftSince, clock.age(of: left) < 3600 {
-                    finished.append(AgentSession(id: id, agent: last.agent, state: .waitingForUser, since: clock.date(of: left)))
+                    finished.append(AgentSession(id: id, agent: last.agent, state: .waitingForUser, since: clock.date(of: left), hasEnded: true))
                 }
                 continue
             }

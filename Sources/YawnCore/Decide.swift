@@ -15,6 +15,7 @@ public func decide(sessions: [AgentSession], phoneSeen: Date?, mac: MacState, se
     if mac.onBattery && mac.batteryPercent <= settings.batteryFloor { return .allowSleep(.batteryFloor) }
     if settings.enabled, sessions.contains(where: { $0.state == .working || $0.runningCommands > 0 }) { return .hold(.agentsWorking) }
     if phone { return .hold(.phoneInUse) }
-    if sessions.contains(where: { recent($0.since, minutes: settings.graceMinutes) }) { return .hold(.waitingForYou) }
+    let waiting = sessions.filter { recent($0.since, minutes: settings.graceMinutes) }
+    if !waiting.isEmpty { return .hold(waiting.allSatisfy(\.hasEnded) ? .agentEnded : .waitingForYou) }
     return .allowSleep(.agentsDone)
 }
