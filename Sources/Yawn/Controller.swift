@@ -54,9 +54,9 @@ struct Pieces {
 
     /// From the system itself, because macOS may tell a program that was built with an older Xcode another number.
     static let macOS: Int = {
-        var text = [CChar](repeating: 0, count: 32), size = text.count - 1
+        var text = [UInt8](repeating: 0, count: 32), size = text.count
         guard sysctlbyname("kern.osproductversion", &text, &size, nil, 0) == 0 else { return 0 }
-        return Int(String(cString: text).prefix { $0 != "." }) ?? 0
+        return Int(String(decoding: text.prefix { $0 != UInt8(ascii: ".") && $0 != 0 }, as: UTF8.self)) ?? 0
     }()
 }
 
