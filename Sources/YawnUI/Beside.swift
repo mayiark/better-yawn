@@ -299,7 +299,7 @@ struct SmallSetup: View {
     /// The right half of setup's own picture. The words need the room more if there are many.
     private var picture: (SetupPicture, part: CGRect)? {
         switch flow.sentTo {
-        case .shortcuts, nil: (.addShortcut, .init(x: 352, y: 0, width: 388, height: 492))
+        case .shortcuts, nil: (.addShortcut, .init(x: 352, y: 0, width: 388, height: 506))        // room between the laptop and the button
         case .airDrop: (.send, .init(x: 338, y: 36, width: 422, height: 424))
         case .agent, .browser, .remoteControl: nil
         }

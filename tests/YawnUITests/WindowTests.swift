@@ -251,6 +251,18 @@ import YawnCore
         installing.close()
     }
 
+    /// Both are black, so they would look like one thing.
+    @Test(arguments: ["shortcuts-slow", "airdrop-slow"]) func theButtonStandsApartFromThePicture(name: String) throws {
+        let flow = try #require(Self.elsewhere().first { $0.0 == name }?.1)
+        let picture = NSBitmapImageRep(cgImage: try Shots.render(SmallSetup(flow: flow, settled: true), .light))
+        func isYellow(_ x: Int, _ y: Int) -> Bool { picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB).map { $0.redComponent > 0.9 && $0.blueComponent < 0.6 && $0.greenComponent > 0.7 } ?? false }
+        for x in stride(from: 90, through: 160, by: 10) {
+            let button = try #require((0..<picture.pixelsHigh - 10).reversed().first { !isYellow(x, $0) }.flatMap { low in (0..<low).reversed().first { isYellow(x, $0) } })
+            let gap = (0..<button).reversed().prefix { isYellow(x, $0) }.count + 1
+            #expect(gap >= 10, "\(Double(gap) / 2) points at \(x / 2)")
+        }
+    }
+
     // MARK: - Pictures
 
     /// Set YAWN_WINDOWS to a folder. Draws whole screens with both windows. Shortcuts' own is only an outline: its real size isn't known.
