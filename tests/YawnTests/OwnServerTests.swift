@@ -114,6 +114,14 @@ private struct Shortcut: ShortcutMaking {
         #expect(app.phoneIsPaired && phone.ownServer == nil)
         app.closePhoneStep()
         #expect(await app.useServer(Phone.own.absoluteString) == nil)
+        // During setup itself, it waits for the first press.
+        let step = Task { await app.run(.phone) }
+        #expect(await until { phone.isPaired })
+        #expect(await app.useServer("") == .setupIsOpen)
+        #expect(phone.isPaired && phone.ownServer == Phone.own)
+        phone.press()
+        await step.value
+        #expect(await app.useServer("") == nil)
         await end(app)
     }
 
