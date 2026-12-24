@@ -378,6 +378,12 @@ struct NoPhone: PhoneLinking {
         if sleepTrouble != nil, !sleepIsOffElsewhere { sleepTrouble = nil }
         if removal == .no { Task { await checkSteps() } }     // also finds an agent that was installed later
         checkPhone()
+        Task { await checkShortcut() }      // the user may be back from Shortcuts, after a break too
+    }
+
+    /// Looks whether the user has added Wake Mac.
+    private func checkShortcut() async {
+        if case .open = phoneShortcut, running[.phone, default: 0] > 0, await pieces.ownShortcut?.wasAdded() == true { shortcutWasAdded() }
     }
 
     /// A window may have been open all along. iCloud Drive needs a moment for what changed meanwhile.
@@ -857,7 +863,7 @@ struct NoPhone: PhoneLinking {
         while since.map({ (coordinator.lastPress ?? .distantPast) < $0 }) ?? !coordinator.heardFromPhone {
             show(.needsYou(""), for: .phone)
             seconds += 1        // looking starts a program, and the window may stay open all day
-            if case .open = phoneShortcut, seconds % (seconds < 300 ? 2 : 30) == 0, await pieces.ownShortcut?.wasAdded() == true { shortcutWasAdded() }
+            if seconds % (seconds < 300 ? 2 : 30) == 0 { await checkShortcut() }
             try await pieces.clock.sleep(1)
         }
         readPairing()

@@ -1030,9 +1030,9 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
 
     // MARK: Yawn's own shortcut
 
-    private func withOwn(_ folder: URL? = nil) async -> (World, Phone, Own) {
+    private func withOwn(_ folder: URL? = nil, clock: any TimeKeeping = QuickClock()) async -> (World, Phone, Own) {
         let w = World(folder: folder), phone = Phone(), own = Own()
-        (w.phone, w.own) = (phone, own)
+        (w.phone, w.own, w.clock) = (phone, own, clock)
         await w.app.start()
         return (w, phone, own)
     }
@@ -1074,6 +1074,24 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         phone.press()
         #expect(await w.until { flow.page != .phone })
         flow.close()
+        await w.end()
+    }
+
+    /// After five minutes Yawn only looks twice a minute. But whoever comes back to its window wants to go on.
+    @Test func comingBackFromShortcutsIsNoticedAtOnce() async {
+        let (w, _, own) = await withOwn(clock: StoppedClock())
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) })
+        w.app.cameToFront()
+        #expect(await w.until { own.looks == 1 } && w.app.phoneShortcut == .open(mayReplace: false))
+        own.isAdded = true
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneShortcut == .added })
+        w.app.cameToFront()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(own.looks == 2, "nothing is left to look for")
+        run.cancel()
+        await run.value
         await w.end()
     }
 
