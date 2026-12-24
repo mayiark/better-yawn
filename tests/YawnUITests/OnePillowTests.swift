@@ -213,6 +213,43 @@ import YawnCore
         try looksBackAndGoes()
     }
 
+    /// Everyone else sees it in the pillow's face. After Cancel nothing has changed.
+    @Test(arguments: [(StepState.done, ["Yawn can keep your Mac awake."]), (.failed("macOS didn't start Yawn's helper."), ["macOS didn’t start Yawn’s helper."]),
+                      (.failed(""), ["That didn’t work"]), (.needsYou(""), [])]) func voiceOverHearsHowThePasswordEnded(ends: StepState, words: [String]) async throws {
+        let fake = FakeController(steps: [.keepAwake: .needsYou("")])
+        fake.results[.keepAwake] = [ends]
+        fake.delay = .zero
+        var said: [String] = [], asked = false
+        top.say = { said.append($0) }
+        top.controller = fake
+        top.openMenu()
+        pass(1)
+        fake.whenAsked = { asked = true }
+        try #require(top.stage.card?.choices.first { $0.title == "Enter password" }).press()
+        try await wait("the answer") { asked && top.stage.springs.shut.target == 0 }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(said == words)
+        try looksBackAndGoes()
+    }
+
+    /// Pressing "Turn it on" changes the words above it, and the button is gone.
+    @Test func voiceOverHearsWhatChangesInTheOpenMenu() async throws {
+        let fake = FakeController(status: .init(decision: .allowSleep(.turnedOff)), steps: [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done])
+        var said: [String] = []
+        top.say = { said.append($0) }
+        top.controller = fake
+        top.openMenu()
+        top.followStatus()
+        pass(1)
+        #expect(said.isEmpty, "it's on the screen from the start")
+        fake.status = .init(decision: .hold(.agentsWorking), workingAgents: [.claude])
+        try await wait("says it") { !said.isEmpty }
+        fake.opensAtLogin = false       // nothing that the menu shows
+        fake.status = .init(decision: .hold(.agentsWorking), workingAgents: [.claude, .claude])
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(said == ["Your Mac is staying awake. Claude Code is working."])
+    }
+
     @Test(arguments: [YawnNeed.password, .sleep]) func thePopUp(need: YawnNeed) async throws {
         let fake = SleepIsOffTests.off(oldHelper: true)
         fake.delay = .zero

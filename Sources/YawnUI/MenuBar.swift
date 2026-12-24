@@ -189,7 +189,7 @@ extension PopUpKeeper {
     // MARK: Icon and menu
 
     /// Keeps the icon up to date, and the menu while it is open.
-    private func followStatus() {
+    func followStatus() {
         guard let controller else { return }
         withObservationTracking {
             let look = controller.menuLook, motion = IconMotion.shared
@@ -197,6 +197,7 @@ extension PopUpKeeper {
                        "Yawn. \(look.words.title)")
             if stage.isMenu {
                 let card = card(controller)
+                if let old = stage.card, old.words != card.words { say("\(card.words.title). \(card.words.text)") }
                 if stage.card != card { stage.show(.menu(card)) }
             }
         } onChange: { [weak self] in
@@ -225,6 +226,17 @@ extension PopUpKeeper {
             await controller.run(.keepAwake)
             return controller.steps[.keepAwake] == .done
         }
+        sayHowItEnded(controller)
+    }
+
+    /// Everyone else sees it in the pillow's face and in the icon. An open setup says it itself.
+    private func sayHowItEnded(_ controller: any YawnControlling) {
+        guard !YawnWindows.setupIsOpen else { return }
+        switch controller.steps[.keepAwake] {
+        case .done: say(SetupFlow.allowed)
+        case .failed: say(controller.passwordProblem?.curly ?? SetupFlow.failed)
+        default: break      // the user pressed Cancel
+        }
     }
 
     private func turnSleepBackOn(_ controller: any YawnControlling) async {
@@ -233,6 +245,7 @@ extension PopUpKeeper {
             await controller.turnSleepBackOn()
             return controller.steps[.keepAwake] == .done
         }
+        sayHowItEnded(controller)
     }
 
     private func iconPressed() {

@@ -138,7 +138,7 @@ import YawnCore
 
     // MARK: - What the screens show
 
-    static let failed = "That didn’t work"
+    static let failed = "That didn’t work", allowed = "Yawn can keep your Mac awake."
     /// For the pictures.
     @ObservationIgnored var isAdmin = Account.isAdmin
 
@@ -594,7 +594,7 @@ import YawnCore
             cameBack()
         }
         switch page {
-        case .password where isDone(.keepAwake): finish("Yawn can keep your Mac awake.")
+        case .password where isDone(.keepAwake): finish(Self.allowed)
         case .sleep where !controller.sleepIsOffElsewhere:
             stars.insert(.sleep)
             leave()
