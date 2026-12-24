@@ -79,6 +79,20 @@ func findAgent() -> (pid: pid_t, started: Double)? {
     return nil
 }
 
+/// When a used-up limit of a Claude plan ends. Only the text says it: "You've hit your 5-hour limit · resets 3:45pm (Europe/Berlin)".
+/// Whole minutes, up to one too early. With a date before the time it is more than a day away, and that isn't read.
+func limitEnds(_ text: Any?, now: Date) -> Date? {
+    guard let text = text as? String,
+          let found = text.range(of: #"limit · resets \d{1,2}(:\d\d)?[ap]m \([\w+/-]+\)"#, options: .regularExpression) else { return nil }
+    let parts = text[found].dropFirst("limit · resets ".count).split(separator: " "), time = parts[0].dropLast(2).split(separator: ":").compactMap { Int($0) }
+    guard let zone = TimeZone(identifier: String(parts[1].dropFirst().dropLast())), (1...12).contains(time[0]) else { return nil }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = zone
+    let at = DateComponents(hour: time[0] % 12 + (parts[0].hasSuffix("pm") ? 12 : 0), minute: time.count > 1 ? time[1] : 0, second: 0)
+    // In its own last minute, the next such time is tomorrow's.
+    return calendar.nextDate(after: now - 60, matching: at, matchingPolicy: .nextTime).flatMap { $0 > now ? $0 : nil }
+}
+
 func bootID() -> String {
     var buffer = [UInt8](repeating: 0, count: 64), size = 64
     guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return "" }
@@ -133,20 +147,31 @@ if agent == "codex" { saved["turn"] = clean(hook["turn_id"]) }
 if let tasks = hook["background_tasks"] as? [[String: Any]] {
     let shells = tasks.filter { $0["command"] != nil || $0["type"] as? String == "shell" }.count
     saved["shells"] = shells
-    // Cloud sessions run elsewhere, so they don't need this Mac awake.
-    saved["tasks"] = tasks.count - shells - tasks.filter { $0["type"] as? String == "cloud session" }.count
+    // Cloud sessions run elsewhere, so they don't need this Mac awake. A subagent that ends is still in the list itself.
+    let ends = event == "SubagentStop" ? subagent : nil
+    saved["tasks"] = tasks.count - shells - tasks.filter { $0["type"] as? String == "cloud session" || ends != nil && clean($0["id"]) == ends }.count
 }
 if event == "Stop", let planned = hook["session_crons"] as? [Any], let tasks = hook["background_tasks"] as? [Any] {
     saved["goesOn"] = !planned.isEmpty || !tasks.isEmpty
 }
+if event == "StopFailure", subagent == nil, hook["error"] as? String == "rate_limit" {
+    saved["limitEnds"] = limitEnds(hook["last_assistant_message"], now: Date(timeIntervalSince1970: time))?.timeIntervalSince1970
+}
+
+/// What the chat's last event of a kind left.
+func before(_ event: String) -> [String: Any]? { parse((try? Data(contentsOf: folder.appending(path: "\(agent)_\(session)_\(event).json"))) ?? Data()) }
+/// When the last of these events was, in seconds awake.
+func last(_ events: String...) -> Double { events.compactMap { before($0)?["awake"] as? Double }.max() ?? 0 }
+// The news that a subagent or a command is done starts a turn. At a used-up limit that one is refused at once, and no event says
+// that it ended. If it isn't refused, `PostToolBatch` still tells that Claude works.
+if event == "UserPromptSubmit", (hook["prompt"] as? String)?.hasPrefix("<task-notification>") == true, let failed = before("StopFailure"),
+   failed["boot"] as? String == bootID(), let end = failed["limitEnds"] as? Double, end > time,
+   failed["awake"] as? Double ?? 0 > last("UserPromptSubmit", "Stop", "Interrupt") { exit(0) }
 
 if event == "SessionEnd" {
     // Claude says "other" when a script's run is over. Codex always does.
     saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)
     // The other files go below, so what Yawn needs from them is kept here.
-    func last(_ events: String...) -> Double {
-        events.compactMap { parse((try? Data(contentsOf: folder.appending(path: "\(agent)_\(session)_\($0).json"))) ?? Data())?["awake"] as? Double }.max() ?? 0
-    }
     let done = last("Stop", "StopFailure", "Interrupt")
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
     // A chat that was only opened and closed again did nothing, so there is nothing new to wait for. Codex also ends one half

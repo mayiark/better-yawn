@@ -452,6 +452,132 @@ extension SessionTracker {
         #expect(found() == nil)
     }
 
+    private func saved(_ box: Sandbox, _ name: String) throws -> [String: Any]? {
+        let file = box.paths.events.appending(path: name + ".json")
+        return FileManager.default.fileExists(atPath: file.path) ? try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any] : nil
+    }
+
+    /// The texts are those of Claude Code 2.1.355.
+    @Test func theEndOfAUsedUpLimitIsKept() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func end(_ text: String, error: String = "rate_limit", more: String = "") throws -> [Double]? {
+            try fire(box, #"{"session_id":"s","hook_event_name":"StopFailure","error":"\#(error)"\#(more),"last_assistant_message":"\#(text)"}"#)
+            for (file, _) in AgentEvent.read(from: box.paths.events) { #expect(try !String(contentsOf: file, encoding: .utf8).contains("hit your")) }
+            return try saved(box, "claude_s_StopFailure")?["limitEnds"].map { [$0 as! Double] }
+        }
+        let minute = (Date().timeIntervalSince1970 / 60).rounded(.down) * 60
+        func says(_ at: Double, _ zone: String) -> String {
+            var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: zone)!
+            let time = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: at)), hour = time.hour!, minute = time.minute!
+            return "resets \((hour + 11) % 12 + 1)\(minute == 0 ? "" : String(format: ":%02d", minute))\(hour < 12 ? "am" : "pm") (\(zone))"
+        }
+        // Every hour of a day, so also noon, midnight, tomorrow and whole hours.
+        let hour = (minute / 3600).rounded(.down) * 3600
+        for at in (1...23).map({ hour + Double($0) * 3600 + 3600 }).filter({ $0 < minute + 86_400 }) + [minute + 60 * 7, minute + 23 * 3600] {
+            for zone in ["UTC", "Asia/Katmandu", "America/Argentina/Buenos_Aires"] {      // where the clocks never change
+                #expect(try end("You've hit your 5-hour limit · \(says(at, zone))") == [at], "\(at - minute) \(zone)")
+            }
+        }
+        let later = says(minute + 7200, "UTC")
+        #expect(try end("You've hit your weekly limit · \(later)") == [minute + 7200])
+        #expect(try end("You've hit your weekly limit · \(later.replacing("resets ", with: "resets Jan 5 at "))") == nil, "more than a day away")
+        #expect(try end("You've hit your 5-hour limit · \(says(Date().timeIntervalSince1970, "UTC"))") == nil, "now, not tomorrow")
+        #expect(try end("You've hit your 5-hour limit · \(later)", error: "server_error") == nil)
+        for odd in ["API Error: Rate limit reached", "", "You've hit your 5-hour limit", "limit · resets 3pm", "limit · resets 13pm (UTC)", "limit · resets 0am (UTC)", "limit · resets 3pm (Nowhere/Else)",
+                    "limit · resets 15:00 (UTC)"] { #expect(try end(odd) == nil, "\(odd)") }
+        try fire(box, #"{"session_id":"t","hook_event_name":"StopFailure","error":"rate_limit","agent_id":"x","last_assistant_message":"You've hit your 5-hour limit · \#(later)"}"#)
+        let bySubagent = try saved(box, "claude_t_StopFailure_x")
+        #expect(bySubagent != nil && bySubagent?["limitEnds"] == nil, "only the chat waits")
+    }
+
+    private func inTwoHours() -> String {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
+        let end = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSinceNow: 7200)), hour = end.hour!
+        return "resets \((hour + 11) % 12 + 1):\(String(format: "%02d", end.minute!))\(hour < 12 ? "am" : "pm") (UTC)"
+    }
+
+    /// Otherwise the last one would count as work until the chat's next turn, and at a used-up limit there is none.
+    @Test func aSubagentThatEndsIsNotLeftInItsOwnList() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func tasks(_ event: String, _ list: String) throws -> Int? {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"one","background_tasks":[\#(list)]}"#)
+            return AgentEvent.read(from: box.paths.events).first { $0.event.event == event }?.event.tasks
+        }
+        let one = #"{"id":"one","type":"subagent","status":"running"}"#, two = #"{"id":"two","type":"subagent"}"#, none = #"{"type":"subagent"}"#
+        #expect(try tasks("SubagentStop", one) == 0)
+        #expect(try tasks("SubagentStop", "\(one),\(two),\(none)") == 2)
+        #expect(try tasks("SubagentStop", #"\#(two),{"id":"three","type":"shell","command":"x"}"#) == 1)
+        #expect(try tasks("StopFailure", one) == 1, "only its end")
+    }
+
+    /// Whoever works on after the limit keeps the Mac awake, also when the news before was left out.
+    @Test func workAfterAUsedUpLimitIsSeen() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let events = box.paths.events, news = #","prompt":"<task-notification>""#
+        let alive: @Sendable () -> [AgentProcess] = {
+            AgentEvent.read(from: events).prefix(1).compactMap { _, e in e.pid.map { process(e.agent, pid: $0, started: e.started, commands: [command()]) } }
+        }
+        var updates = AgentMonitor(paths: box.paths, pace: .init(working: 0.02), hooksWork: { _ in true }, processes: alive).sessions().makeAsyncIterator()
+        _ = await updates.next()
+        func send(_ event: String, _ more: String = "") throws { try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)"\#(more)}"#) }
+        let limit = #","error":"rate_limit","last_assistant_message":"You've hit your 5-hour limit · \#(inTwoHours())""#
+        try send("UserPromptSubmit"); #expect(await updates.next()?.first?.state == .working)
+        for more in [("PostToolBatch", ""), ("PostToolBatch", #","agent_id":"x""#), ("UserPromptSubmit", #","prompt":"Your claude.ai usage limit has reset.""#)] {
+            try send("StopFailure", limit); #expect(await updates.next()?.first?.state != .working)
+            try send("UserPromptSubmit", news)
+            try send(more.0, more.1); #expect(await updates.next()?.first?.state == .working, "\(more)")
+        }
+        // Turns that news starts later count again.
+        try send("Stop"); #expect(await updates.next()?.first?.state != .working)
+        try send("UserPromptSubmit", news); #expect(await updates.next()?.first?.state == .working)
+    }
+
+    /// Seen with 2.1.355: a subagent or a command in the background is done while the chat is at its limit. Claude Code tells of
+    /// a prompt, the limit refuses it at once, and no event says that the turn ended.
+    @Test func newsStartsNoTurnAtAUsedUpLimit() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func send(_ event: String, _ more: String = "") throws { try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)"\#(more)}"#) }
+        func prompt(_ text: String) throws { try send("UserPromptSubmit", #","prompt":"\#(text)""#) }
+        /// Whether Yawn hears of the news that something in the background is done.
+        func newsCounts() throws -> Bool {
+            let before = try saved(box, "claude_s_UserPromptSubmit")?["awake"] as? Double
+            try prompt(#"<task-notification>\n<task-id>a</task-id>"#)
+            return try saved(box, "claude_s_UserPromptSubmit")?["awake"] as? Double != before
+        }
+        func fail(_ text: String, _ more: String = "") throws { try send("StopFailure", #","error":"rate_limit","last_assistant_message":"\#(text)"\#(more)"#) }
+        let limit = "You've hit your 5-hour limit · \(inTwoHours())"
+
+        try prompt("hello")
+        #expect(try newsCounts())
+        try fail(limit, #","agent_id":"x""#)
+        #expect(try newsCounts(), "only a subagent hit it, so the chat will too, or goes on")
+        try fail(limit)
+        #expect(try !newsCounts())
+        #expect(try !newsCounts(), "nor that of the next one")
+
+        // Whatever may begin a turn again.
+        try prompt("Your claude.ai usage limit has reset. Continue the task")
+        #expect(try newsCounts())
+        for event in ["Stop", "Interrupt"] {
+            try fail(limit); try send(event)
+            #expect(try newsCounts(), "\(event)")
+        }
+        try fail("API Error: Rate limit reached")
+        #expect(try newsCounts(), "no used-up limit")
+        // The limit ended, and nothing went on yet.
+        try fail(limit)
+        #expect(try !newsCounts())
+        let file = box.paths.events.appending(path: "claude_s_StopFailure.json")
+        var old = try #require(try saved(box, "claude_s_StopFailure"))
+        old["limitEnds"] = Date().timeIntervalSince1970 - 1
+        try JSONSerialization.data(withJSONObject: old).write(to: file)
+        #expect(try newsCounts())
+    }
+
     /// An event that lands in the middle of a look must not make its agent pass for one without hooks.
     @Test func eventInTheMiddleOfALook() async throws {
         let box = try Sandbox(); defer { box.remove() }
