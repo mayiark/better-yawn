@@ -16,7 +16,7 @@ import YawnCore
     var phoneShortcut: PhoneShortcut?
     /// What the iPhone step makes of it, one after another. The last one repeats.
     var shortcuts: [PhoneShortcut] = [.open(mayReplace: false)]
-    var lastPhonePress: Date?
+    var lastPhoneAutomation: Date?
     /// Its iPhone opens Claude again and again once the iPhone step is done, as someone does who turned the automation on.
     var opensClaude = false
     private(set) var usedCode = 0
@@ -77,7 +77,7 @@ import YawnCore
             if opensClaude, steps[.phone] == .done {
                 Task { [weak self] in
                     while self != nil {
-                        self?.lastPhonePress = Date()
+                        self?.lastPhoneAutomation = Date()
                         try? await Task.sleep(for: .milliseconds(10))
                     }
                 }

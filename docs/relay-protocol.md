@@ -42,6 +42,8 @@ Compare proofs in constant time.
 `ts` is Unix time in whole seconds. `nonce` is 32 lowercase hex characters, new for every message.
 `lane` matches `[a-z0-9-]{1,32}`; the normal lane is `main`.
 
+While a Wake Mac made by the Mac app is new, about 17 to 33 minutes, it marks a press by hand: `nonce = h + first 16 characters of proof(K, "yawn1-by-hand\n" + h)`, where `h` is 16 random hex characters. In every other nonce all 32 are random: when the automation ran it, later, and in the shared Wake Mac. So setup doesn't take a press for the automation. The mark changes nothing else, and a nonce without it wakes the Mac just the same. The proof covers the nonce, so nobody can change this on the way. Without `K` both look random, so the relay can't tell.
+
 ## HTTP
 
 Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never go in a path or query string.
@@ -113,3 +115,5 @@ A `wake` keeps the Mac awake for the usual time, or starts that time again if it
     K    = 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
     m    = yawn1\nwake\n1800000000\n00112233445566778899aabbccddeeff\nmain
     proof = f94de39d212a14ab187a54c6024e4ce9b77298f277519ca025c53ba6564b220d
+
+A nonce with the mark of a press by hand, with the same `K`: `001122334455667719f78713f088aa88`

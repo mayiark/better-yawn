@@ -47,7 +47,7 @@ import YawnCore
         #expect(cameBack == 1, "the user is in Shortcuts")
         #expect(words(flow).contains("Open Shortcuts on your iPhone, tap Wake Mac, then Always Allow"))
         #expect(!flow.stars.contains(.phone))
-        fake.lastPhonePress = Date()
+        fake.lastPhoneAutomation = Date()      // an older Wake Mac doesn't say that it was pressed
         fake.steps[.phone] = .done
         // The iPhone opened its page and said nothing. So the star and what to do there come at once, not one after the other.
         try await wait { flow.stars.contains(.phone) || flow.movesOn }
@@ -55,25 +55,10 @@ import YawnCore
         #expect(words(flow).contains("Turn on Automation, then open Claude") && words(flow).contains("Not now"))
         try await Task.sleep(for: .milliseconds(40))
         #expect(flow.phonePart == .automate && !flow.movesOn, "the press from before doesn't count")
-        fake.lastPhonePress = Date()
+        fake.lastPhoneAutomation = Date()
         try await wait { flow.page == .finish }
         #expect(flow.phone == .works && fake.usedCode == 0)
         #expect(said == [PhoneWords.all(.press, "Claude"), "\(PhoneWords.works). \(PhoneWords.all(.automate, "Claude"))", PhoneWords.works])
-    }
-
-    /// Nobody turns the switch on and opens Claude within two seconds.
-    @Test func aSecondPressRightAwayIsNotTheAutomation() async throws {
-        var pace = quick
-        pace.done = .seconds(60)
-        let (flow, fake) = try await start(pace)
-        fake.shortcutWasAdded()
-        fake.lastPhonePress = Date()
-        fake.steps[.phone] = .done
-        try await wait { flow.phonePart == .automate }
-        fake.lastPhonePress = Date()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(flow.phonePart == .automate && !flow.movesOn && flow.page == .phone)
-        flow.close()
     }
 
     /// The button works by then, so nothing is lost.
@@ -161,7 +146,7 @@ import YawnCore
         #expect(words(flow).contains("Hold Wake Mac on your iPhone and tap Edit"))
         flow.next()
         #expect(flow.phonePart == .automate)
-        fake.lastPhonePress = Date()
+        fake.lastPhoneAutomation = Date()
         try await wait { flow.page == .finish }
     }
 
@@ -245,8 +230,7 @@ import YawnCore
         fake.shortcutWasAdded()
         fake.steps[.phone] = .done
         try await wait { flow.phonePart == .automate }
-        try await Task.sleep(for: .milliseconds(40))
-        fake.lastPhonePress = Date()
+        fake.lastPhoneAutomation = Date()
         try await wait { ended() == 1 }
         #expect(fake.phoneStepsClosed == 1 && !fake.finished)
     }
@@ -346,7 +330,7 @@ import YawnCore
             switch i {
             case 2: fake.shortcutWasAdded()
             case 35: fake.steps[.phone] = .done
-            case 95: fake.lastPhonePress = Date()
+            case 95: fake.lastPhoneAutomation = Date()
             default: break
             }
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))

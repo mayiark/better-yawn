@@ -5,6 +5,7 @@ import YawnCore
 import YawnLink
 @testable import Yawn
 @testable import YawnPower
+@testable import YawnUI
 
 // MARK: - Fakes. Nothing here touches the real Mac.
 
@@ -131,7 +132,7 @@ private final class Phone: PhonePairing, @unchecked Sendable {
         if holdsLooks { await withCheckedContinuation { go in held.withLock { $0.append(go) } } }
         return answer
     }
-    func press() { input.yield(.wake(Date())) }
+    func press(byHand: Bool = false) { input.yield(.wake(Date(), byHand: byHand)) }
     func events() -> AsyncStream<PhoneEvent> { stream }
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async { isConnected = true }
     func stop() async { isConnected = false }
@@ -1049,10 +1050,30 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         own.isAdded = true
         #expect(await w.until { w.app.phoneShortcut == .added })
         #expect(own.cleaned > cleaned, "the file with the key goes at once")
-        #expect(w.needsYou(.phone) && w.app.lastPhonePress == nil)
-        phone.press()
+        #expect(w.needsYou(.phone) && w.app.lastPhoneAutomation == nil)
+        phone.press(byHand: true)
         await run.value
-        #expect(w.app.steps[.phone] == .done && w.app.phoneIsPaired && w.app.lastPhonePress != nil)
+        #expect(w.app.steps[.phone] == .done && w.app.phoneIsPaired && w.app.lastPhoneAutomation == nil)
+        await w.end()
+    }
+
+    /// The iPhone is on Wake Mac's own page then, which has a play button. Setup may only say that the automation works if it did.
+    /// An older Wake Mac doesn't say that it was pressed.
+    @Test(arguments: [true, false]) func onlyTheAutomationEndsItsPage(isOlder: Bool) async {
+        let (w, phone, own) = await withOwn()
+        let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)))
+        flow.start(at: .phone)
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
+        phone.press(byHand: !isOlder)
+        #expect(await w.until { flow.phonePart == .automate })
+        if !isOlder {
+            for _ in 0..<3 { phone.press(byHand: true) }
+            try? await Task.sleep(for: .milliseconds(100))
+            #expect(flow.page == .phone && flow.phonePart == .automate && !flow.movesOn)
+        }
+        phone.press()
+        #expect(await w.until { flow.page != .phone })
+        flow.close()
         await w.end()
     }
 

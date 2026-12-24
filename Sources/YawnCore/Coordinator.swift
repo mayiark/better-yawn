@@ -39,6 +39,8 @@ public struct SystemClock: TimeKeeping {
     public func forgetPhone() { saved.heardFromPhone = false }
     /// When a press last arrived since Yawn was opened.
     public private(set) var lastPress: Date?
+    /// When the iPhone last did that without a press, as far as it says.
+    public private(set) var lastAutomation: Date?
 
     /// Whether setup made the iPhone's first keys. Until a press arrives, they are only good for setting it up.
     public var madePhoneKeys: Bool {
@@ -320,7 +322,9 @@ public struct SystemClock: TimeKeeping {
     private func heard(_ event: PhoneEvent) {
         guard settings.wakesFromPhone else { return }   // the last news of a connection that is closing
         switch event {
-        case .wake(let date): phoneUsed(at: date)
+        case .wake(let date, let byHand):
+            phoneUsed(at: date)
+            if !byHand { lastAutomation = date }
         case .connected(let online): connectionChanged(online)
         }
     }

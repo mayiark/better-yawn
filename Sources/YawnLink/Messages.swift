@@ -25,6 +25,9 @@ struct Request: Decodable, Equatable {
     let forwarded: Double?
 
     var text: String { "yawn1\n\(type.rawValue)\n\(ts)\n\(nonce)\n\(lane)" }
+
+    /// Whether a new Wake Mac says that the user pressed it. Then the second half of the nonce follows from the first, but only with the key.
+    func isByHand(key: String) -> Bool { Proof.same(String(nonce.suffix(16)), String(Proof.make(key, "yawn1-by-hand\n\(nonce.prefix(16))").prefix(16))) }
 }
 
 /// Lets each genuine, recent message through once. Saved after every message, so a restart forgets nothing.

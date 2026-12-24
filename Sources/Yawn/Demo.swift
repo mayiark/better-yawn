@@ -151,9 +151,9 @@ final class DemoPhone: PhonePairing, @unchecked Sendable {
     private func pressLater() {
         lock.withLock { paired = true }
         Task { [input, wait] in
-            for seconds in [wait, 10] {
+            for (seconds, byHand) in [(wait, true), (10, false)] {
                 try? await Task.sleep(for: .seconds(seconds))
-                input.yield(.wake(Date()))
+                input.yield(.wake(Date(), byHand: byHand))
             }
         }
     }

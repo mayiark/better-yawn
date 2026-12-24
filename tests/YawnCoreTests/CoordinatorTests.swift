@@ -229,6 +229,16 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.sleep) == 1)
     }
 
+    /// Both keep the Mac awake in the same way. Only setup asks which one it was.
+    @Test(arguments: [true, false]) func knowsWhetherSomeonePressed(byHand: Bool) async {
+        let w = await World()
+        await w.lid(closed: true)
+        w.phone.input.yield(.wake(w.clock.now, byHand: byHand))
+        await w.settle()
+        #expect(w.blocker.calls == [.block] && w.yawn.heardFromPhone && w.yawn.lastPress == w.clock.now)
+        #expect(w.yawn.lastAutomation == (byHand ? nil : w.clock.now))
+    }
+
     @Test(arguments: [true, false]) func wakesWithoutTheAgentsSwitch(low: Bool) async {
         let w = await World()
         w.yawn.settings.enabled = false

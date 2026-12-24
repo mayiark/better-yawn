@@ -266,8 +266,9 @@ public enum PhoneTrouble: Sendable {
     func shortcutWasAdded()
     /// The next run of the iPhone step uses the code.
     func useCodeForPhone()
-    /// When the iPhone last woke this Mac, since Yawn was opened.
-    var lastPhonePress: Date? { get }
+    /// When the iPhone's automation last woke this Mac, since Yawn was opened. Only a new Wake Mac says when it was
+    /// pressed instead, so later every press counts.
+    var lastPhoneAutomation: Date? { get }
     /// The user's own server, or empty for Yawn's. Nil if this copy can't choose.
     var ownServer: String? { get }
     /// Moves to the server at this address, or with nothing in it back to Yawn's, but only if one answers there. The iPhone

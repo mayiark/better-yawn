@@ -22,7 +22,7 @@ import YawnCore
         let start = ContinuousClock.now
         let steps: [(Int, () -> Void)] = [
             (3, { flow.start() }), (25, { flow.enterPassword() }), (65, { fake.steps[.codex] = .done }), (105, { fake.steps[.phone] = .done }),
-            (150, { fake.lastPhonePress = Date() }),
+            (150, { fake.lastPhoneAutomation = Date() }),
         ]
         for i in 0..<200 {
             try await Task.sleep(until: start + .milliseconds(80 * i))

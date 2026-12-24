@@ -148,6 +148,16 @@ private final class Setup {
         #expect(s.asked.withLock { $0 } == told)  // the very same events
     }
 
+    @Test func tellsWhoRanIt() async throws {
+        let s = try Setup()
+        try await s.connect()
+        let secrets = try s.secrets, half = String(newNonce().prefix(16))
+        let marked = half + Proof.make(secrets.key, "yawn1-by-hand\n\(half)").prefix(16)
+        for nonce in [marked, newNonce()] { #expect(try await s.relay.send("wake", secrets, nonce: nonce).status == 200) }
+        let byHand = s.asked.withLock { $0.compactMap { if case .wake(_, let byHand) = $0 { byHand } else { nil } } }
+        #expect(byHand == [true, false])
+    }
+
     /// tests/phone/why.mjs needs these lines. They stay readable in the Mac's log for days, so nothing private may be in them.
     @Test func theLogSaysWhatHappenedAndNothingPrivate() async throws {
         let s = try Setup()

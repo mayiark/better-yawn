@@ -422,7 +422,7 @@ public final class PhoneLink: PhoneLinking {
                 save(state.check)
                 guard let ask = state.answer else { return true }
                 // Told first, so the app can hold the Mac awake while the answer is made.
-                let wake = PhoneEvent.wake(Date(timeIntervalSince1970: now))
+                let wake = PhoneEvent.wake(Date(timeIntervalSince1970: now), byHand: request.isByHand(key: key))
                 state.tell(wake)
                 state.answered = (state.answered + [Answered(message: message, at: uptime)]).suffix(Self.keepAnswers.count)
                 Task { [weak self, log] in

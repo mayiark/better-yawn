@@ -111,10 +111,8 @@ import YawnCore
     private var afterSleep: Page?
     /// What `controller` says about the shortcut is about this visit.
     @ObservationIgnored private var phoneBegan = false
-    /// The iPhone woke this Mac before the page about the automation came.
-    @ObservationIgnored private var pressBefore: Date?
-    /// When the page about the automation came, if the iPhone opened its page by itself.
-    @ObservationIgnored private var pressedAt: ContinuousClock.Instant?
+    /// What `controller` said about the automation before the page about it came.
+    @ObservationIgnored private var automationBefore: Date?
     /// `controller` waits for a new press, although the iPhone step was done before.
     @ObservationIgnored private var phoneIsOpen = false
 
@@ -446,7 +444,7 @@ import YawnCore
         entered = .now
         if page == .finish { controller.finishSetup() }
         if page == .phone {
-            (usesCode, phoneBegan, openedAgain, madeAt, pressedAt) = (false, false, false, nil, nil)
+            (usesCode, phoneBegan, openedAgain, madeAt) = (false, false, false, nil)
             // Added in an earlier visit, only the press is missing.
             if mayMakeNewKey { phonePart = .again } else { show(controller.phoneShortcut == .added && !isDone(.phone) ? .press : .add) }
         }
@@ -514,7 +512,7 @@ import YawnCore
 
     private func watch() {
         withObservationTracking {
-            _ = (controller.steps, controller.sleepIsOffElsewhere, controller.phoneShortcut, controller.lastPhonePress)
+            _ = (controller.steps, controller.sleepIsOffElsewhere, controller.phoneShortcut, controller.lastPhoneAutomation)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.closed else { return }
@@ -535,9 +533,7 @@ import YawnCore
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
         case .phone where controller.steps[.phone] == .notNeeded: leave()
         case .phone where phonePart == .edit || phonePart == .automate:
-            guard controller.lastPhonePress != pressBefore else { break }
-            // Nobody turns the switch on that fast, so it was the button.
-            if let pressedAt, .now < pressedAt + pace.done * 1.6 { pressBefore = controller.lastPhonePress } else { finish(PhoneWords.works) }
+            if controller.lastPhoneAutomation != automationBefore { finish(PhoneWords.works) }     // pressing the button again isn't enough
         case .phone where isDone(.phone) && phonePart != .again && iPhoneIsAtTheSwitch: showSwitch()
         case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(PhoneWords.works)
         case .phone where newKey == .wanted && phoneBegan && request != nil:
@@ -568,8 +564,7 @@ import YawnCore
     private func showSwitch() {
         stars.insert(.phone)
         cameBack()
-        pressBefore = controller.lastPhonePress
-        pressedAt = .now
+        automationBefore = controller.lastPhoneAutomation
         show(.automate, after: PhoneWords.works)
     }
 
@@ -589,7 +584,7 @@ import YawnCore
             guard !Task.isCancelled, let self else { return }
             guard page == .phone, phonePart != .edit, phonePart != .automate else { return leave() }
             movesOn = false
-            pressBefore = controller.lastPhonePress
+            automationBefore = controller.lastPhoneAutomation
             show(.edit)
         })
     }

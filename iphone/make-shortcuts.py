@@ -253,6 +253,13 @@ def make_nonce(s):
     return s.match("Nonce", s.sha256("Random hash", named("Time"), "-", number), "^[0-9a-f]{32}")
 
 
+def mark_press(s, key, nonce):
+    """The same first half, but the second one tells the Mac that this was a press by hand, so that setup doesn't take it for
+    the automation. Only someone with the key can see that. For the server it's as random as any other."""
+    half = s.match("First half", nonce, "^[0-9a-f]{16}")
+    return s.match("Marked", s.write("Halves", half, s.proof("By hand", key, "yawn1-by-hand\n", half)), "^[0-9a-f]{32}")
+
+
 def show_status(s, body, new=None):
     """`new` has a value while this Wake Mac is new. Then good news needs no pop-up, because setup on the Mac shows that the
     press arrived. If the Mac can't stay awake, that is said all the same."""
@@ -297,6 +304,8 @@ def wake_mac(name, inside=None):
     if inside:
         read_time(s, s.make("Now", "date", WFDateActionMode="Current Date"))
         new = s.match("Still new", named("Time"), "^(%s)" % "|".join(inside["until"]))
+        # Always set, so that it's complete whichever way the next steps go.
+        s.set("Nonce", make_nonce(s))
     with s.when(started, "is not", "Started by:") as automatic:
         # Opening Claude on a Mac starts the automation there too, and must not look like the iPhone.
         with s.when(on_a_mac(), "has value"):
@@ -308,9 +317,11 @@ def wake_mac(name, inside=None):
                 with s.when(on_a_mac(), "has value"):
                     s.add("alert", WFAlertActionTitle=name, WFAlertActionMessage=ON_A_MAC, WFAlertActionCancelButtonShown=False)
                     s.add("exit")
+                # Only setup needs this, so later presses don't lose time with it.
+                s.set("Nonce", mark_press(s, inside["key"], named("Nonce")))
 
     if inside:
-        send_if_timed(s, inside["url"], inside["key"], inside["pass"], "", "main")
+        send_if_timed(s, inside["url"], inside["key"], inside["pass"], "", "main", named("Nonce"))
     else:
         pairing = pairing_file(s)
         with s.when(pairing, "has value") as has_file:
@@ -355,9 +366,9 @@ def send_if_timed(s, *address):
         s.set_text("Problem", BAD_CLOCK)
 
 
-def send_wake(s, url, key, relay_pass, region, lane):
+def send_wake(s, url, key, relay_pass, region, lane, nonce=None):
     """Sets Problem to "none" and Reply body to the Mac's answer, or Problem to what went wrong."""
-    time, nonce = named("Time"), make_nonce(s)
+    time, nonce = named("Time"), nonce or make_nonce(s)
     proof = s.proof("Proof", key, "yawn1\nwake\n", time, "\n", nonce, "\n", lane)
     answer = s.make("Answer", "downloadurl", WFURL=text(url, "/send?region=", region), WFHTTPMethod="POST",
                     WFHTTPHeaders=fields(("Authorization", text("Bearer ", relay_pass), TEXT)), ShowHeaders=True,

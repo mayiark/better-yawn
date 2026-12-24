@@ -18,6 +18,22 @@ private let now = 1_800_000_000
         #expect(good)
     }
 
+    /// The same nonce as in docs/relay-protocol.md. Anything else, also a later press, counts as not by hand.
+    @Test mutating func tellsAPressByHand() throws {
+        let marked = "001122334455667719f78713f088aa88"
+        for (nonce, byHand) in [(marked, true), ("00112233445566778899aabbccddeeff", false), (newNonce(), false), ("1" + marked.dropFirst(), false)] {
+            let accepted = check.accept(relayed(message("wake", key: key, ts: now, nonce: nonce)), key: key, now: Double(now))
+            let request = try #require(accepted)
+            #expect(request.isByHand(key: key) == byHand, "\(nonce)")
+            #expect(!request.isByHand(key: String(repeating: "0", count: 64)), "nobody can tell without the key")
+        }
+        // Taking the mark away needs a new proof, and a marked one works only once too.
+        var changed = message("wake", key: key, ts: now, nonce: "0011223344556678" + marked.suffix(16))
+        changed["nonce"] = newNonce()
+        let unmarked = passes(relayed(changed)), again = passes(relayed(message("wake", key: key, ts: now, nonce: marked)))
+        #expect(!unmarked && !again)
+    }
+
     @Test mutating func onlyAWake() {
         // The others are correctly signed, but not something Yawn does.
         for (type, known) in [("wake", true), ("sleep", false), ("presence", false), ("status", false), ("run", false), ("WAKE", false), ("", false), ("wake\n", false)] {

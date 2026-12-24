@@ -20,6 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROTOCOL_JS = HERE.parent / "relay" / "src" / "protocol.js"
+PROTOCOL_MD = HERE.parent / "docs" / "relay-protocol.md"
 spec = importlib.util.spec_from_file_location("make_shortcuts", HERE / "make-shortcuts.py")
 make = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(make)
@@ -283,7 +284,7 @@ class WakeTests(unittest.TestCase):
                          [("alert", "Your Mac is going back to sleep", "Battery 8%. " + make.CANT_STAY)])
 
     def test_little_happens_before_the_request(self):
-        for phone, most in ((press(), 30), (press(opened="Claude"), 34), (own_press(), 27), (own_press(opened="Claude"), 26), (new_press(), 29)):
+        for phone, most in ((press(), 30), (press(opened="Claude"), 34), (own_press(), 24), (own_press(opened="Claude"), 27)):
             self.assertLessEqual(phone.steps_before_sending, most)
 
     def test_arabic_digits_still_give_a_valid_proof(self):
@@ -341,6 +342,12 @@ class WakeTests(unittest.TestCase):
             phone.random.seed(seed)
             seen.add(phone.run().sent[0]["WFJSONValues"]["nonce"])
         self.assertEqual(len(seen), 50)
+
+
+def is_marked(phone):
+    """What the Mac checks, see docs/relay-protocol.md."""
+    nonce = phone.sent[0]["WFJSONValues"]["nonce"]
+    return nonce[16:] == proof(K, "yawn1-by-hand\n" + nonce[:16])[:16]
 
 
 class AutomationTests(unittest.TestCase):
@@ -421,6 +428,37 @@ class OwnWakeTests(WakeTests):
             self.assertEqual((phone.shown, phone.pages), ([("note", "Couldn't wake your Mac", make.ERRORS["mac_timeout"])], []))
             phone = new_press(device="MacBook Pro", **start)
             self.assertEqual((phone.sent, phone.shown, phone.pages), ([], [], []))
+
+    def test_only_a_press_by_hand_on_a_new_one_is_marked(self):
+        for digits in ("0123456789", ARABIC):
+            self.assertTrue(is_marked(new_press(digits=digits)))
+        self.assertTrue(is_marked(new_press(Relay(error="mac_timeout"))))
+        for start in ({"opened": "Claude"}, {"opened": "ChatGPT"}, {"given": "opened"}):
+            self.assertFalse(is_marked(new_press(**start)))
+            self.assertFalse(is_marked(own_press(**start)))
+        self.assertFalse(is_marked(own_press()))
+        self.assertFalse(is_marked(press()))       # the one for the code
+
+    def test_the_nonce_is_always_complete_and_new(self):
+        """Whichever way the shortcut went. The pretend iPhone gives a variable without a value as empty text."""
+        for made in (OLD, int(NOW.timestamp())):
+            for start in ({}, {"opened": "Claude"}, {"given": "opened"}):
+                seen = set()
+                for seed in range(20):
+                    phone = Phone(own(made=made), Relay(region=""), pairing=None, **start)
+                    phone.random.seed(seed)
+                    nonce = phone.run().sent[0]["WFJSONValues"]["nonce"]
+                    self.assertRegex(nonce, "^[0-9a-f]{32}$")
+                    seen |= {nonce, nonce[:16]}
+                self.assertEqual(len(seen), 40)
+
+    def test_later_presses_have_no_steps_for_the_mark(self):
+        was = make.mark_press
+        self.addCleanup(setattr, make, "mark_press", was)
+        old, new = [own_press().steps, own_press(opened="Claude").steps, new_press(opened="Claude").steps], new_press().steps
+        make.mark_press = lambda s, key, nonce: nonce
+        self.assertEqual(old, [own_press().steps, own_press(opened="Claude").steps, new_press(opened="Claude").steps])
+        self.assertGreater(new, new_press().steps)
 
     def test_later_there_is_a_pop_up_and_no_page(self):
         now = int(NOW.timestamp()) // 1000 * 1000
@@ -511,6 +549,11 @@ class FileTests(unittest.TestCase):
             (_, shown), = press(name="Yawn Phone Check", digits=digits).shown
             self.assertRegex(shown, "^Proof: right\nTime: right\nRandom code: right\nFile from your Mac: found$")
 
+    def test_the_mark_is_the_one_in_the_protocol(self):
+        self.assertEqual(proof(K, "yawn1-by-hand\n0011223344556677")[:16], "19f78713f088aa88")
+        if PROTOCOL_MD.exists():
+            self.assertIn("001122334455667719f78713f088aa88", PROTOCOL_MD.read_text())
+
     def test_proof_actions_give_the_test_vector(self):
         s = make.Shortcut("test")
         out = s.proof("p", s.write("k", K), "yawn1\nwake\n", s.write("t", "1800000000"), "\n",
@@ -552,7 +595,7 @@ class FileTests(unittest.TestCase):
         for url in ("https://a.example", "https://relay.example", "https://a-very-long-name.for-a-server.of-ones-own.example:8443"):
             text = template
             for place, real in [(make.PLACES["url"], url), (make.PLACES["key"], K), (make.PLACES["pass"], R), *zip(make.PLACES["until"], until)]:
-                self.assertEqual(text.count(place), {K: 4}.get(real, 1), place)
+                self.assertEqual(text.count(place), {K: 6}.get(real, 1), place)
                 text = text.replace(place, real)
             self.assertNotIn("yawn-", text)
             made = plistlib.loads(text.encode())

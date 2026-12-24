@@ -116,7 +116,7 @@ struct NoPhone: PhoneLinking {
     private(set) var helperIsOutdated = false
     private(set) var phoneLink: URL?
     private(set) var phoneShortcut: PhoneShortcut?
-    var lastPhonePress: Date? { coordinator.lastPress }
+    var lastPhoneAutomation: Date? { coordinator.lastAutomation }
     private(set) var ownServer: String?
     private(set) var phoneIsPaired = false
     /// Also before the first press.
