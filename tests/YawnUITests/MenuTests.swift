@@ -596,6 +596,23 @@ import YawnCore
         }
     }
 
+    /// It goes on from where it is, so nothing has changed yet at the moment it closes.
+    @Test(arguments: [40, 100, 160, 230]) func closingBeginsWithThePictureBeforeIt(moment: Int) throws {
+        let menu = PopUpStage.Content.menu(MenuCard(FakeController(status: .init(decision: .hold(.agentsWorking))), enterPassword: {}, openSetup: {}, openSettings: {}))
+        for content in [menu, .ask(Self.claude), .hello] {
+            let stage = PopUpStage()
+            func picture() throws -> Data {
+                let view = Canvas { context, _ in stage.draw(in: context) }.frame(width: PopUpStage.size.width, height: PopUpStage.size.height)
+                return try #require(ImageRenderer(content: view).cgImage?.dataProvider?.data as Data?)
+            }
+            stage.show(content)
+            for _ in 0..<moment { stage.tick(1 / 60) }
+            let before = try picture()
+            stage.hide()
+            #expect(StageTests.looksSame(try picture(), before))
+        }
+    }
+
     @Test func onlyFadesWithReduceMotion() {
         let stage = PopUpStage()
         stage.isCalm = true

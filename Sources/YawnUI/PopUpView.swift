@@ -447,7 +447,7 @@ import YawnCore
         }
         let size = max(8, springs.size.x)
         guard size > 9, isOpen || f.height > 8 else { return }
-        let breath = isOpen && !isCalm ? sin(time * 1.6) : 0
+        let breath = isCalm ? 0 : sin(time * 1.6)
         let y = mix(-16, f.height - springs.seat.x, springs.drop.x) + shape.sag * 0.75
         if springs.battery.x > 0.01 {
             var inside = context
