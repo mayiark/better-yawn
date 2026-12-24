@@ -1069,6 +1069,23 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// An iPhone that was connected before Yawn was installed again. The last page comes seconds after the password.
+    @Test func aNewHelperIsNotBlamedForTheMissingOne() async {
+        let w = World(), phone = Phone(), clock = StoppedClock()
+        (w.phone, w.clock) = (phone, clock)
+        phone.isPaired = true
+        await w.app.start()
+        w.phoneNews.continuation.yield(.helper)
+        for _ in 0..<3 { #expect(await w.until { clock.waiting(15) == 1 }); clock.end(15, asleep: 0) }
+        #expect(await w.until { w.app.phoneTrouble == .helper })
+        await w.app.run(.keepAwake)
+        #expect(w.app.steps[.keepAwake] == .done && w.app.phoneTrouble == nil)
+        // If the new one can't do it either, that is said after the usual time.
+        for _ in 0..<3 { #expect(await w.until { clock.waiting(15) == 1 }); clock.end(15, asleep: 0) }
+        #expect(await w.until { w.app.phoneTrouble == .helper })
+        await w.end()
+    }
+
     @Test func settingsSayWhenAnIPhoneCannotWakeThisMac() async {
         let w = World(), phone = Phone(), clock = StoppedClock()
         (w.phone, w.clock) = (phone, clock)

@@ -128,7 +128,7 @@ struct NoPhone: PhoneLinking {
 
 /// Answers the screens. It knows nothing about how they look.
 @MainActor @Observable final class Controller: YawnControlling {
-    private(set) var steps: [SetupStep: StepState] { didSet { stepsChanged() } }
+    private(set) var steps: [SetupStep: StepState] { didSet { stepsChanged(from: oldValue) } }
     @ObservationIgnored let popUps: PopUpKeeper?
     private(set) var helperIsOutdated = false
     private(set) var phoneLink: URL?
@@ -297,7 +297,9 @@ struct NoPhone: PhoneLinking {
                        turnedOn: settings.popsUp)
     }
 
-    private func stepsChanged() {
+    private func stepsChanged(from old: [SetupStep: StepState]) {
+        // The iPhone link only asks the new helper again in a moment. Until then the old answer says nothing.
+        if old[.keepAwake] != .done, steps[.keepAwake] == .done, lastingTrouble == .helper { waitForPhone() }
         if !removed {
             let done = steps.filter { $0.value == .done }.keys
             let worked = coordinator.stepsThatWorked.union(done.map(\.rawValue)).subtracting(done.map(Self.told))
