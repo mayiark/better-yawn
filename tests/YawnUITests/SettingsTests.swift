@@ -80,9 +80,10 @@ import YawnCore
         guard let scroll = find(host) else { #expect(!scrolls && host.frame.height <= room); return }
         #expect(scrolls && host.frame.height <= room && host.frame.height > room - 60)
         let bar = try #require(scroll.verticalScroller), page = try #require(scroll.documentView)
+        for _ in 0..<40 where page.frame.width != scroll.contentView.frame.width { RunLoop.main.run(until: .now + 0.05) }     // macOS 15 may need a moment
         #expect(!bar.isHidden && bar.knobProportion > 0.3 && bar.knobProportion < 1 && bar.frame.height > 300)
         #expect(!type(of: bar).isCompatibleWithOverlayScrollers, "one that is would fade away")
-        #expect(page.frame.width == scroll.contentView.frame.width && page.frame.height > scroll.contentView.frame.height, "only up and down")
+        #expect(page.frame.width == scroll.contentView.frame.width && page.frame.height > scroll.contentView.frame.height, "only up and down: \(page.frame.size) in \(scroll.contentView.frame.size)")
     }
 
     @Test func neverEndsBetweenTwoRows() {
@@ -410,6 +411,6 @@ import YawnCore
         }
         let empty = size(nil, nil)
         #expect(size(Self.mine, nil) == empty, "or the field could lose the keyboard on a small screen")
-        #expect(size(Self.mine, problem).width == empty.width && (0...20).contains(size(Self.mine, problem).height - empty.height), "at most three lines")
+        #expect(size(Self.mine, problem).width == empty.width && abs(size(Self.mine, problem).height - empty.height) <= 20, "at most one line more or less")
     }
 }

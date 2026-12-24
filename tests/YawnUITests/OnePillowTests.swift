@@ -313,6 +313,7 @@ import YawnCore
     @Test func theOneAtTheTopBreathes() async throws {
         top.controller = FakeController()
         top.openMenu()
+        top.stage.isCalm = false        // on a Mac with Reduce Motion it wouldn't breathe
         pass(2)
         func picture() throws -> Data {
             let stage = top.stage, view = Canvas { context, _ in stage.draw(in: context) }.frame(width: PopUpStage.size.width, height: PopUpStage.size.height)
