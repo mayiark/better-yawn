@@ -401,3 +401,18 @@ private actor OldHelper: HelperLinking {
     #expect(shown.count == (popsUp ? 1 : 0), "only once")
     await app.stop()
 }
+
+/// Everything Yawn asks of the helper goes through here. If the choice got lost, "Very hot" would quietly mean "Hot".
+@MainActor @Test func theChoiceOfHeatIsPassedOn() async throws {
+    @MainActor final class Ear: SleepBlocking {
+        var heard: [Heat] = []
+        func status() async -> BlockerStatus { .ready }
+        func prepare() async throws {}
+        func setBlocked(_ blocked: Bool) async throws {}
+        func hold(until heat: Heat) async throws { heard.append(heat) }
+        func sleepNow() async throws {}
+    }
+    let ear = Ear(), blocker = RealBlocker(helper: ear, remove: {})
+    for heat in [Heat.critical, .serious] { try await blocker.hold(until: heat) }
+    #expect(ear.heard == [.critical, .serious])
+}
