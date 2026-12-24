@@ -72,7 +72,8 @@ export function keptAlive({ up, yawn, text, installed, until = Infinity }) {
   if (!installed) return "Yawn's helper isn't installed. Yawn's setup installs it";
   const requests = readRequests(text, HELPER_IN_LOG);
   if (requests.length) return refusal(requests);
-  const said = yawn.findLast((e) => e.what === "helper" && e.at >= up && e.at <= until);
+  const said = yawn.findLast((e) => (e.what === "helper" || e.what === "not kept in sleep") && e.at >= up && e.at <= until);
+  if (said?.what === "not kept in sleep") return `macOS can't do that here (${said.code})`;
   return said ? SAID[said.code] ?? `Yawn's helper failed (${said.code})` : "Yawn's helper never asked macOS for it. It may be an old one";
 }
 

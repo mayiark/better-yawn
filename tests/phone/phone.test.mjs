@@ -70,6 +70,7 @@ test("whether the helper and macOS keep the connection alive", () => {
   assert.match(kept([], [refused]), /helper refused/);
   assert.match(kept(asked("R1", "apsd"), [refused, ["12:01:01", "helper: noAnswer"]]), /didn't answer/);
   assert.match(kept([], [["12:00:01", "helper: notOnScreen"]]), /user on screen/);
+  assert.match(kept([], [["12:00:01", "not kept in sleep: VPN or cable"]]), /can't do that here \(VPN or cable\)/);
   assert.match(kept([], [["11:59:00", "helper: refused"], ["12:30:00", "helper: refused"]], { until: at("12:20:00") }), /never asked/);  // about other connections
 });
 test("whether testing can start", () => {
@@ -84,7 +85,7 @@ test("it knows every line and reason that Yawn writes", () => {
   const source = (name) => fs.readFileSync(new URL(`../../Sources/${name}.swift`, import.meta.url), "utf8");
   const link = source("YawnLink/Connection") + source("YawnLink/PhoneLink") + source("Yawn/Real"), script = fs.readFileSync(new URL("why.mjs", import.meta.url), "utf8");
   const lines = [...new Set([...link.matchAll(/\b(?:log|macOSLog)\("([^":]+)/g)].map((m) => m[1]))];
-  assert.deepEqual(lines.sort(), ["answered", "connected", "helper", "ignored something", "not connected", "press", "the same press again"]);
+  assert.deepEqual(lines.sort(), ["answered", "connected", "helper", "ignored something", "not connected", "not kept in sleep", "press", "the same press again"]);
   for (const line of lines) assert.ok(script.includes(`"${line}"`), line);
   const cases = /enum LinkFailure[^{]*\{([\s\S]*?)\n\}/.exec(link)[1].replace(/\/\/.*/g, "").match(/\w+(?=\(|,|\n)/g).filter((w) => !["case", "OSStatus", "tls"].includes(w));
   assert.ok(cases.length > 8, cases.join());

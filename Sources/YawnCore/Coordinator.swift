@@ -116,6 +116,7 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private let blocker: any SleepBlocking
     @ObservationIgnored private let clock: any TimeKeeping
     @ObservationIgnored private let file: URL
+    @ObservationIgnored private let log: @Sendable (String) -> Void
 
     // What it knows. Times are `clock.steady`, except where they come from outside or are compared with such a date.
     private var saved: Saved { didSet { if saved != oldValue { save() } } }
@@ -207,9 +208,9 @@ public struct SystemClock: TimeKeeping {
     private static let timeToCheckPhone = 5.0
 
     public init(agents: any AgentMonitoring, phone: any PhoneLinking, sensors: any MacSensing, blocker: any SleepBlocking,
-                clock: any TimeKeeping = SystemClock(), file: URL = Coordinator.defaultFile) {
+                clock: any TimeKeeping = SystemClock(), file: URL = Coordinator.defaultFile, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.agents = agents; self.phone = phone; self.sensors = sensors; self.blocker = blocker
-        self.clock = clock; self.file = file
+        self.clock = clock; self.file = file; self.log = log
         // A file that is there but can't be read counts as damaged.
         let data = try? Data(contentsOf: file)
         var saved = data == nil && !FileManager.default.fileExists(atPath: file.path) ? Saved() : Saved(data ?? Data())
@@ -221,6 +222,8 @@ public struct SystemClock: TimeKeeping {
 
     /// Call once.
     public func start() async {
+        log("opened")
+        noted.at = clock.steady; noted.asleep = clock.timeAsleep
         listeners = [
             Task { [agents] in
                 for await new in agents.sessions() { agentsChanged(to: new) }
@@ -276,6 +279,7 @@ public struct SystemClock: TimeKeeping {
     /// With the lid closed it also asks for sleep, except while the Mac is shutting down.
     @discardableResult public func stop(macIsShuttingDown: Bool = false) async -> Bool {
         quitting = true
+        log(macIsShuttingDown ? "quits, macOS wanted that" : "quits")
         mayAskForSleep = !macIsShuttingDown
         listeners.forEach { $0.cancel() }
         timer?.cancel()
@@ -430,6 +434,7 @@ public struct SystemClock: TimeKeeping {
 
     /// Works out what should happen now and updates the screens. Changes nothing on the Mac.
     @discardableResult private func refresh() -> Decision {
+        defer { note() }
         let now = clock.now, steady = clock.steady
         func date(_ time: Double) -> Date { now.addingTimeInterval(time - steady) }
         var decision = Decision.allowSleep(quitting ? .turnedOff : .agentsDone)
@@ -666,7 +671,8 @@ public struct SystemClock: TimeKeeping {
             while stillAwake() {
                 if await sensors.lidIsClosed(), !Task.isCancelled {
                     askedToSleep = (clock.steady, clock.timeAsleep)
-                    try? await blocker.sleepNow()
+                    log("asks for sleep")
+                    do { try await blocker.sleepNow() } catch { log("asking for sleep failed") }
                 }
                 if quitting { return }
                 tries += 1
@@ -691,6 +697,41 @@ public struct SystemClock: TimeKeeping {
         if let leaving, clock.timeAsleep - leaving.asleep < 1 { saved.lastSleep = leaving.lastSleep }
         leaving = nil
     }
+
+    // MARK: - For a report
+
+    /// What the log said last, and when.
+    @ObservationIgnored private var noted = (line: "", problem: String?.none, at: 0.0, asleep: 0.0)
+
+    /// One line in the Mac's log whenever something changes that decides about sleep. Afterwards nobody could say otherwise
+    /// why a Mac slept or didn't. People may post these lines in an issue, so only words from this file and numbers go in: no
+    /// chat, no folder, no name.
+    private func note() {
+        guard !quitting, mac != nil || status.problem != nil else { return }
+        let agents = AgentKind.allCases.compactMap { kind -> String? in
+            let busy = sessions.filter { $0.agent == kind && ($0.state == .working || $0.runningCommands > 0) }
+            if busy.isEmpty { return nil }
+            // The weakest reason only counts if there is no better one.
+            return busy.contains { $0.state == .working && !$0.isGuessed } ? "\(kind.rawValue) works"
+                : busy.contains { !$0.isGuessed } ? "\(kind.rawValue) left a command running" : "\(kind.rawValue) seems busy, but says nothing"
+        }
+        let why = switch status.decision {
+        case .hold(let reason): "stays awake (\(reason.rawValue))"
+        case .allowSleep(let reason): "may sleep (\(reason.rawValue))"
+        }
+        let lid = mac.map { $0.lidClosedSince != nil ? "lid closed" : $0.lidIsOpen ? "lid open" : "at a display" } ?? "lid unknown"
+        let heat = mac.map { $0.heat >= .serious ? ["hot"] : [] } ?? []
+        let line = ([why] + agents + [lid] + heat).joined(separator: ", ")
+        guard line != noted.line || status.problem != noted.problem else { return }
+
+        let passed = clock.steady - noted.at, slept = clock.timeAsleep - noted.asleep
+        if slept > 1 { log("slept \(Self.minutes(slept)) of the last \(Self.minutes(passed)) minutes") }
+        if line != noted.line { log(line + (mac.map { ", \($0.batteryPercent)% \($0.onBattery ? "on battery" : "plugged in")" } ?? "")) }
+        if status.problem != noted.problem { log("problem: \(status.problem ?? "none any more")") }
+        noted = (line, status.problem, clock.steady, clock.timeAsleep)
+    }
+
+    private static func minutes(_ seconds: Double) -> Int { Int((seconds / 60).rounded(.up)) }
 
     // MARK: - Remembering
 

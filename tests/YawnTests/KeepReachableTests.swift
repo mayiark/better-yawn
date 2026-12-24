@@ -122,3 +122,38 @@ private func until(_ done: () async -> Bool) async -> Bool {
     #expect(made(live("10.0.0.2"), canKeep: false, isWithoutWiFi: false) == .unusable, "Wi-Fi that can't do it")
     #expect(asked == Array(repeating: "10.0.0.2", count: 4))
 }
+
+/// These lines may end up in a public report. The helper is asked every 20 seconds while it fails, and the same line each time
+/// would push out everything else.
+@Test func theLogSaysOnceWhetherTheConnectionIsKept() async throws {
+    let (stream, input) = AsyncStream<PhoneConnection>.makeStream(), helper = Helper(), isOn = OSAllocatedUnfairLock(initialState: true)
+    let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let task = Task {
+        await keepReachable(stream, clock: FastClock(), isOn: { isOn.withLock { $0 } }, log: { line in lines.withLock { $0.append(line) } },
+                            tell: { _ in }) { try await helper.keep($0) }
+    }
+    func after(_ count: Int = 3) async {
+        let before = await helper.asked.count
+        #expect(await until { await helper.asked.count >= before + count })
+    }
+    input.yield(.usable(try connection(50_001)))
+    await after()
+    await helper.set(HelperError.noAnswer)
+    await after()
+    await helper.set(nil)
+    isOn.withLock { $0 = false }
+    await after()
+    input.yield(.vpnOrCable)
+    await after(1)
+    input.yield(.unusable)
+    await after(1)
+    input.yield(.none)
+    await after(1)
+    await helper.set(CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: "/Volumes/anna"]))
+    isOn.withLock { $0 = true }
+    input.yield(.usable(try connection(50_001)))
+    await after()
+    task.cancel()
+    #expect(lines.withLock { $0 } == ["kept in sleep", "helper: noAnswer", "not kept in sleep: macOS", "not kept in sleep: VPN or cable",
+                                      "not kept in sleep: this network", "helper: error"])
+}

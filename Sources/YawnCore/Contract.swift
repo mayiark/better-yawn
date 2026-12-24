@@ -31,6 +31,12 @@ public protocol AgentMonitoring: Sendable {
     func sessions() -> AsyncStream<[AgentSession]>
 }
 
+extension AgentSession {
+    /// The id for all of an agent's programs that send no events, judged by how busy they are.
+    public static func guess(_ agent: AgentKind) -> String { "\(agent.rawValue)-processes" }
+    var isGuessed: Bool { id == Self.guess(agent) }
+}
+
 public enum HookStatus: Equatable, Sendable {
     case agentMissing, notInstalled, outdated, installed
     /// Codex asks the user to review and trust new hooks once.

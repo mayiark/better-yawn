@@ -31,6 +31,8 @@ struct Pieces {
     /// Whether one of Yawn's windows, its menu or the password window is open.
     var isInUse: @MainActor () -> Bool = { false }
     var clock: any TimeKeeping = SystemClock()
+    /// Where it says why the Mac may sleep or not.
+    var log: @Sendable (String) -> Void = { _ in }
     /// Holds everything Yawn saves.
     var folder: URL
     var sleepIsOff: @MainActor () -> Bool?
@@ -263,7 +265,7 @@ struct NoPhone: PhoneLinking {
         updatesAreOn = accountCannotUpdate ? nil : pieces.updates?.isOn
         ownServer = pieces.servers.map { $0.ownServer?.absoluteString ?? "" }
         coordinator = Coordinator(agents: pieces.agents, phone: pieces.phone?.link ?? NoPhone(), sensors: pieces.sensors,
-                                  blocker: pieces.blocker, clock: pieces.clock, file: pieces.folder.appending(path: "state.json"))
+                                  blocker: pieces.blocker, clock: pieces.clock, file: pieces.folder.appending(path: "state.json"), log: pieces.log)
     }
 
     func start() async {

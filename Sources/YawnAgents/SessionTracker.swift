@@ -341,7 +341,7 @@ struct SessionTracker {
         if commands > 0 || busy { lastBusy[agent] = clock.now }
         guard let last = lastBusy[agent] else { return nil }
         let working = last == clock.now
-        return AgentSession(id: "\(agent.rawValue)-processes", agent: agent, state: working ? .working : .waitingForUser,
+        return AgentSession(id: AgentSession.guess(agent), agent: agent, state: working ? .working : .waitingForUser,
                             // Working has no known start, and a changing one would look like news every time.
                             since: working ? Date(timeIntervalSince1970: processes[0].started) : clock.date(of: last), runningCommands: commands)
     }

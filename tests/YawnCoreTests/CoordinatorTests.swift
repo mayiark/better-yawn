@@ -105,11 +105,103 @@ private struct FakeSensors: MacSensing {
     nonisolated func check() { count.withLock { $0 += 1 } }
 }
 
+// MARK: - What people can post when their Mac slept or didn't
+
+@MainActor struct ReportTests {
+    @Test func theLogSaysWhyTheMacSleptOrNot() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        w.change { $0.onBattery = true; $0.batteryPercent = 64 }
+        await w.wait(120)       // renewing is no news
+        await w.agent(.waitingForUser)
+        await w.wait(320)
+        #expect(w.blocker.calls.last == .sleep)
+        w.clock.nap(7000)
+        w.change { $0.batteryPercent = 61 }
+        await w.settle()
+        await w.lid(closed: false)
+        await w.yawn.stop()
+        #expect(w.log == ["opened", "may sleep (agentsDone), lid open, 100% plugged in",
+                          "stays awake (agentsWorking), claude works, lid open, 100% plugged in",
+                          "stays awake (agentsWorking), claude works, lid closed, 100% plugged in",
+                          "stays awake (waitingForYou), lid closed, 64% on battery",
+                          "may sleep (agentsDone), lid closed, 64% on battery", "asks for sleep",
+                          "slept 119 of the last 119 minutes", "may sleep (agentsDone), lid open, 61% on battery", "quits"])
+    }
+
+    @Test func theLogSaysWhatKeepsAnAgentBusy() async {
+        let w = await World()
+        func one(_ id: String, _ agent: AgentKind, _ state: AgentSession.State, commands: Int = 0) -> AgentSession {
+            AgentSession(id: id, agent: agent, state: state, since: w.clock.now, runningCommands: commands)
+        }
+        w.agents.input.yield([one("claude-a", .claude, .waitingForUser, commands: 1), one(AgentSession.guess(.codex), .codex, .working)])
+        await w.settle()
+        #expect(w.log.last == "stays awake (agentsWorking), claude left a command running, codex seems busy, but says nothing, lid open, 100% plugged in")
+        w.agents.input.yield([one("claude-a", .claude, .waitingForUser, commands: 3), one(AgentSession.guess(.codex), .codex, .working)])
+        await w.settle()
+        #expect(w.log.count == 3, "a command more is no news")
+    }
+
+    @Test func theLogSaysWhatWentWrong() async {
+        let w = await World()
+        await w.lid(closed: true)
+        w.blocker.failBlock = true
+        await w.agent(.working)
+        #expect(w.log.last == "problem: Yawn can't keep your Mac awake, so it sleeps as usual.")
+        w.blocker.failBlock = false
+        w.blocker.failSleep = true
+        await w.wait(2)
+        #expect(w.log.last == "problem: none any more")
+        await w.agent(nil)
+        #expect(w.log.last == "asking for sleep failed")
+    }
+
+    /// Somebody may put these lines into a public report without reading them.
+    @Test func nothingPrivateIsInTheLog() async throws {
+        let w = await World(), secret = "/Volumes/anna/secret-project"
+        let words = Set(["opened", "quits", "macOS", "wanted", "that", "stays", "may", "sleep", "awake", "claude", "codex", "works", "left", "a",
+            "command", "running", "seems", "busy", "but", "says", "nothing", "lid", "open", "closed", "at", "display", "unknown", "hot", "on", "battery", "plugged",
+            "in", "slept", "of", "the", "last", "minutes", "problem", "none", "any", "more", "asks", "for", "asking", "failed"])
+        let sentences = ["Yawn can't keep your Mac awake, so it sleeps as usual.", "Yawn couldn't let your Mac sleep. It should be able to again in about 15 seconds.",
+                         "Your Mac stayed awake with the lid closed. Another app may be keeping it awake.", "Yawn only keeps your Mac awake while your account is the one on screen.",
+                         "Yawn stopped keeping your Mac awake because it can't check the battery or heat.", "Yawn stopped keeping your Mac awake because it got too hot.",
+                         "Yawn stopped keeping your Mac awake because the battery got too low."]
+        var random = SystemRandomNumberGenerator()
+        for _ in 0..<400 {
+            switch Int.random(in: 0..<8, using: &random) {
+            case 0...2:
+                w.agents.input.yield(AgentKind.allCases.filter { _ in Bool.random() }.map { agent in
+                    AgentSession(id: Bool.random() ? AgentSession.guess(agent) : "\(agent.rawValue)-\(secret)", agent: agent, state: Bool.random() ? .working : .waitingForUser,
+                                 since: w.clock.now, runningCommands: Int.random(in: 0...2),
+                                 question: Bool.random() ? AgentQuestion(session: secret, agent: agent, asked: w.clock.steady, pid: 4242) : nil)
+                })
+            case 3:
+                let closed = Bool.random(), percent = Int.random(in: 5...100), heat = Heat(rawValue: Int.random(in: 0...3))!
+                w.change { $0.lidClosedSince = closed ? w.clock.now : nil; $0.lidIsOpen = !closed && Bool.random(); $0.onBattery = Bool.random(); $0.batteryPercent = percent; $0.heat = heat }
+            case 4: w.blocker.failBlock = Bool.random(); w.blocker.refuses = Bool.random(); w.blocker.otherUser = Bool.random()
+            case 5: w.blocker.failRelease = Bool.random(); w.blocker.failSleep = Bool.random(); w.blocker.ignoresSleep = Bool.random()
+            case 6: w.phone.input.yield(.wake(w.clock.now))
+            default: w.clock.nap(300)
+            }
+            await w.settle(30)
+            await w.wait(9)
+        }
+        #expect(w.log.count > 100)
+        for line in w.log {
+            if line.hasPrefix("problem: "), sentences.contains(String(line.dropFirst(9))) { continue }
+            let unknown = line.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+                .filter { Int($0) == nil && !words.contains($0) && HoldReason(rawValue: $0) == nil && SleepReason(rawValue: $0) == nil }
+            #expect(unknown.isEmpty, "\(line)")
+        }
+    }
+}
+
 /// A Mac to play with. Starts awake, lid open, plugged in, with nothing running.
 @MainActor private final class World {
     let clock: FakeClock, blocker = FakeBlocker(), agents = FakeAgents(), sensors = FakeSensors(), phone = FakePhone()
-    let file: URL
-    let yawn: Coordinator
+    let file: URL, yawn: Coordinator
+    private let logged = OSAllocatedUnfairLock<[String]>(initialState: [])
+    var log: [String] { logged.withLock { $0 } }
     var mac = MacState()
 
     init(file: URL? = nil, clock: FakeClock = FakeClock(), mac: MacState = MacState()) async {
@@ -117,7 +209,8 @@ private struct FakeSensors: MacSensing {
         sensors.closed.withLock { $0 = mac.lidClosedSince != nil }
         self.file = file ?? FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json")
         blocker.fallsAsleep = { [clock] in clock.nap(100) }
-        yawn = Coordinator(agents: agents, phone: phone, sensors: sensors, blocker: blocker, clock: clock, file: self.file)
+        yawn = Coordinator(agents: agents, phone: phone, sensors: sensors, blocker: blocker, clock: clock, file: self.file,
+                           log: { [logged] line in logged.withLock { $0.append(line) } })
         await yawn.start()
         sensors.input.yield(mac)
         await settle()

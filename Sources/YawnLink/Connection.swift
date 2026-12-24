@@ -2,7 +2,8 @@ import Foundation
 import os
 
 /// What happened and when, to find out later why a press didn't work: tests/phone/why.mjs reads it. This is macOS's own
-/// log on this Mac, which macOS clears by itself. No address, key, message or answer ever goes in.
+/// log on this Mac, which macOS clears by itself. No address, key, message or answer ever goes in. People may post
+/// it in an issue.
 public let macOSLog: @Sendable (String) -> Void = { [log = Logger(subsystem: "sh.starlit.yawn", category: "iphone")] in log.notice("\($0, privacy: .public)") }
 
 enum LinkFailure: Error, Equatable {

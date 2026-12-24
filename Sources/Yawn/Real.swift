@@ -1,4 +1,5 @@
 import AppKit
+import os
 import ServiceManagement
 import YawnAgents
 import YawnCore
@@ -25,8 +26,8 @@ extension Pieces {
         var reachable: Pieces.KeepReachable?
         if let link = phone?.link {
             reachable = { tell in
-                await keepReachable(link.liveConnections().map { PhoneConnection($0) }, isOn: SleepNetwork.isOn, tell: tell) { connection in
-                    do { try await helper.keep(connection) } catch { macOSLog("helper: \(error)"); throw error }
+                await keepReachable(link.liveConnections().map { PhoneConnection($0) }, isOn: SleepNetwork.isOn, log: macOSLog, tell: tell) {
+                    try await helper.keep($0)
                 }
             }
         }
@@ -51,6 +52,7 @@ extension Pieces {
             updates: updates(at: Bundle.main.bundlePath, realUpdates),
             shareModel: UsageSender(to: Config.counter, version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?.send,
             isInUse: { HelperSleepBlocker.isAskingForPassword || isInUse(keyWindow: NSApp.keyWindow, windows: NSApp.windows) },
+            log: { [log = Logger(subsystem: Launch.bundleID, category: "sleep")] in log.notice("\($0, privacy: .public)") },
             folder: SavedFiles.folder,
             sleepIsOff: { MacSensor.sleepIsOff() }, sleepIsOffForYawn: { HelperSleepBlocker.mayHaveTurnedSleepOff() },
             allowSleep: { do { try await helper.allowSleep() } catch { macOSLog("helper: \(error)"); throw error } },
@@ -155,9 +157,10 @@ enum PhoneConnection: Equatable {
 
 /// Tells the helper about every new connection of the iPhone link. There only is one while an iPhone is paired and may
 /// wake this Mac. Asks again every minute, because the helper may have been restarted, updated or installed since, and
-/// sooner if it failed. `isOn` says whether macOS keeps connections at all. `tell` hears what keeps the iPhone from waking this Mac, or nil once the helper has the connection.
+/// sooner if it failed. `isOn` says whether macOS keeps connections at all. `log` gets a line for each connection, and one
+/// more whenever that changes. `tell` hears what keeps the iPhone from waking this Mac, or nil once the helper has the connection.
 func keepReachable<Connections: AsyncSequence>(_ connections: Connections, clock: any TimeKeeping = SystemClock(),
-                   isOn: @escaping @Sendable () -> Bool, tell: @escaping @Sendable (PhoneTrouble?) async -> Void,
+                   isOn: @escaping @Sendable () -> Bool, log: @escaping @Sendable (String) -> Void = { _ in }, tell: @escaping @Sendable (PhoneTrouble?) async -> Void,
                    _ keep: @escaping @Sendable (KeptConnection?) async throws -> Void) async
 where Connections.Element == PhoneConnection {
     var asking: Task<Void, Never>?
@@ -169,16 +172,28 @@ where Connections.Element == PhoneConnection {
             await asking?.value
             guard !Task.isCancelled else { return }
             guard case .usable(let usable) = connection else {
+                if connection != .none { log("not kept in sleep: \(connection == .vpnOrCable ? "VPN or cable" : "this network")") }
                 await tell(connection == .none ? .noServer : connection == .vpnOrCable ? .vpnOrCable : .network)
                 return _ = try? await keep(nil)
             }
+            var said = ""
             while !Task.isCancelled {
-                var worked = false, trouble: PhoneTrouble? = .helper
-                do { try await keep(usable); worked = isOn(); trouble = worked ? nil : .macOS } catch HelperError.refused { trouble = .macOS } catch HelperError.notOnScreen {
+                var worked = false, trouble: PhoneTrouble? = .helper, line = "helper: "
+                do {
+                    try await keep(usable)
+                    worked = isOn(); trouble = worked ? nil : .macOS
+                    line = worked ? "kept in sleep" : "not kept in sleep: macOS"
+                } catch {
+                    line += (error as? HelperError).map { "\($0)" } ?? "error"
+                    switch error as? HelperError {
+                    case .refused: trouble = .macOS
                     // The helper wouldn't do it for this user now, whatever macOS says. Nobody is looking either.
-                    trouble = nil
-                } catch {}
+                    case .notOnScreen: trouble = nil
+                    default: break
+                    }
+                }
                 if Task.isCancelled { return }
+                if line != said { log(line); said = line }
                 await tell(trouble)
                 try? await clock.sleep(worked ? 60 : 20)
             }
