@@ -197,8 +197,13 @@ public struct HookInstaller: HookInstalling {
     // MARK: Install and uninstall
 
     public func install(for agent: AgentKind) throws {
-        if heard(agent) == false { try? FileManager.default.removeItem(at: paths.heard(agent)) }     // another try
-        do { try add(to: agent) } catch { throw HookError(error) ?? error }
+        do {
+            if heard(agent) == false {      // another try
+                if agent == .codex { try plugin.forgetApproval() }
+                try? FileManager.default.removeItem(at: paths.heard(agent))
+            }
+            try add(to: agent)
+        } catch { throw HookError(error) ?? error }
     }
 
     private func add(to agent: AgentKind) throws {

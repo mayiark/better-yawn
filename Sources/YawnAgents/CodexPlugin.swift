@@ -173,6 +173,15 @@ struct CodexPlugin: Sendable {
 
     // MARK: Install and uninstall
 
+    /// Codex works without running the hooks, although the approval is still in its settings. A new version may count it in
+    /// another way. So the user is asked again, or trying again would only look as if it helped.
+    func forgetApproval() throws {
+        try remove(Self.isApproval)
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: paths.events.path)) ?? [] where name.hasPrefix("codex_") {
+            try? FileManager.default.removeItem(at: paths.events.appending(path: name))     // from before, so they prove nothing
+        }
+    }
+
     func install() throws {
         // Cleaning up after an app takes this folder too. Yawn's entries go on working, but Codex can't list any plugins then.
         if isInstalled, isCurrent, !FileManager.default.fileExists(atPath: source.path) { try writeSource() }

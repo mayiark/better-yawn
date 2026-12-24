@@ -994,6 +994,25 @@ extension SessionTracker {
         #expect(box.installer.status(of: .codex) == .installed)
     }
 
+    /// Codex says "modified" and runs nothing, for example because a new version looks at more than the old one.
+    @Test func aSilentCodexIsApprovedAgain() throws {
+        let box = try approved(), hooks = box.installer; defer { box.remove() }
+        try change(box) { $0 + Self.theirs }
+        let plugin = box.paths.codex.appending(path: "plugins/cache/yawn/yawn/1.0.0/hooks/hooks.json"), before = try Data(contentsOf: plugin)
+        try codexWorked(box)
+        try FileManager.default.moveItem(at: box.paths.events.appending(path: "e.json"), to: box.paths.events.appending(path: "codex_s_Stop.json"))
+        #expect(hooks.note(.codex, heard: false) && hooks.status(of: .codex) == .silent)
+        hooks.refresh()
+        #expect(hooks.status(of: .codex) == .silent, "only the user's own try changes anything")
+        try hooks.install(for: .codex)
+        #expect(hooks.status(of: .codex) == .needsTrust)
+        #expect(try String(contentsOf: box.config, encoding: .utf8).contains(Self.theirs) && Data(contentsOf: plugin) == before)
+        try box.approve()
+        #expect(hooks.status(of: .codex) == .installed)
+        try hooks.install(for: .codex)
+        #expect(hooks.status(of: .codex) == .installed)
+    }
+
     @Test func changedPluginNeedsANewApproval() throws {
         let box = try approved(); defer { box.remove() }
         let copies = box.paths.codex.appending(path: "plugins/cache/yawn/yawn")
