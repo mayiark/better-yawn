@@ -206,7 +206,7 @@ test("a Mac that never comes back is said once, and forgotten a week after the i
 });
 test("a press for a made-up Mac is written once and looked at only after a week", async () => {
   const r = relay({ testMode: false, connected: false });
-  await r.post();
+  for (let i = 0; i < 5; i++) await r.post();
   assert.deepEqual([r.puts, r.alarms], [1, [r.clock + 7 * DAY]]);
   r.clock = r.alarms.pop();
   await r.core.alarm();
