@@ -6,7 +6,7 @@
 // It plays both the Mac and the iPhone, with keys made up for this one run. It reaches nobody's real Mac.
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { connect } from "../tests/server-wake/ws.mjs";
+import { connect } from "./ws.mjs";
 import { proof, replyText, requestText } from "./src/protocol.js";
 
 const LIMIT = 10_000;

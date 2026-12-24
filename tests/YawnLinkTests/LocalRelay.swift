@@ -17,7 +17,7 @@ final class LocalRelay: @unchecked Sendable {
         import net from "node:net"; import tls from "node:tls"; import fs from "node:fs"; import readline from "node:readline";
         const [local, dir] = process.argv.slice(1);
         const { startLocal } = await import(local);
-        const { frame, readFrames } = await import(new URL("ws.mjs", local));
+        const { frame, readFrames } = await import(new URL("../../relay/ws.mjs", local));
         const relay = await startLocal();
         const pairs = new Set();
         let refused = -1, silentOverIPv4 = false, stuck = null;

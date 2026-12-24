@@ -1,10 +1,14 @@
 // The real worker in Cloudflare's own runtime, on this Mac only. It comes with wrangler.
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { frame, readFrames } from "../../tests/server-wake/ws.mjs";
+import { promisify } from "node:util";
+import { frame, readFrames } from "../ws.mjs";
 import { macId } from "../src/protocol.js";
 import { check } from "../check.mjs";
 
@@ -261,6 +265,19 @@ test("the check after a deploy finds nothing wrong, and notices test mode or no 
   assert.deepEqual(await bad(own.url), ["Test mode is off"]);
   const gone = await bad("http://127.0.0.1:9");
   assert.equal(gone.length, 5);
+});
+test("the check also runs in a copy of this folder alone, as everybody with a server of their own has it", async () => {
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "yawn-relay-"));
+  try {
+    for (const name of ["package.json", "check.mjs", "ws.mjs", "src"]) {
+      const from = fileURLToPath(new URL("../" + name, import.meta.url));
+      if (fs.existsSync(from)) fs.cpSync(from, path.join(copy, name), { recursive: true });
+    }
+    const { stdout } = await promisify(execFile)(process.execPath, ["check.mjs", url.href], { cwd: copy });
+    assert.equal(stdout.match(/^ok /gm)?.length, 5, stdout);
+  } finally {
+    fs.rmSync(copy, { recursive: true });
+  }
 });
 test("test mode can't be turned on for the public server", async () => {
   const status = async (url, path) => (await fetch(new URL(path, url), { headers: { authorization: pass(++count) } })).status;

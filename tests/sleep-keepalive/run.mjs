@@ -30,7 +30,7 @@ import path from "node:path";
 import tls from "node:tls";
 import { execFileSync, spawn } from "node:child_process";
 import { parseArgs } from "node:util";
-import { connect } from "../server-wake/ws.mjs";
+import { connect } from "../../relay/ws.mjs";
 import { readBattery } from "../battery/sums.mjs";
 import { CLOCK_WAKES, arrivals, blockers, clockWakes, compare, judge, lanesOf, leftovers, readChip, readRequests, readSleepLog, refusal, schedule, serverProblem, verdict } from "./judge.mjs";
 

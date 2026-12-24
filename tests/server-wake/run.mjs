@@ -14,7 +14,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
-import { connect } from "./ws.mjs";
+import { connect } from "../../relay/ws.mjs";
 import { analyse, plan } from "./analyse.mjs";
 
 const { values: o } = parseArgs({ options: {

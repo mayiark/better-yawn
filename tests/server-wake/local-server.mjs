@@ -1,7 +1,7 @@
 // Runs the relay's own logic on this Mac only (127.0.0.1), standing in for Cloudflare.
 import http from "node:http";
 import { waitingRoom } from "./waiting-room.mjs";
-import { acceptKey, frame, readFrames } from "./ws.mjs";
+import { acceptKey, frame, readFrames } from "../../relay/ws.mjs";
 import { RelayCore } from "../../relay/src/core.js";
 import { macId } from "../../relay/src/protocol.js";
 

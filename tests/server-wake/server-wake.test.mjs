@@ -8,7 +8,7 @@ import path from "node:path";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { analyse, plan } from "./analyse.mjs";
-import { connect, frame, readFrames } from "./ws.mjs";
+import { connect, frame, readFrames } from "../../relay/ws.mjs";
 import { startLocal } from "./local-server.mjs";
 
 const round = (id, at, took, lane = "plain") => ({ id, lane, at, forwarded: at, ...(took === null ? {} : { replied: at + took }) });
