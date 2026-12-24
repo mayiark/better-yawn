@@ -12,12 +12,13 @@ struct CallerRules: Sendable {
     var allows: @Sendable (xpc_object_t) -> Bool = { _ in true }
 }
 
-/// Takes one number from Yawn and passes it to `Lease` or `ConnectionKeeper`. Everything but the second runs on `queue`.
+/// Takes one number from Yawn and passes it to `Lease`, `ConnectionKeeper` or `TimedWake`. Only the first runs on `queue`.
 final class HelperServer: @unchecked Sendable {
     let queue: DispatchQueue
     private let listener: xpc_connection_t
     private let lease: Lease<ObjectIdentifier>
     private let keeper: ConnectionKeeper
+    private let wake: TimedWake
     private let leaving: Leaving?
     private let rules: CallerRules
     private let tickEvery: Double
@@ -30,9 +31,9 @@ final class HelperServer: @unchecked Sendable {
     private var wasMissing = false
 
     /// Without `leaving` it never looks whether Yawn is still there. Only tests do that.
-    init(listener: xpc_connection_t, queue: DispatchQueue, lease: Lease<ObjectIdentifier>, keeper: ConnectionKeeper,
+    init(listener: xpc_connection_t, queue: DispatchQueue, lease: Lease<ObjectIdentifier>, keeper: ConnectionKeeper, wake: TimedWake,
          leaving: Leaving? = nil, rules: CallerRules, tickEvery: Double = 1, watchdog: @escaping (Bool) -> Void) {
-        self.listener = listener; self.queue = queue; self.lease = lease; self.keeper = keeper; self.leaving = leaving; self.rules = rules
+        self.listener = listener; self.queue = queue; self.lease = lease; self.keeper = keeper; self.wake = wake; self.leaving = leaving; self.rules = rules
         self.tickEvery = tickEvery; self.watchdog = watchdog
     }
 
@@ -41,6 +42,7 @@ final class HelperServer: @unchecked Sendable {
         // As a work item, because Swift would build the length of this file's path into the helper for a plain closure.
         queue.sync(execute: DispatchWorkItem { [self] in
             work { lease.recover() }
+            wake.recover()
             if leaving != nil { lookForApp(in: 0) }
         })
         guard listening else { return }
@@ -54,7 +56,9 @@ final class HelperServer: @unchecked Sendable {
     /// Call on `queue` when the helper is being stopped.
     func stop() -> Bool {
         watchdog(true)
-        return lease.dropAll()
+        let isRestored = lease.dropAll()
+        wake.stop()
+        return isRestored
     }
 
     private func accept(_ peer: xpc_connection_t) {
@@ -74,6 +78,7 @@ final class HelperServer: @unchecked Sendable {
             // Any error means the app quit, crashed or hung up.
             yawns.remove(holder)
             keeper.lost(holder)
+            wake.lost(holder)
             work { lease.lost(holder) }
             xpc_connection_cancel(peer)
             return
@@ -81,6 +86,7 @@ final class HelperServer: @unchecked Sendable {
         guard rules.allows(event), let value = xpc_dictionary_get_value(event, HelperWire.request), xpc_get_type(value) == XPC_TYPE_UINT64,
               let op = HelperOp(rawValue: xpc_uint64_get_value(value)),
               let connection = op == .keepConnection ? Self.connection(in: event) : .some(nil),
+              let time = op == .setWake ? Self.time(in: event) : .some(nil),
               let reply = xpc_dictionary_create_reply(event) else {
             xpc_connection_cancel(peer)
             return
@@ -106,6 +112,9 @@ final class HelperServer: @unchecked Sendable {
             // Letting go is always fine.
             case .keepConnection where mayAsk || connection == nil:
                 keeper.keep(connection, for: holder, process: xpc_connection_get_pid(peer)) { answer($0, true) }
+            case .setWake where mayAsk || time == nil: wake.set(time, for: holder) { answer($0, true) }
+            // Somebody else is at the Mac now, so an earlier wake goes too.
+            case .setWake: wake.set(nil, for: holder) { _ in answer(false, false) }
             case .keepConnection: answer(false, false)
             }
         }
@@ -119,6 +128,13 @@ final class HelperServer: @unchecked Sendable {
         guard numbers.count == 3, let mac = UInt32(exactly: numbers[0]), let port = UInt16(exactly: numbers[1]),
               let server = UInt32(exactly: numbers[2]) else { return nil }
         return ConnectionEnds(mac: mac, macPort: port, server: server)
+    }
+
+    /// `.some(nil)` if the message names no time, nil if it isn't a number.
+    private static func time(in message: xpc_object_t) -> UInt64?? {
+        guard let value = xpc_dictionary_get_value(message, HelperWire.time) else { return .some(nil) }
+        guard xpc_get_type(value) == XPC_TYPE_UINT64 else { return nil }
+        return xpc_uint64_get_value(value)
     }
 
     private func isAtTheMac(_ peer: xpc_connection_t) -> Bool {

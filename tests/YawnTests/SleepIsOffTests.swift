@@ -41,6 +41,7 @@ private actor PretendHelper: HelperLinking {
     var isOld = false
     init(_ mac: PretendMac) { lease = Lease(power: mac, now: { 0 }) }
 
+    func setWake(at time: UInt64?) {}
     func send(_ op: HelperOp, _ connection: ConnectionEnds?) throws -> UInt64 {
         sent.append(op)
         let worked = switch op {
@@ -48,7 +49,7 @@ private actor PretendHelper: HelperLinking {
         case .release: lease.release("Yawn")
         case .allowSleep where isOld: throw HelperError.noAnswer
         case .allowSleep: lease.allowSleep()
-        case .sleepNow, .keepConnection: false
+        case .sleepNow, .keepConnection, .setWake: false
         }
         if !worked { throw HelperError.refused }
         return isOld ? HelperWire.version - 1 : HelperWire.version

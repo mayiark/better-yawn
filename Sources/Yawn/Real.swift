@@ -259,6 +259,7 @@ struct RealBlocker<Helper: SleepBlocking>: RemovableBlocking {
     func status() async -> BlockerStatus { await helper.status() }
     func setBlocked(_ blocked: Bool) async throws { try await helper.setBlocked(blocked) }
     func sleepNow() async throws { try await helper.sleepNow() }
+    func setWake(_ date: Date?) async throws { try await helper.setWake(date) }
     func prepare() async throws { try await minding { try await helper.prepare() } }
     func uninstall() async throws { try await minding(remove) }
     var asksBeforeUninstall: Bool { needsPassword() }

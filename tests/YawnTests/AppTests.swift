@@ -1488,6 +1488,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         struct Never: AdminRunning, HelperLinking {
             func run(_ request: AdminRequest) async throws { Issue.record("asks for the password") }
             func send(_ op: HelperOp, _ connection: ConnectionEnds?) async throws -> UInt64 { throw HelperError.noAnswer }
+            func setWake(at time: UInt64?) async throws { throw HelperError.noAnswer }
         }
         let w = World()
         w.realBlocker = RealBlocker(helper: HelperSleepBlocker(installer: AdminInstaller(app: "/Pretend/Yawn.app", runner: Never()), link: Never(), keepLink: Never()))

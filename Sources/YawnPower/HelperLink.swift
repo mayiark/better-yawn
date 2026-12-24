@@ -27,6 +27,8 @@ public enum HelperError: LocalizedError, Equatable {
 /// Sends one request to the helper. Throws unless the helper says it worked. Returns the helper's version.
 protocol HelperLinking: Sendable {
     @discardableResult func send(_ op: HelperOp, _ connection: ConnectionEnds?) async throws -> UInt64
+    /// `setWake`, with seconds since 1970 or without a wake.
+    func setWake(at time: UInt64?) async throws
 }
 
 extension HelperLinking {
@@ -45,7 +47,8 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
     static let holdTimeout = 1.2
 
     /// The normal timeout is longer than the helper's slowest change (5 s). A hold gives up much sooner, because it can
-    /// be tried again without harm, and after a wake the Mac may sleep again within 5 s.
+    /// be tried again without harm, and after a wake the Mac may sleep again within 5 s. So does a timed wake, because
+    /// the Mac isn't let go before that.
     init(timeout: Double = 7, holdTimeout: Double = XPCHelperLink.holdTimeout, connect: @escaping @Sendable (DispatchQueue) -> xpc_connection_t) {
         self.timeout = timeout
         self.holdTimeout = holdTimeout
@@ -61,11 +64,17 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
 
     @discardableResult func send(_ op: HelperOp, _ ends: ConnectionEnds?) async throws -> UInt64 {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async { self.send(op, ends, continuation) }
+            queue.async { self.send(op, ends, nil, continuation) }
         }
     }
 
-    private func send(_ op: HelperOp, _ ends: ConnectionEnds?, _ continuation: CheckedContinuation<UInt64, any Error>) {
+    func setWake(at time: UInt64?) async throws {
+        _ = try await withCheckedThrowingContinuation { continuation in
+            queue.async { self.send(.setWake, nil, time, continuation) }
+        }
+    }
+
+    private func send(_ op: HelperOp, _ ends: ConnectionEnds?, _ time: UInt64?, _ continuation: CheckedContinuation<UInt64, any Error>) {
         let connection = openConnection()
         let message = xpc_dictionary_create_empty()
         xpc_dictionary_set_uint64(message, HelperWire.request, op.rawValue)
@@ -74,6 +83,7 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
             xpc_dictionary_set_uint64(message, HelperWire.macPort, UInt64(ends.macPort))
             xpc_dictionary_set_uint64(message, HelperWire.server, UInt64(ends.server))
         }
+        if let time { xpc_dictionary_set_uint64(message, HelperWire.time, time) }
         // Both callbacks run on `queue`, and only the first one counts.
         let once = Once()
         let finish: @Sendable (Result<UInt64, HelperError>) -> Void = { [weak self] result in
@@ -89,7 +99,7 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
                 finish(.failure(xpc_dictionary_get_bool(reply, HelperWire.answerNotOnScreen) ? .notOnScreen : .refused))
             }
         }
-        queue.asyncAfter(deadline: .now() + (op == .hold ? holdTimeout : timeout)) { finish(.failure(.noAnswer)) }
+        queue.asyncAfter(deadline: .now() + ([.hold, .setWake].contains(op) ? holdTimeout : timeout)) { finish(.failure(.noAnswer)) }
     }
 
     private func openConnection() -> xpc_connection_t {

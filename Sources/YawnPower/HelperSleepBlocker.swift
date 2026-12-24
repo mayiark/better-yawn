@@ -29,8 +29,8 @@ public actor HelperSleepBlocker: SleepBlocking {
     private let link: any HelperLinking
     /// Its own connection to the helper, so nothing that goes wrong with this can end a hold.
     private let keepLink: any HelperLinking
-    /// Another one, for the same reason.
-    private let allowLink: any HelperLinking
+    /// Two more, for the same reason.
+    private let allowLink: any HelperLinking, wakeLink: any HelperLinking
     static let holdTries = 3
 
     private var wantsHold = false
@@ -40,14 +40,17 @@ public actor HelperSleepBlocker: SleepBlocking {
 
     public init() {
         self.init(installer: AdminInstaller(), link: XPCHelperLink(service: HelperWire.installedLabel),
-                  keepLink: XPCHelperLink(service: HelperWire.installedLabel), allowLink: XPCHelperLink(service: HelperWire.installedLabel))
+                  keepLink: XPCHelperLink(service: HelperWire.installedLabel), allowLink: XPCHelperLink(service: HelperWire.installedLabel),
+                  wakeLink: XPCHelperLink(service: HelperWire.installedLabel))
     }
 
-    init(installer: any HelperInstalling, link: any HelperLinking, keepLink: any HelperLinking, allowLink: (any HelperLinking)? = nil) {
+    init(installer: any HelperInstalling, link: any HelperLinking, keepLink: any HelperLinking, allowLink: (any HelperLinking)? = nil,
+         wakeLink: (any HelperLinking)? = nil) {
         self.installer = installer
         self.link = link
         self.keepLink = keepLink
         self.allowLink = allowLink ?? keepLink
+        self.wakeLink = wakeLink ?? keepLink
     }
 
     /// Whether the helper's note is there that it turned sleep off, or can't be looked for.
@@ -147,10 +150,21 @@ public actor HelperSleepBlocker: SleepBlocking {
         do { try await allowLink.send(.allowSleep) } catch HelperError.noAnswer { try await allowLink.send(.allowSleep) }
     }
 
+    /// A helper that was replaced or restarted hangs up once, and then the second try reaches the new one.
+    public func setWake(_ date: Date?) async throws {
+        guard isInstalled else {
+            if date != nil { throw HelperError.noAnswer }
+            return
+        }
+        let time = date.map { UInt64(max(0, $0.timeIntervalSince1970)) }
+        do { try await wakeLink.setWake(at: time) } catch HelperError.noAnswer { try await wakeLink.setWake(at: time) }
+    }
+
     /// For removing Yawn. Releases first, and throws if Yawn's block might still be on or anything is left behind.
     /// Asks for the password again, so say that beside the button. Does nothing if there is nothing to remove.
     public func uninstall() async throws {
         try? await setBlocked(false)
+        try? await setWake(nil)
         guard installer.leftovers() else { return }
         try await installer.remove()
         if installer.leftovers() { throw HelperError.leftBehind }

@@ -573,7 +573,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
 /// The real app side talking to the real helper side over a real XPC connection, inside this process.
 @Suite(.timeLimit(.minutes(5))) struct ConnectionTests {
-    private let mac = FakeMac(), keeping = FakeKeeping()
+    private let mac = FakeMac(), keeping = FakeKeeping(), wakes = FakeWakes()
 
     /// The code hash of the process running these tests.
     private static let ownRequirement: String = {
@@ -613,11 +613,12 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
     private func startServer(requirement: String? = ownRequirement, user: @escaping @Sendable () -> uid_t? = { getuid() }, leaving: Leaving? = nil,
                              allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, Endpoint) {
-        let mac = mac, keeping = keeping
+        let mac = mac, keeping = keeping, wakes = wakes
         let queue = DispatchQueue(label: "test.helper")
         let listener = xpc_connection_create(nil, queue)
         let keeper = ConnectionKeeper(isReal: { keeping.isReal($0, $1) }, request: { keeping.request($0, $2) })
-        let server = HelperServer(listener: listener, queue: queue, lease: mac.lease(ObjectIdentifier.self), keeper: keeper, leaving: leaving,
+        let server = HelperServer(listener: listener, queue: queue, lease: mac.lease(ObjectIdentifier.self), keeper: keeper,
+                                  wake: TimedWake(list: wakes, now: { FakeWakes.now }), leaving: leaving,
                                   rules: CallerRules(requirement: { requirement }, consoleUser: user, allows: allows),
                                   tickEvery: 0.02, watchdog: { mac.alarm = $0 })
         server.start()
@@ -942,7 +943,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
 
     @Test func anythingButTheKnownNumbersIsDropped() {
         let (server, endpoint) = startServer(requirement: Self.ownRequirement, user: getuid())
-        for fill in [{ xpc_dictionary_set_uint64($0, "op", 4) }, { xpc_dictionary_set_string($0, "op", "1") },
+        for fill in [{ xpc_dictionary_set_uint64($0, "op", 6) }, { xpc_dictionary_set_string($0, "op", "1") },
                      { xpc_dictionary_set_int64($0, "op", 1) }, { _ in }] as [(xpc_object_t) -> Void] {
             let raw = xpc_connection_create_from_endpoint(endpoint.value)
             xpc_connection_set_event_handler(raw) { _ in }
@@ -1087,6 +1088,144 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         withExtendedLifetime(server) {}
     }
 
+    // MARK: Waking at a set time
+
+    private static func after(_ hours: UInt64) -> UInt64 { UInt64(FakeWakes.now.timeIntervalSince1970) + hours * 3600 }
+
+    @Test func thereIsOneWakeAndTheNewestTimeCounts() async throws {
+        let (server, link) = start()
+        try await link.setWake(at: Self.after(1))
+        try await link.setWake(at: Self.after(1))       // the reminder every minute
+        #expect(wakes.yawns == [Self.after(1)] && wakes.changes == ["add 1"])
+        try await link.setWake(at: Self.after(3))
+        #expect(wakes.yawns == [Self.after(3)] && wakes.most == 1)
+        try await link.setWake(at: nil)
+        try await link.setWake(at: nil)
+        #expect(wakes.yawns.isEmpty && wakes.changes == ["add 1", "remove 1", "add 3", "remove 3"])
+        #expect(wakes.othersAreThere && mac.changes == 0 && !mac.alarm)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func theWakeGoesWithYawn() async throws {
+        let (server, first) = start()
+        var link: XPCHelperLink? = first
+        try await link?.setWake(at: Self.after(1))
+        _ = consume first
+        link = nil
+        #expect(await eventually { wakes.yawns.isEmpty } && wakes.othersAreThere)
+        withExtendedLifetime(server) {}
+    }
+
+    /// An update replaces the helper, removing Yawn stops it, and a crash leaves the wake to the next helper.
+    @Test func theWakeGoesWithTheHelper() async throws {
+        let (server, link) = start()
+        try await link.setWake(at: Self.after(1))
+        #expect(server.queue.sync { server.stop() } && wakes.yawns.isEmpty)
+        _ = wakes.add(Date(timeIntervalSince1970: Double(Self.after(2))))
+        let (next, nextLink) = start()
+        #expect(await eventually { wakes.yawns.isEmpty } && wakes.othersAreThere)
+        withExtendedLifetime((server, next, link, nextLink)) {}
+    }
+
+    @Test func aNewYawnTakesOverTheWakeAndTheOldOneCannotEndIt() async throws {
+        let (server, endpoint) = startServer()
+        let new = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        var old: XPCHelperLink? = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        try await old?.setWake(at: Self.after(1))
+        try await new.setWake(at: Self.after(1))
+        try await old?.setWake(at: nil)
+        #expect(wakes.yawns == [Self.after(1)])
+        old = nil
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(wakes.yawns == [Self.after(1)])
+        withExtendedLifetime((server, new)) {}
+    }
+
+    @Test(arguments: [0, 1, after(0) - 1, after(0), after(8 * 24) + 1, .max])
+    func onlyTheNextEightDaysCount(time: UInt64) async throws {
+        let (server, link) = start()
+        try await link.setWake(at: Self.after(8 * 24))
+        #expect(wakes.yawns == [Self.after(8 * 24)])
+        await #expect(throws: HelperError.refused) { try await link.setWake(at: time) }
+        #expect(wakes.yawns.isEmpty && wakes.othersAreThere)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test(arguments: [nil, 0, getuid() + 1])
+    func onlyTheUserAtTheMacCanSetAWake(user: uid_t?) async throws {
+        let (server, link) = start(user: user)
+        await #expect(throws: HelperError.notOnScreen) { try await link.setWake(at: Self.after(1)) }
+        try await link.setWake(at: nil)
+        #expect(wakes.changes.isEmpty)
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func aWakeEndsIfSomebodyElseIsAtTheMac() async throws {
+        let (server, links, onScreen) = start(people: 2)
+        onScreen(0)
+        try await links[0].setWake(at: Self.after(1))
+        #expect(wakes.yawns == [Self.after(1)])
+        onScreen(1)
+        await #expect(throws: HelperError.notOnScreen) { try await links[0].setWake(at: Self.after(1)) }
+        #expect(wakes.yawns.isEmpty && wakes.othersAreThere)
+        withExtendedLifetime((server, links)) {}
+    }
+
+    @Test func otherCodeCannotSetAWake() async {
+        for (server, link) in [start(requirement: nil), start(allows: { _ in false })] {
+            await #expect(throws: HelperError.noAnswer) { try await link.setWake(at: Self.after(1)) }
+            withExtendedLifetime(server) {}
+        }
+        #expect(wakes.changes.isEmpty)
+    }
+
+    @Test func aWakeIsOneNumber() {
+        let (server, endpoint) = startServer()
+        for fill in [{ xpc_dictionary_set_string($0, "at", "tomorrow") }, { xpc_dictionary_set_int64($0, "at", 1) }, { xpc_dictionary_set_double($0, "at", 1) },
+                     { xpc_dictionary_set_date($0, "at", 1) }] as [(xpc_object_t) -> Void] {
+            let raw = xpc_connection_create_from_endpoint(endpoint.value), message = xpc_dictionary_create_empty()
+            xpc_connection_set_event_handler(raw) { _ in }
+            xpc_connection_activate(raw)
+            xpc_dictionary_set_uint64(message, "op", 4)
+            fill(message)
+            #expect(xpc_get_type(xpc_connection_send_message_with_reply_sync(raw, message)) == XPC_TYPE_ERROR)
+            xpc_connection_cancel(raw)
+        }
+        #expect(wakes.changes.isEmpty)
+        withExtendedLifetime(server) {}
+    }
+
+    /// If the old one stays, a second one must not come on top.
+    @Test func aWakeThatCannotBeRemovedIsNotReplaced() async throws {
+        let (server, link) = start()
+        try await link.setWake(at: Self.after(1))
+        wakes.stuckList = true
+        await #expect(throws: HelperError.refused) { try await link.setWake(at: Self.after(2)) }
+        await #expect(throws: HelperError.refused) { try await link.setWake(at: nil) }
+        #expect(wakes.yawns == [Self.after(1)])
+        wakes.stuckList = false
+        try await link.setWake(at: Self.after(2))
+        #expect(wakes.yawns == [Self.after(2)])
+        withExtendedLifetime(server) {}
+    }
+
+    @Test func aMacOSThatHangsOnlyDelaysTheWake() async throws {
+        let (server, endpoint) = startServer()
+        let link = XPCHelperLink(timeout: 1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let wake = XPCHelperLink(timeout: 1, holdTimeout: 0.1) { _ in xpc_connection_create_from_endpoint(endpoint.value) }
+        let hang = DispatchSemaphore(value: 0)
+        wakes.hang = hang
+        await #expect(throws: HelperError.noAnswer) { try await wake.setWake(at: Self.after(1)) }
+        let began = ContinuousClock.now
+        try await link.send(.hold)
+        try await link.send(.release)
+        #expect(ContinuousClock.now - began < .seconds(0.5) && !mac.disabled)
+        #expect(server.queue.sync { server.stop() } && ContinuousClock.now - began < .seconds(3))
+        wakes.hang = nil
+        hang.signal()
+        #expect(await eventually { wakes.yawns.isEmpty })
+    }
+
     // MARK: Yawn in the Trash
 
     @Test func theHelperLeavesWhenYawnIsMissingTwiceInARow() async throws {
@@ -1178,6 +1317,49 @@ private final class FakeKeeping: @unchecked Sendable {
         }
     }
     func dropAll() { lock.withLock { Array(_running.values) }.forEach { $0() } }
+}
+
+/// macOS's list of wakes, with those of other apps in it. One of them is at the same moment as one of Yawn's.
+private final class FakeWakes: WakeList, @unchecked Sendable {
+    static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private struct Wake: Equatable { var date: Date, app: String }
+    private static let others = [Wake(date: now + 3600, app: "com.example.other"), Wake(date: now + 7200, app: "com.example.other")]
+    private let lock = NSLock()
+    private var all = others, _changes: [String] = [], _most = 0, _stuckList = false, _hang: DispatchSemaphore?
+    var stuckList: Bool { get { lock.withLock { _stuckList } } set { lock.withLock { _stuckList = newValue } } }
+    var hang: DispatchSemaphore? { get { lock.withLock { _hang } } set { lock.withLock { _hang = newValue } } }
+    var changes: [String] { lock.withLock { _changes } }
+    var most: Int { lock.withLock { _most } }
+    var yawns: [UInt64] { own().map { UInt64($0.timeIntervalSince1970) } }
+    var othersAreThere: Bool { lock.withLock { all.filter { $0.app != "yawn" } == Self.others } }
+
+    private static func hours(_ date: Date) -> Int { Int(date.timeIntervalSince(now) / 3600) }
+    func own() -> [Date] { lock.withLock { all.filter { $0.app == "yawn" }.map(\.date) } }
+    func add(_ date: Date) -> Bool {
+        hang?.wait()
+        return lock.withLock {
+            all.append(Wake(date: date, app: "yawn"))
+            _most = max(_most, all.count - Self.others.count)
+            _changes.append("add \(Self.hours(date))")
+            return true
+        }
+    }
+    func remove(_ date: Date) -> Bool {
+        lock.withLock {
+            guard !_stuckList, let at = all.firstIndex(of: Wake(date: date, app: "yawn")) else { return false }
+            all.remove(at: at)
+            _changes.append("remove \(Self.hours(date))")
+            return true
+        }
+    }
+}
+
+/// Never asks macOS for anything.
+@Test func onlyYawnsOwnWakesAreFound() {
+    let date = Date(timeIntervalSince1970: 1_800_000_000), yawn = "sh.starlit.yawn.roothelper"
+    func wake(_ app: Any?, _ type: Any?, _ time: Any?) -> [String: Any] { ["scheduledby": app, "eventtype": type, "time": time].compactMapValues { $0 } }
+    #expect(SystemWakeList.own(in: [wake("com.example.other", "wake", date), wake(yawn, "wake", date + 1), wake(nil, "wake", date), wake(yawn, "sleep", date),
+                                    wake(yawn, "wakepoweron", date), wake("sh.starlit.yawn", "wake", date), wake(yawn, "wake", "soon"), wake(7, 7, 7), [:]]) == [date + 1])
 }
 
 /// Stands in for /Applications/Yawn.app and the helper's own files.
@@ -1334,10 +1516,18 @@ private actor FakeLink: HelperLinking {
         }
         return version
     }
+    private(set) var wakes: [UInt64?] = []
+    func setWake(at time: UInt64?) async throws {
+        wakes.append(time)
+        if let error { throw error }
+        if wakes.count <= silentTries { throw HelperError.noAnswer }
+    }
 }
 
 private extension HelperSleepBlocker {
-    init(installer: any HelperInstalling, link: any HelperLinking) { self.init(installer: installer, link: link, keepLink: FakeLink()) }
+    init(installer: any HelperInstalling, link: any HelperLinking, wakeLink: any HelperLinking = FakeLink()) {
+        self.init(installer: installer, link: link, keepLink: FakeLink(), wakeLink: wakeLink)
+    }
 }
 
 @Suite struct BlockerTests {
@@ -1384,6 +1574,32 @@ private extension HelperSleepBlocker {
         await #expect(throws: HelperError.noAnswer) { try await blocker.keep(connection) }
         try await blocker.keep(nil)         // nobody to ask, and that's fine
         #expect(await keep.sent.count == 3)
+    }
+
+    @Test func aTimedWakeNeverUsesTheHoldsOwnConnection() async throws {
+        let wake = FakeLink(), installer = FakeInstaller(.ready), date = Date(timeIntervalSince1970: 1_800_000_000.4)
+        let blocker = HelperSleepBlocker(installer: installer, link: link, wakeLink: wake)
+        await wake.set(silentTries: 1)      // the helper was replaced
+        try await blocker.setWake(date)
+        #expect(await wake.wakes == [1_800_000_000, 1_800_000_000])
+        try await blocker.setWake(nil)
+        #expect(await wake.wakes == [1_800_000_000, 1_800_000_000, nil])
+        await wake.set(error: .noAnswer)    // an old helper
+        await #expect(throws: HelperError.noAnswer) { try await blocker.setWake(date) }
+        #expect(await wake.wakes.count == 5)
+        try await blocker.setBlocked(true)
+        #expect(await blocker.status() == .ready)
+        #expect(await link.sent == [.hold])
+        installer.current = .notInstalled
+        await #expect(throws: HelperError.noAnswer) { try await blocker.setWake(date) }
+        try await blocker.setWake(nil)
+        #expect(await wake.wakes.count == 5)
+    }
+
+    @Test func uninstallEndsTheTimedWake() async throws {
+        let wake = FakeLink()
+        try await HelperSleepBlocker(installer: FakeInstaller(.ready), link: link, wakeLink: wake).uninstall()
+        #expect(await wake.wakes == [nil])
     }
 
     @Test func onlyIPv4ToPort443CanBeKept() {

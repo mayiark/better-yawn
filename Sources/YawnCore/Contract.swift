@@ -82,6 +82,13 @@ public protocol SleepBlocking: Sendable {
     func setBlocked(_ blocked: Bool) async throws
     /// Real Apple sleep, for when the lid is already closed and the block was released.
     func sleepNow() async throws
+    /// Wakes the Mac once at this time, or no more. Say it again now and then, because it ends with this Yawn and with the
+    /// blocker. Fails if the time is more than 8 days away.
+    func setWake(_ date: Date?) async throws
+}
+
+extension SleepBlocking {
+    public func setWake(_ date: Date?) async throws {}
 }
 
 public enum Heat: Int, Codable, Comparable, Sendable {

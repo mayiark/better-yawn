@@ -277,6 +277,7 @@ private struct Installed: HelperInstalling {
 /// The helper of the Yawn before this one.
 private actor OldHelper: HelperLinking {
     private(set) var sent: [HelperOp] = []
+    func setWake(at time: UInt64?) {}
     func send(_ op: HelperOp, _ connection: ConnectionEnds?) -> UInt64 { sent.append(op); return HelperWire.version - 1 }
 }
 

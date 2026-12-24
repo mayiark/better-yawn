@@ -1,10 +1,10 @@
 // Everything the app can say to the root helper: one number, and with `keepConnection` also the two ends of a
-// connection, again as plain numbers. Yawn's helper answers with true or false and its version.
+// connection and with `setWake` a time, again as plain numbers. Yawn's helper answers with true or false and its version.
 // YawnPower uses this same file through a symbolic link, so both sides always agree.
 
 enum HelperWire {
     /// Raise this when the helper changes. The app only asks for the password again if the running one is older.
-    static let version: UInt64 = 4
+    static let version: UInt64 = 5
 
     /// The launchd label, Mach service and file names of the copy that is installed with the user's password.
     static let installedLabel = "sh.starlit.yawn.roothelper"
@@ -19,6 +19,8 @@ enum HelperWire {
     static let answerVersion = "v"
     /// Only with `keepConnection`: all three, or none.
     static let mac = "mac", macPort = "port", server = "server"
+    /// Only with `setWake`: seconds since 1970.
+    static let time = "at"
 }
 
 enum HelperOp: UInt64, Sendable {
@@ -31,7 +33,9 @@ enum HelperOp: UInt64, Sendable {
     /// Keep this one connection of the asking Yawn alive while the Mac sleeps, in place of the one before. Without a
     /// connection it only lets go. A helper before version 3 hangs up on this, so it must not share a hold's connection.
     case keepConnection = 3
-    // 4 is for waking the Mac at a set time.
+    /// Wake the Mac at this time, in place of the time before. Without a time it stays asleep. It ends with this connection
+    /// to Yawn. A helper before version 5 hangs up on this, so it must not share a hold's connection either.
+    case setWake = 4
     /// Turn off whatever keeps normal sleep off, whoever turned it off. Only after the user asked for exactly that. A Mac that
     /// is held awake now sleeps normally again once that ends. A helper before version 5 hangs up on this, so it must not
     /// share a hold's connection.
