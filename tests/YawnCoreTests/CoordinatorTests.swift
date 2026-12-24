@@ -1285,6 +1285,8 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.sleep) == 1 && w.blocker.calls.last == .sleep)
         await w.lid(closed: false)
         #expect(w.yawn.status.decision == .hold(.agentsWorking))
+        await w.lid(closed: true)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking), "somebody was there in between")
     }
 
     @Test func clockJumpsAreHandled() async {
