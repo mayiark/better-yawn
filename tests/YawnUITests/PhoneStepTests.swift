@@ -47,18 +47,30 @@ import YawnCore
         #expect(cameBack == 1, "the user is in Shortcuts")
         #expect(words(flow).contains("Open Shortcuts on your iPhone, tap Wake Mac, then Always Allow"))
         #expect(!flow.stars.contains(.phone))
-        fake.lastPhoneAutomation = Date()      // an older Wake Mac doesn't say that it was pressed
         fake.steps[.phone] = .done
-        // The iPhone opened its page and said nothing. So the star and what to do there come at once, not one after the other.
+        // The iPhone opened its automations and said nothing. So the star and what to do there come at once, not one after the other.
         try await wait { flow.stars.contains(.phone) || flow.movesOn }
         #expect(flow.phonePart == .automate && !flow.movesOn && cameBack == 2)
-        #expect(words(flow).contains("Turn on Automation, then open Claude") && words(flow).contains("Not now"))
+        #expect(words(flow).contains("Turn on Wake Mac, then open Claude") && words(flow).contains("Not now"))
         try await Task.sleep(for: .milliseconds(40))
-        #expect(flow.phonePart == .automate && !flow.movesOn, "the press from before doesn't count")
+        #expect(flow.phonePart == .automate && !flow.movesOn)
         fake.lastPhoneAutomation = Date()
         try await wait { flow.page == .finish }
         #expect(flow.phone == .works && fake.usedCode == 0)
         #expect(said == [PhoneWords.all(.press, "Claude"), "\(PhoneWords.works). \(PhoneWords.all(.automate, "Claude"))", PhoneWords.works])
+    }
+
+    /// Before iOS 27 there is no such automation, so nobody is asked for a switch that isn't there. Such an iPhone doesn't say
+    /// that it was pressed.
+    @Test(arguments: [true, false]) func beforeIOS27ThePressIsAll(isSlow: Bool) async throws {
+        let (flow, fake) = try await start { $0.lastPhoneAutomation = Date(timeIntervalSinceNow: -60) }
+        if isSlow { fake.shortcutWasAdded(); try await wait { flow.phonePart == .press } }
+        fake.lastPhoneAutomation = Date()
+        fake.steps[.phone] = .done
+        try await wait { flow.movesOn || flow.phonePart == .automate }
+        #expect(flow.movesOn && words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
+        try await wait { flow.page == .finish }
+        #expect(flow.phone == .works)
     }
 
     /// The button works by then, so nothing is lost.
@@ -71,7 +83,7 @@ import YawnCore
         #expect(flow.page == .finish && flow.phone == .works && flow.stars.contains(.phone))
     }
 
-    @Test(arguments: SetupFlow.PhonePart.allCases.filter { ![.again, .edit, .automate].contains($0) })
+    @Test(arguments: SetupFlow.PhonePart.allCases.filter { ![.again, .find, .automate].contains($0) })
     func aPressCountsWhateverThePageShows(part: SetupFlow.PhonePart) async throws {
         let (flow, fake) = try await start()
         switch part {
@@ -87,7 +99,7 @@ import YawnCore
         }
         try await wait { flow.phonePart == part }
         fake.steps[.phone] = .done
-        try await wait { flow.phonePart == (part == .code ? .edit : .automate) }
+        try await wait { flow.phonePart == (part == .code ? .find : .automate) }
         #expect(flow.stars.contains(.phone))
         flow.close()
     }
@@ -103,15 +115,15 @@ import YawnCore
         flow.close()
     }
 
-    /// Wake Mac only opens its page while it is new. After a long break, or if it was added in an earlier visit, setup says how.
-    @Test(arguments: [true, false]) func aLatePressNeedsTheWayToThePage(isBack: Bool) async throws {
+    /// Wake Mac only opens the automations while it is new. After a long break, or if it was added in an earlier visit, setup says how.
+    @Test(arguments: [true, false]) func aLatePressNeedsTheWayToTheSwitch(isBack: Bool) async throws {
         var pace = quick
         if !isBack { pace.isNew = .zero }
         let (flow, fake) = try await start(pace) { if isBack { $0.phoneShortcut = .added; $0.shortcuts = [.added] } }
         fake.steps[.phone] = .done
         try await wait { flow.movesOn }
         #expect(words(flow).contains(PhoneWords.works) && flow.stars.contains(.phone))
-        try await wait { flow.phonePart == .edit }
+        try await wait { flow.phonePart == .find }
         #expect(flow.hasNext)
         flow.close()
     }
@@ -215,15 +227,15 @@ import YawnCore
         try await wait { flow.isSlow }
         #expect(words(flow).contains(PhoneWords.nothing) && words(flow).contains(PhoneWords.scanAgain))
         fake.steps[.phone] = .done
-        try await wait { flow.phonePart == .edit }      // this Wake Mac doesn't open its page
-        #expect(words(flow).contains("Hold Wake Mac on your iPhone and tap Edit"))
+        try await wait { flow.phonePart == .find }      // this Wake Mac doesn't open the automations
+        #expect(words(flow).contains("On your iPhone, tap the arrow at the top left, then Automation"))
         flow.next()
         #expect(flow.phonePart == .automate)
         fake.lastPhoneAutomation = Date()
         try await wait { flow.page == .finish }
     }
 
-    /// The new file is new again, so the iPhone opens its page after the press.
+    /// The new file is new again, so the iPhone opens its automations after the press.
     @Test(arguments: [true, false]) func aSentShortcutCountsAsNew(isSent: Bool) async throws {
         let (flow, fake) = try await start { $0.phoneShortcut = .added; $0.shortcuts = [.added]; $0.sendings = [.sent] }
         #expect(flow.phonePart == .press)
@@ -232,8 +244,8 @@ import YawnCore
             try await wait { flow.phonePart == .press && fake.sent == 1 }
         }
         fake.steps[.phone] = .done
-        try await wait { [.automate, .edit].contains(flow.phonePart) }
-        #expect(flow.phonePart == (isSent ? .automate : .edit))
+        try await wait { [.automate, .find].contains(flow.phonePart) }
+        #expect(flow.phonePart == (isSent ? .automate : .find))
         flow.close()
     }
 
@@ -256,7 +268,8 @@ import YawnCore
         let (flow, fake) = try await start { $0.steps[.claude] = .notNeeded }
         fake.steps[.phone] = .done
         try await wait { flow.phonePart == .automate }
-        #expect(words(flow).contains("Turn on Automation, then open ChatGPT"))
+        #expect(words(flow).contains("Turn on Wake Mac, then open ChatGPT"))
+        #expect(PhoneWords.all(.automate, flow.phoneApp).hasPrefix("Turn on Wake Mac, then open ChatGPT. The switch is next to Wake Mac"), "the picture shows only the switch")
         flow.close()
     }
 
@@ -360,7 +373,7 @@ import YawnCore
         #expect(ended() == 1 && fake.phoneStepsClosed == 1)
     }
 
-    /// The Wake Mac with the new key is new too, so the iPhone opens its page.
+    /// The Wake Mac with the new key is new too, so the iPhone opens its automations.
     @Test func afterANewKeyTheSwitchComesAtOnceToo() async throws {
         let (flow, fake, _) = try await startAgain()
         flow.askAboutNewKey()
@@ -368,7 +381,7 @@ import YawnCore
         try await wait { flow.newKey == .made }
         fake.shortcutWasAdded()
         fake.steps[.phone] = .done
-        try await wait { flow.phonePart == .automate || flow.phonePart == .edit }
+        try await wait { flow.phonePart == .automate || flow.phonePart == .find }
         #expect(flow.phonePart == .automate)
         flow.close()
     }
@@ -439,7 +452,7 @@ import YawnCore
         fake.phoneIsPaired = again
         fake.phoneTrouble = trouble
         let flow = SetupFlow(controller: fake, page: .phone, phoneAgain: again)
-        flow.showForPicture(movesOn: works, stars: works || part == .edit || part == .automate ? [.password, .agents, .phone] : [.password, .agents],
+        flow.showForPicture(movesOn: works, stars: works || part == .find || part == .automate ? [.password, .agents, .phone] : [.password, .agents],
                             part: part, isSlow: isSlow, usesCode: code, airDrop: sent, newKey: newKey)
         return SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)
     }
@@ -458,7 +471,7 @@ import YawnCore
             ("4 automation", Self.view(.automate, scale: scale)), ("4b automation, later", Self.view(.automate, isSlow: true, scale: scale)),
             ("4c automation, only Codex", Self.view(.automate, onlyCodex: true, scale: scale)),
             ("4d automation works", Self.view(.automate, works: true, scale: scale)),
-            ("5 only if the iPhone doesn't open the page", Self.view(.edit, scale: scale)),
+            ("5 only if the iPhone doesn't open the automations", Self.view(.find, scale: scale)),
             ("6 backup without AirDrop", Self.view(.code, code: true, scale: scale)), ("6b backup, later", Self.view(.press, isSlow: true, code: true, scale: scale)),
             ("7 from Settings", Self.view(.again, again: true, scale: scale)),
             ("7b new key", Self.view(.again, again: true, newKey: .asking, scale: scale)),

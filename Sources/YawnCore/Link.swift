@@ -4,7 +4,7 @@ import Foundation
 
 public enum PhoneEvent: Equatable, Sendable {
     /// The iPhone ran "Wake Mac". Only sent after the proof was checked. `byHand` is false for its automation, and for
-    /// every press that doesn't say, because only a new Wake Mac does.
+    /// every press that doesn't say, because only a new Wake Mac on iOS 27 or newer does.
     case wake(Date, byHand: Bool = false)
     /// Whether the server can reach this Mac right now.
     case connected(Bool)

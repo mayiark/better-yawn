@@ -100,11 +100,10 @@ import YawnCore
         play.flow.start()
         try await wait("small", play) { play.isSmall }
         play.fake.steps[.phone] = .done
-        play.fake.lastPhoneAutomation = Date()
         try await wait("the switch", play) { play.flow.phonePart == .automate && play.isBig }
         #expect(play.flow.stars.contains(.phone) && !play.flow.movesOn)
         try await settles(play)
-        #expect(play.isBig && play.flow.phonePart == .automate, "an older Wake Mac doesn't say that it was pressed, and one press never counts twice")
+        #expect(play.isBig && play.flow.phonePart == .automate, "one press never counts twice")
         play.window.close()
     }
 

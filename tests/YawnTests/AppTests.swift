@@ -1090,22 +1090,33 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
-    /// The iPhone is on Wake Mac's own page then, which has a play button. Setup may only say that the automation works if it did.
-    /// An older Wake Mac doesn't say that it was pressed.
-    @Test(arguments: [true, false]) func onlyTheAutomationEndsItsPage(isOlder: Bool) async {
+    /// The user may press Wake Mac again. Setup may only say that the automation works if it did.
+    @Test func onlyTheAutomationEndsItsPage() async {
         let (w, phone, own) = await withOwn()
         let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)))
         flow.start(at: .phone)
         #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
-        phone.press(byHand: !isOlder)
+        phone.press(byHand: true)
         #expect(await w.until { flow.phonePart == .automate })
-        if !isOlder {
-            for _ in 0..<3 { phone.press(byHand: true) }
-            try? await Task.sleep(for: .milliseconds(100))
-            #expect(flow.page == .phone && flow.phonePart == .automate && !flow.movesOn)
-        }
+        for _ in 0..<3 { phone.press(byHand: true) }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(flow.page == .phone && flow.phonePart == .automate && !flow.movesOn)
         phone.press()
         #expect(await w.until { flow.page != .phone })
+        flow.close()
+        await w.end()
+    }
+
+    /// Its Wake Mac is new, but doesn't say that it was pressed, because there is no automation to turn on.
+    @Test func beforeIOS27SetupDoesNotAskForTheSwitch() async {
+        let (w, phone, own) = await withOwn()
+        let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)))
+        flow.start(at: .phone)
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
+        var asked = false
+        phone.press()
+        #expect(await w.until { asked = asked || flow.phonePart == .automate || flow.phonePart == .find; return flow.page != .phone })
+        #expect(!asked && w.app.phoneIsPaired)
         flow.close()
         await w.end()
     }

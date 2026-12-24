@@ -44,7 +44,7 @@ public final class OwnShortcut: Sendable {
         return old?.isEmpty != true
     }
 
-    /// Always a new one, because Wake Mac only opens its own page after a press for a while after it was made. Whoever asks
+    /// Always a new one, because Wake Mac only opens the automations after a press for a while after it was made. Whoever asks
     /// for it has to `delete` it.
     public func file() async throws -> URL {
         clean()
@@ -121,8 +121,8 @@ public final class OwnShortcut: Sendable {
         static let times = ["yawn-time-1", "yawn-time-2"]
     }
 
-    /// `date` is when it was made: for the next 17 to 33 minutes it counts as new. Then it opens
-    /// its own page after a press, and tells Yawn that it was one.
+    /// `date` is when it was made: for the next 17 to 33 minutes it counts as new. Then a press
+    /// opens the iPhone's automations and tells Yawn that it was one, both from iOS 27 on.
     static func fill(_ template: String, with inside: (address: String, key: String, pass: String), at date: Date) throws -> String {
         // Nothing else may get into the shortcut, whoever chose the server.
         guard inside.address.count <= 200, inside.address.wholeMatch(of: /https:\/\/[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*(:[0-9]{1,5})?/) != nil else {

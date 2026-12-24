@@ -23,14 +23,10 @@ import YawnCore
         case press
         /// If iCloud doesn't bring it to the iPhone. The user clicks it in macOS's AirDrop window.
         case send
-        /// Only if the iPhone doesn't open the page with the switch by itself.
-        case edit
+        /// Only if the iPhone doesn't open its list of automations by itself.
+        case find
         case automate
     }
-
-    /// Whether Wake Mac opens its own page right after the first press, where the switch is. If that turns out not to work on
-    /// iPhones, turn this off and OPENS_ITS_PAGE in iphone/make-shortcuts.py too. Setup then says how to get there.
-    static let iPhoneOpensThePage = true
 
     struct Pace {
         /// Yawn closes its eyes first. Its windows freeze when macOS asks for the password, so nothing may move by then.
@@ -48,7 +44,7 @@ import YawnCore
         var offer = Duration.seconds(20)
         /// It can take a minute until Wake Mac is on the iPhone.
         var listen = Duration.seconds(60)
-        /// For this long after it was made, Wake Mac opens its own page after a press. See `until` in iphone/make-shortcuts.py.
+        /// For this long after it was made, Wake Mac opens the iPhone's automations after a press. See `until` in iphone/make-shortcuts.py.
         var isNew = Duration.seconds(1000)
     }
 
@@ -62,7 +58,7 @@ import YawnCore
     private(set) var phonePart = PhonePart.add
     /// Long enough at this part that something may be wrong. Someone may also just be slow.
     private(set) var isSlow = false
-    /// Wake Mac comes with the code. It reads its key from iCloud Drive, and doesn't open its own page.
+    /// Wake Mac comes with the code. It reads its key from iCloud Drive, and doesn't open the automations.
     private(set) var usesCode = false
     /// How AirDrop ended in this visit, if the user needed it.
     private(set) var airDrop: PhoneSending?
@@ -205,7 +201,7 @@ import YawnCore
         return switch phonePart {
         case .press: controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : usesCode ? PhoneWords.nothing : airDrop != nil ? PhoneWords.needs : nil
         case .send: PhoneWords.needs
-        case .edit, .automate: PhoneWords.noSwitch
+        case .find, .automate: PhoneWords.noSwitch
         case .again, .add, .code: nil
         }
     }
@@ -220,7 +216,7 @@ import YawnCore
     var hasNext: Bool {
         switch phonePart {
         case .add: if case .open(let mayReplace) = controller.phoneShortcut { mayReplace || openedAgain } else { false }
-        case .code, .edit: true
+        case .code, .find: true
         case .send: isSlow      // macOS says when it's sent, but maybe not on every Mac
         case .again, .press, .automate: false
         }
@@ -322,7 +318,7 @@ import YawnCore
         case .add: controller.shortcutWasAdded()
         case .code: show(.press)
         case .send: sent(.sent)
-        case .edit: show(.automate)
+        case .find: show(.automate)
         case .again, .press, .automate: break
         }
     }
@@ -528,6 +524,7 @@ import YawnCore
             if isPhoneAgain { controller.setUpPhoneAgain(newKey: newKey == .wanted) }
             if usesCode { controller.useCodeForPhone() }
             phoneBegan = false
+            automationBefore = controller.lastPhoneAutomation
             if phonePart == .add || newKey == .wanted { madeAt = Date() }
             // Shortcuts comes by itself, so there is a moment to read this first.
             let wait = phonePart == .add && sentTo == nil ? pace.look : .zero
@@ -596,9 +593,9 @@ import YawnCore
             leave()
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
         case .phone where controller.steps[.phone] == .notNeeded: leave()
-        case .phone where phonePart == .edit || phonePart == .automate:
+        case .phone where phonePart == .find || phonePart == .automate:
             if controller.lastPhoneAutomation != automationBefore { finish(PhoneWords.works) }     // pressing the button again isn't enough
-        case .phone where isDone(.phone) && phonePart != .again && iPhoneIsAtTheSwitch: showSwitch()
+        case .phone where isDone(.phone) && phonePart != .again && isNew && !saidNothing: showSwitch()
         case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(PhoneWords.works)
         case .phone where newKey == .wanted && phoneBegan && request != nil:
             newKey = .made
@@ -620,10 +617,12 @@ import YawnCore
         }
     }
 
-    /// The iPhone shows the page with the switch as soon as it was pressed, without any words of its own.
-    private var iPhoneIsAtTheSwitch: Bool {
-        Self.iPhoneOpensThePage && !usesCode && madeAt.map { Date().timeIntervalSince($0) < pace.isNew / .seconds(1) } ?? false
-    }
+    /// A new Wake Mac opens the iPhone's automations as soon as it was pressed, without any words of its own.
+    private var isNew: Bool { !usesCode && madeAt.map { Date().timeIntervalSince($0) < pace.isNew / .seconds(1) } ?? false }
+
+    /// The first press on this page didn't say that it was one. From a new Wake Mac that means that the iPhone is older than
+    /// iOS 27 and has no such automation, or that the automation is on already.
+    private var saidNothing: Bool { controller.lastPhoneAutomation != automationBefore }
 
     /// The star is the answer to the press, and what to do on the iPhone comes at the same moment.
     private func showSwitch() {
@@ -639,7 +638,7 @@ import YawnCore
         sentTo = nil
         if page != .password { cameBack() }     // after macOS's window that already happened, see `AroundPassword`
         announce(words)
-        let page = page
+        let page = page, isLast = page != .phone || phonePart == .find || phonePart == .automate || isNew && saidNothing
         if least == .zero { stars.insert(page) }
         work.append(Task { [weak self, pace, entered] in
             try? await Task.sleep(until: entered + least)
@@ -648,10 +647,10 @@ import YawnCore
             // The iPhone's star takes a moment to reach the Mac, and there is a sentence to read.
             try? await Task.sleep(for: page == .phone ? pace.done * 1.6 : pace.done)
             guard !Task.isCancelled, let self else { return }
-            guard page == .phone, phonePart != .edit, phonePart != .automate else { return leave() }
+            if isLast { return leave() }
             movesOn = false
             automationBefore = controller.lastPhoneAutomation
-            show(.edit)
+            show(.find)
         })
     }
 

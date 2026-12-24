@@ -70,14 +70,14 @@ struct SetupView: View {
             // Claude Code needs no approval, so it's plugged in from the start, unless that didn't work.
             return flow.agents.isEmpty ? .noAgents : .agents(claude: hasClaude ? !flow.hasFailed(.claude) : nil, codex: hasCodex ? flow.isDone(.codex) : nil)
         case .phone:
-            if isAboutSwitch { return flow.phonePart == .edit ? .edit : flow.movesOn ? .automated(app: flow.phoneApp) : .automation(app: flow.phoneApp) }
+            if isAboutSwitch { return flow.phonePart == .find ? .find : flow.movesOn ? .automated : .automation }
             if flow.movesOn { return .phoneDone }
             if flow.controller.phoneIsTaken { return .phoneTaken }
             return switch flow.phonePart {
             case .add: .addShortcut
             case .press: .press
             case .send: .send
-            case .again, .code, .edit, .automate: .phone
+            case .again, .code, .find, .automate: .phone
             }
         case .finish:
             switch flow.ending {
@@ -89,7 +89,7 @@ struct SetupView: View {
     }
 
     /// The iPhone works, and this is only about its automation.
-    private var isAboutSwitch: Bool { flow.phonePart == .edit || flow.phonePart == .automate }
+    private var isAboutSwitch: Bool { flow.phonePart == .find || flow.phonePart == .automate }
 
     private var step: Int? { flow.pages.firstIndex(of: flow.page) }
 
@@ -264,7 +264,7 @@ struct SetupView: View {
         return switch flow.phonePart {
         case .add: (PhoneWords.openAgain, flow.addShortcut)
         case .press where flow.usesCode: (PhoneWords.scanAgain, flow.showCode)
-        case .press, .send, .again, .code, .edit, .automate: nil
+        case .press, .send, .again, .code, .find, .automate: nil
         }
     }
 
@@ -423,16 +423,16 @@ enum PhoneWords {
         case .code: "Scan this with your iPhone and tap Add Shortcut"
         case .press: "Open Shortcuts on your iPhone, tap Wake Mac, then Always Allow"
         case .send: "Click your iPhone, then tap Accept and Add Shortcut on it"
-        case .edit: "Hold Wake Mac on your iPhone and tap Edit"
-        case .automate: "Turn on Automation, then open \(app)"
+        case .find: "On your iPhone, tap the arrow at the top left, then Automation"
+        case .automate: "Turn on Wake Mac, then open \(app)"
         }
     }
 
     /// For VoiceOver, which can't see the picture.
     static func all(_ part: SetupFlow.PhonePart, _ app: String) -> String {
         switch part {
-        case .automate: "Tap the arrow after Opened. \(long(part, app)). \(automation)"
-        case .again, .add, .code, .press, .send, .edit: long(part, app)
+        case .automate: "\(long(part, app)). The switch is next to Wake Mac on your iPhone. \(automation)"
+        case .again, .add, .code, .press, .send, .find: long(part, app)
         }
     }
 }

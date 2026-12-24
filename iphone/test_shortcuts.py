@@ -53,12 +53,12 @@ NO_VALUE = "Please choose a value for each parameter in this action"
 
 
 class Phone:
-    def __init__(self, workflow, server=None, pairing=PAIRING, digits="0123456789", given=None, opened=None, device="iPhone"):
+    def __init__(self, workflow, server=None, pairing=PAIRING, digits="0123456789", given=None, opened=None, device="iPhone", system="27.0.1"):
         self.actions = workflow["WFWorkflowActions"]
         self.server, self.pairing, self.digits, self.given, self.opened = server, pairing, digits, given, opened
         self.made, self.vars, self.shown, self.sent, self.steps = {}, {}, [], [], 0
         self.random = random.Random(1)
-        self.device, self.asked_device, self.pages = device, 0, []
+        self.device, self.system, self.asked_device, self.pages = device, system, 0, []
 
     def as_text(self, value):
         if value is None:
@@ -188,6 +188,8 @@ class Phone:
     def do_openurl(self, p): self.pages.append((p["WFInput"], len(self.shown)))
 
     def do_getdevicedetails(self, p):
+        if p["WFDeviceDetail"] == "System Version":
+            return self.system
         assert p["WFDeviceDetail"] == "Device Model"
         self.asked_device += 1
         return self.device
@@ -394,17 +396,37 @@ def new_press(server=None, **phone):
 class OwnWakeTests(WakeTests):
     """Everything that is true for the shared one is true for the one that Yawn makes."""
     press = staticmethod(own_press)
-    PAGE = "shortcuts://open-shortcut?name=Wake%20Mac"
+    PAGE = "shortcuts://automations"
+    OLDER = ("26.4", "26", "20.0", "18.7.1", "17.0", "9.3.5")
+    NEWER = ("27.0.1", "27", "28.0", "30.1", "100.1", "260.1", "", None, "unknown", "iOS 26.4", "٢٧٫٠")     # also whatever is unclear
     test_missing_or_bad_pairing_sends_nothing = test_every_region_of_the_server_works = None
 
     def test_it_never_looks_for_a_file(self):
         self.assertNotIn("documentpicker", repr(own()))
         self.assertNotIn("yawn-pairing", repr(own()))
 
-    def test_a_new_one_goes_straight_to_its_page(self):
+    def test_a_new_one_goes_straight_to_the_automations(self):
         for body in (AWAKE, {"awake": True}, {**AWAKE, "lastSleep": "heat"}):
             phone = new_press(Relay(body))
             self.assertEqual((len(phone.sent), phone.shown, phone.pages), (1, [], [(self.PAGE, 0)]))
+
+    def test_only_a_clearly_older_ios_skips_the_switch(self):
+        """What the iPhone does and what it tells the Mac always fit together."""
+        for system in (*self.NEWER, *self.OLDER):
+            is_new, phone = system in self.NEWER, new_press(system=system)
+            self.assertEqual((phone.pages, is_marked(phone)), ([(self.PAGE, 0)] if is_new else [], is_new), system)
+            self.assertEqual(len(phone.shown), 0 if is_new else 1, system)
+
+    def test_before_ios_27_there_is_a_pop_up_and_no_list(self):
+        """There, the list would be empty. Without a mark, setup on the Mac doesn't ask for the switch either."""
+        for system in self.OLDER:
+            phone = new_press(system=system)
+            self.assertEqual((phone.shown, phone.pages), (self.press().shown, []))
+            self.assertFalse(is_marked(phone))
+            self.assertRegex(phone.sent[0]["WFJSONValues"]["nonce"], "^[0-9a-f]{32}$")
+            self.assertEqual(new_press(system=system, opened="Claude").shown, [])
+            phone = new_press(Relay(error="mac_timeout"), system=system)
+            self.assertEqual((phone.shown[0][1], phone.pages), ("Couldn't wake your Mac", []))
 
     def test_a_new_one_still_says_that_the_mac_cannot_stay_awake(self):
         phone = new_press(Relay({**AWAKE, "awake": False, "battery": 8, "charging": False}))
@@ -466,12 +488,6 @@ class OwnWakeTests(WakeTests):
             phone = own_press(made=made)
             self.assertEqual((len(phone.pages), len(phone.shown)), (1, 0) if is_new else (0, 1))
         self.assertEqual((press().pages, len(press().shown)), ([], 1))       # the one for the code can't know
-
-    def test_without_its_page_the_pop_up_stays(self):
-        make.OPENS_ITS_PAGE = False
-        self.addCleanup(setattr, make, "OPENS_ITS_PAGE", True)
-        phone = new_press()
-        self.assertEqual((phone.shown[0][1], phone.pages), ("Your Mac is awake", []))
 
     def test_a_press_on_the_mac_says_where_to_press_while_it_is_new(self):
         phone = new_press(device="MacBook Pro")

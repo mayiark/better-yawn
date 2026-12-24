@@ -18,7 +18,6 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 SLOT = "\ufffc"  # stands for a variable inside a text
@@ -28,9 +27,9 @@ SLOT = "\ufffc"  # stands for a variable inside a text
 PLACES = {"url": "https://yawn-server.invalid", "key": "yawn-key-".ljust(64, "x"), "pass": "yawn-pass-".ljust(64, "x"),
           "until": ["yawn-time-1", "yawn-time-2"]}
 
-# After the first press, Wake Mac opens its own page instead of a pop-up. The switch for the automation is there. If that
-# turns out not to work on iPhones, turn this off and `iPhoneOpensThePage` in Sources/YawnUI/SetupFlow.swift too.
-OPENS_ITS_PAGE = True
+# While it is new, Wake Mac opens this list instead of a pop-up. The switch for its automation is there. The address isn't in
+# Apple's guide, but iOS uses it itself, for its notification about automations after a restart.
+AUTOMATIONS = "shortcuts://automations"
 
 # --- What the phone says. One place, so the words are easy to change. ---
 
@@ -225,6 +224,13 @@ class Condition:
         self.part(2, UUID=self.s.new_id())
 
 
+class Unless(Condition):
+    """Its steps run in the other half of the If."""
+    def __enter__(self):
+        super().__enter__()
+        self.otherwise()
+
+
 # --- The steps ---
 
 def pairing_file(s):
@@ -260,9 +266,18 @@ def mark_press(s, key, nonce):
     return s.match("Marked", s.write("Halves", half, s.proof("By hand", key, "yawn1-by-hand\n", half)), "^[0-9a-f]{32}")
 
 
+def unless_old(s):
+    """An If for the steps that need the automation. Before iOS 27 a shortcut can't bring one along, and the list would be
+    empty. Whatever isn't clearly an older iOS counts as new, because without the switch nobody would hear of the automation.
+    The words in front are there so that the text is never empty."""
+    system = s.make("System", "getdevicedetails", WFDeviceDetail="System Version")
+    return Unless(s, s.make("Old iOS", "text.match", text=text("iOS ", system), WFMatchTextPattern=r"^iOS (9|1[0-9]|2[0-6])(\.|$)",
+                            WFMatchTextCaseSensitive=True), "has value", ())
+
+
 def show_status(s, body, new=None):
-    """`new` has a value while this Wake Mac is new. Then good news needs no pop-up, because setup on the Mac shows that the
-    press arrived. If the Mac can't stay awake, that is said all the same."""
+    """`new` has a value while this Wake Mac is new. Then good news needs no pop-up on an iPhone with the automation, because
+    setup on the Mac shows that the press arrived. If the Mac can't stay awake, that is said all the same."""
     # The defaults after the real reply are only reached when the Mac left something out.
     plain = s.replace("Reply without spaces", body, r"\s+", "")
     full = s.write("Reply with defaults", plain, '"awake":true"battery":?"charging":false"agents":[]"lastSleep":"unknown"')
@@ -278,7 +293,8 @@ def show_status(s, body, new=None):
     s.set_text("Pop-up", "yes")
     if new:
         with s.when(new, "has value"):
-            s.set_text("Pop-up", "no")
+            with unless_old(s):
+                s.set_text("Pop-up", "no")
     with s.when(awake, "is", STATUS["awake=false"]):
         s.set_text("Rest", CANT_STAY)
         s.set_text("Pop-up", "yes")
@@ -317,8 +333,10 @@ def wake_mac(name, inside=None):
                 with s.when(on_a_mac(), "has value"):
                     s.add("alert", WFAlertActionTitle=name, WFAlertActionMessage=ON_A_MAC, WFAlertActionCancelButtonShown=False)
                     s.add("exit")
-                # Only setup needs this, so later presses don't lose time with it.
-                s.set("Nonce", mark_press(s, inside["key"], named("Nonce")))
+                # Only setup needs this, so later presses don't lose time with it. Without the automation there is no mark, and
+                # setup is done after this press.
+                with unless_old(s):
+                    s.set("Nonce", mark_press(s, inside["key"], named("Nonce")))
 
     if inside:
         send_if_timed(s, inside["url"], inside["key"], inside["pass"], "", "main", named("Nonce"))
@@ -341,12 +359,12 @@ def wake_mac(name, inside=None):
         s.set_text("Quiet", "yes")
     with s.when(named("Problem"), "is", "none") as worked:
         with s.when(named("Quiet"), "is", "no"):
-            opens_its_page = inside and OPENS_ITS_PAGE
-            show_status(s, named("Reply body"), new if opens_its_page else None)
-            if opens_its_page:
-                # The very last step, so nothing of this shortcut is left on the screen when its page opens.
+            show_status(s, named("Reply body"), new if inside else None)
+            if inside:
+                # The very last step, so nothing of this shortcut is left on the screen when the list opens.
                 with s.when(new, "has value"):
-                    s.add("openurl", WFInput=alone(s.make("Page", "url", WFURLActionURL="shortcuts://open-shortcut?name=" + quote(name))))
+                    with unless_old(s):
+                        s.add("openurl", WFInput=alone(s.make("Automations", "url", WFURLActionURL=AUTOMATIONS)))
         worked.otherwise()
         with s.when(named("Quiet"), "is", "no") as pressed:
             s.add("alert", WFAlertActionTitle="Couldn't wake your Mac", WFAlertActionMessage=text(named("Problem")),

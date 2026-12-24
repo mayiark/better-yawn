@@ -15,8 +15,8 @@ enum SetupPicture: Hashable {
     case phone, phoneDone
     /// What to click in Shortcuts on this Mac.
     case addShortcut
-    /// What to tap on the iPhone. `app` is the one to open there.
-    case press, send, edit, automation(app: String), automated(app: String)
+    /// What to tap on the iPhone.
+    case press, send, find, automation, automated
     /// The iPhone button belongs to another Mac.
     case phoneTaken
     /// Yawn may keep the Mac awake, but no agent is connected.
@@ -26,15 +26,15 @@ enum SetupPicture: Hashable {
 
     var isReady: Bool { if case .ready = self { true } else { false } }
     /// The iPhone has just reached the Mac.
-    var isAnswer: Bool { if case .automated = self { true } else { self == .phoneDone } }
+    var isAnswer: Bool { self == .phoneDone || self == .automated }
     /// There is an iPhone in it that can be pressed.
     fileprivate var hasPhone: Bool { self == .phone || bigPhone != nil }
     fileprivate var bigPhone: BigPhone.Screen? {
         switch self {
         case .press: .press
         case .send: .send
-        case .edit: .edit
-        case .automation(let app), .automated(let app): .automation(app: app)
+        case .find: .find
+        case .automation, .automated: .automation
         default: nil
         }
     }
@@ -138,7 +138,7 @@ struct SetupScene: View {
         case laptop, laptopX, lid, code, shortcut
         case boxX, boxY, boxWidth, check
         case claudeX, claudeY, claudeCord, codexX, codexY, codexCord
-        case phoneY, bigPhone, bigScreen
+        case phoneY, bigPhone, bigScreen, phoneSwitch
         case macLine, phoneLine, menuBarLine, smallLid
     }
 
@@ -195,6 +195,7 @@ struct SetupScene: View {
             case .code, .shortcut: Spring(0, 220, 18)
             case .bigPhone: Spring(0, 120, 17)
             case .bigScreen: Spring(0, 170, 22)
+            case .phoneSwitch: Spring(0, 260, 17)
             case .check: Spring(0, 190, 15)
             case .claudeCord, .codexCord: Spring(0, 170, 18)
             case .macLine, .phoneLine, .menuBarLine: Spring(0, 230, 16)
@@ -233,8 +234,9 @@ struct SetupScene: View {
         case .phoneDone: [.x: 512, .y: 105, .size: 236, .tilt: -3, .left: 1, .right: 1, .laptop: 436, .lid: 1, .phoneY: 366,
                             .lookX: 0.8, .lookY: 0.8]
         case .addShortcut: [.x: 546, .y: 113, .size: 236, .tilt: 2, .laptop: 436, .laptopX: 546, .lid: 1, .code: 0, .shortcut: 1]
-        case .press, .send, .edit, .automation: [.x: 440, .y: 376, .size: 190, .tilt: -4, .bigPhone: 246]
-        case .automated: [.x: 440, .y: 368, .size: 190, .tilt: -2, .left: 1, .right: 1, .lookX: 1, .lookY: -0.4, .bigPhone: 246]
+        case .press, .send, .find: [.x: 440, .y: 376, .size: 190, .tilt: -4, .bigPhone: 246]
+        case .automation: [.x: 440, .y: 376, .size: 190, .tilt: -4, .bigPhone: 246, .phoneSwitch: 1]
+        case .automated: [.x: 440, .y: 368, .size: 190, .tilt: -2, .left: 1, .right: 1, .lookX: 1, .lookY: -0.4, .bigPhone: 246, .phoneSwitch: 1]
         case .phoneTaken: [.x: 506, .y: 268, .size: 300, .tilt: 2, .right: 1, .phoneY: 366, .lookX: 1, .lookY: 0.4]
         case .notConnected: agents(nil, nil).merging([.right: 0]) { $1 }
         case .ready: ready(LastPage.pillow(textScale))
@@ -294,6 +296,12 @@ struct SetupScene: View {
             // This has to be over before macOS asks, so it's quick and never swings past its place.
             change(.x, .y, .size, .tilt, .boxX, .boxWidth, .away, .squash) { ($0.stiffness, $0.damping) = (500, 44) }
             return change(.shut) { ($0.stiffness, $0.damping) = (900, 56) }
+        }
+
+        if new == .automation {
+            // It turns on once, a moment after it came.
+            change(.phoneSwitch) { ($0.x, $0.speed, $0.target) = (0, 0, 0) }
+            clock.after(1.1) { [weak self] in self?.change(.phoneSwitch) { $0.target = 1 } }
         }
 
         // The iPhone may start or stop working while the page is there. Then only its picture changes.
@@ -456,7 +464,7 @@ struct SetupScene: View {
 
         let touch = (now - sent) / 0.7, pressed = touch > 0 && touch < 0.35 ? 1 - 0.25 * sin(touch / 0.35 * .pi) : 1
         Phone.draw(in: c, y: self[.phoneY], star: 60 * pressed * (scene == .phone && !still ? 1 + 0.05 * sin(t * 3.2) : 1), turn: breath * 3)
-        BigPhone(y: self[.bigPhone], screen: bigScreen, old: oldScreen, arrived: self[.bigScreen], pressed: pressed).draw(in: c)
+        BigPhone(y: self[.bigPhone], screen: bigScreen, old: oldScreen, arrived: self[.bigScreen], pressed: pressed, isOn: self[.phoneSwitch]).draw(in: c)
         drawLastPage(in: c, ink)
         drawProgress(in: c, spark, ink)
         let wave = (now - sent) / 0.42
@@ -627,31 +635,32 @@ struct Phone {
 /// Wake Mac as Shortcuts shows it on the Mac, with the button to click. Around (0, 0) in the middle of the laptop's screen.
 enum AddSheet {
     static func draw(in c: GraphicsContext) {
-        c.tile("Wake Mac", y: -48, star: true)
+        c.tile("Wake Mac", y: -48)
         c.pill("Add Shortcut", y: 56, width: 176, size: 19)
     }
 }
 
 /// An iPhone as big as the window allows, with what to tap on it.
 struct BigPhone {
-    enum Screen: Equatable { case press, send, edit, automation(app: String) }
+    enum Screen: Equatable { case press, send, find, automation }
     var y: Double
     var screen: Screen, old: Screen
     /// 0 while the old screen is still there, 1 once the new one is.
     var arrived = 1.0
-    /// How big the star is while it's being pressed.
+    /// How big the star is while it's being pressed, or the switch when a star leaves it.
     var pressed = 1.0
+    /// The switch of the automation, from 0 to 1.
+    var isOn = 1.0
 
     static let x = 632.0, turn = 3.0
-    /// The switch's own arrow is blue on the iPhone too. It has to be found there.
-    private static let blue = Color(red: 0, green: 0x7a / 255.0, blue: 1)
 
     /// Where the thing that wakes the Mac is on it, in the window.
     static func star(on screen: Screen) -> CGPoint {
         switch screen {
         case .press: .init(x: x + 5, y: 144)
         case .send: .init(x: x - 2, y: 286)
-        case .edit, .automation: .init(x: x - 5, y: 352)
+        case .find: .init(x: x - 5, y: 342)
+        case .automation: .init(x: x + 51, y: 219)
         }
     }
 
@@ -672,7 +681,7 @@ struct BigPhone {
         switch screen {
         case .press:
             c.label("Shortcuts", 17, y: -128)
-            c.tile("Wake Mac", y: -74, star: true, scale: pressed)
+            c.tile("Wake Mac", y: -74, scale: pressed)
             c.badge(1, -62, -106)
             c.box(.init(x: -84, y: -14, width: 168, height: 148), radius: 24, fill: .white, edge: 5)
             c.faint(y: 16, width: 138)
@@ -686,47 +695,50 @@ struct BigPhone {
             c.at(34, 0).pill("Accept", y: -76, width: 84, size: 16)
             c.badge(1, 78, -96)
             c.box(.init(x: -84, y: -14, width: 168, height: 162), radius: 24, fill: .white, edge: 5)
-            c.tile("Wake Mac", y: 38, star: true, scale: pressed)
+            c.tile("Wake Mac", y: 38, scale: pressed)
             c.pill("Add Shortcut", y: 108, width: 138)
             c.badge(2, -78, 88)
-        case .edit:
-            c.label("Shortcuts", 17, y: -128)
-            c.tile("Wake Mac", y: -74, star: true)
-            c.badge(1, -62, -106)
-            c.box(.init(x: -84, y: -14, width: 168, height: 148), radius: 24, fill: .white, edge: 5)
-            c.pill("Edit", y: 20, width: 138)
-            c.faint(y: 62, width: 138)
-            c.faint(y: 104, width: 138)
-            c.badge(2, -78, 0)
-        case .automation(let app):
-            c.label("Automation is turned off", 12, y: -132, .black.opacity(0.6))
-            c.box(.init(x: -86, y: -118, width: 172, height: 60), radius: 18, fill: .white, edge: 5)
-            c.at(-22, 0).label("When Claude or", 13.5, y: -93)
-            c.at(-14, 0).label("ChatGPT is Opened", 13.5, y: -75)
-            let ring = c.at(66, -80)
-            ring.fill(.circle(0, 0, 12.5), with: .color(Self.blue))
-            ring.line(Path(svg: "M-2.5 -5L2.5 0L-2.5 5"), 3.6, .white)
-            c.badge(1, 80, -112)
-            c.box(.init(x: -86, y: -34, width: 172, height: 50), radius: 18, fill: .white, edge: 5)
-            c.at(-27, 0).label("Automation", 16, y: -3)
-            let knob = c.at(56, -9)
-            knob.box(.init(x: -22, y: -12, width: 44, height: 24), radius: 12, fill: Brand.pink, edge: 5)
-            knob.fill(.circle(10, 0, 12), with: .color(.black))
-            knob.fill(.circle(10, 0, 8), with: .color(.white))
-            c.badge(2, -80, -32)
-            c.tile(app, y: 98, star: false, scale: pressed)
-            c.badge(3, -62, 66)
+        case .find:
+            let back = c.at(-64, -116)
+            back.box(.init(x: -17, y: -17, width: 34, height: 34), radius: 17, fill: Brand.pink, edge: 5)
+            back.line(Path(svg: "M3.5 -7L-3.5 0L3.5 7"), 5, .black)
+            c.at(18, 0).label("All Shortcuts", 15, y: -110)
+            c.badge(1, -84, -138)
+            c.box(.init(x: -84, y: -60, width: 168, height: 148), radius: 24, fill: .white, edge: 5)
+            c.faint(y: -30, width: 138)
+            c.pill("Automation", y: 14, width: 138)
+            c.faint(y: 58, width: 138)
+            c.badge(2, -78, -6)
+        case .automation:
+            c.label("Automation", 17, y: -128)
+            c.box(.init(x: -88, y: -110, width: 176, height: 114), radius: 24, fill: .white, edge: 5)
+            c.label("When any of 2", 12.5, y: -77, .black.opacity(0.6), from: -74)
+            c.label("apps are opened", 12.5, y: -61, .black.opacity(0.6), from: -74)
+            c.label("Wake Mac", 17, y: -25, from: -74)
+            let knob = c.at(51, -31, scale: 1.2 * pressed), x = -10 + 20 * isOn
+            knob.box(.init(x: -22, y: -12, width: 44, height: 24), radius: 12, fill: isOn > 0.5 ? Brand.pink : .white, edge: 5)
+            knob.fill(.circle(x, 0, 12), with: .color(.black))
+            knob.fill(.circle(x, 0, 8), with: .color(.white))
+            // Other automations that the user may have.
+            for y in [52.0, 130] {
+                let c = c.at(0, y)
+                c.fill(Path(roundedRect: .init(x: -84, y: -34, width: 168, height: 68), cornerRadius: 22), with: .color(.black.opacity(0.06)))
+                c.fill(Path(roundedRect: .init(x: -68, y: -17, width: 74, height: 10), cornerRadius: 5), with: .color(.black.opacity(0.13)))
+                c.fill(Path(roundedRect: .init(x: -68, y: 6, width: 50, height: 10), cornerRadius: 5), with: .color(.black.opacity(0.13)))
+                c.fill(Path(roundedRect: .init(x: 29, y: -11, width: 42, height: 22), cornerRadius: 11), with: .color(.black.opacity(0.13)))
+                c.fill(.circle(40, 0, 8), with: .color(.white))
+            }
         }
     }
 }
 
 private extension GraphicsContext {
-    /// A shortcut or an app.
-    func tile(_ name: String, y: Double, star: Bool, scale: Double = 1) {
+    /// A shortcut.
+    func tile(_ name: String, y: Double, scale: Double = 1) {
         let c = at(0, y, scale: scale)
         c.box(.init(x: -56, y: -34, width: 112, height: 68), radius: 18, fill: Brand.pink, edge: 5)
-        if star { c.at(0, -9).drawStar(size: 32, fill: .white, line: 7) }
-        c.label(name, star ? 14 : 19, y: star ? 25 : 7)
+        c.at(0, -9).drawStar(size: 32, fill: .white, line: 7)
+        c.label(name, 14, y: 25)
     }
 
     /// A button to press.
@@ -750,10 +762,10 @@ private extension GraphicsContext {
 }
 
 extension GraphicsContext {
-    /// Centred on x 0, standing on `y`.
-    func label(_ text: String, _ size: Double, y: Double, _ color: Color = .black) {
+    /// Standing on `y`, centred on x 0 or beginning at `left`.
+    func label(_ text: String, _ size: Double, y: Double, _ color: Color = .black, from left: Double? = nil) {
         let text = resolve(Text(verbatim: text).font(.fat(size, 850)).tracking(NSFont.fatTracking(size)).foregroundStyle(color))
         let size = text.measure(in: .init(width: 1000, height: 100))
-        draw(text, at: .init(x: 0, y: y - text.firstBaseline(in: size)), anchor: .top)
+        draw(text, at: .init(x: left ?? 0, y: y - text.firstBaseline(in: size)), anchor: left == nil ? .top : .topLeading)
     }
 }
