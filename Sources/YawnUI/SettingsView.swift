@@ -262,7 +262,7 @@ struct SettingsView: View {
             await YawnPopUp.whileLookingAway(inWindow: seen, worked: { $0 }) { await controller.remove(); return controller.removal != .no }
             (asking, isRemoving) = (false, false)
             // The window may have been closed meanwhile.
-            if case .left = controller.removal { YawnWindows.showSettings(controller) }
+            if case .left = controller.removal, !YawnWindows.settingsAreOpen { YawnWindows.showSettings(controller) }
         }
     }
 }

@@ -1,0 +1,160 @@
+import AppKit
+
+// Bringing Yawn's windows to the front. `NSApp.activate()` is only a request, and macOS answers it later or not at all. Until
+// Yawn is the active app, `makeKeyAndOrderFront` may put a window behind the active app's. And after its password window macOS
+// gives the screen back to the app from before, sometimes only after Yawn has already asked. So for a moment the window is on
+// a higher level, where neither matters.
+
+/// What the user pressed lately, and whether that means they went somewhere else. Reading this needs no permission.
+enum Pressed {
+    /// Clicks, and keys like Command for switching apps.
+    static func since(_ start: Double) -> Bool {
+        let ago = ProcessInfo.processInfo.systemUptime - start
+        return [CGEventType.leftMouseDown, .rightMouseDown, .flagsChanged].contains {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < ago
+        }
+    }
+}
+
+@MainActor final class InFront {
+    private let window: NSWindow
+    private var settling: Task<Void, Never>?
+    /// The level to go back to. Beside another app it stays high.
+    var level = NSWindow.Level.normal
+
+    init(_ window: NSWindow) { self.window = window }
+
+    static let moment = 1.2
+
+    func bring() {
+        settling?.cancel()
+        let start = ProcessInfo.processInfo.systemUptime
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.level = .floating
+        window.orderFrontRegardless()
+        NSApp.activate()
+        window.makeKey()        // without ordering, which could put it behind the active app's window
+        settling = Task { [weak self] in
+            var asked = 0
+            while ProcessInfo.processInfo.systemUptime - start < Self.moment {
+                try? await Task.sleep(for: .seconds(0.1))
+                guard !Task.isCancelled, let self else { return }
+                if Pressed.since(start) { break }
+                asked += 1
+                if !NSApp.isActive, asked % 3 == 0 { NSApp.activate() } else if NSApp.isActive, !window.isKeyWindow, NSApp.keyWindow == nil { window.makeKey() }
+            }
+            self?.settle(start)
+        }
+    }
+
+    private func settle(_ start: Double) {
+        guard window.isVisible else { return window.level = level }
+        let other = ScreenWindow.all().first { $0.level == 0 && $0.pid != getpid() }
+        window.level = level
+        guard level == .normal else { return }
+        // Someone who went to another app in this moment wants to see that one.
+        if Pressed.since(start), !NSApp.isActive, let other { window.order(.below, relativeTo: other.number) } else { window.orderFrontRegardless() }
+    }
+}
+
+/// The windows on the screen, the front one first. macOS only asks the user about screen recording when a program wants
+/// their titles or their pictures. This reads neither.
+struct ScreenWindow: Equatable {
+    var number: Int, pid: pid_t, frame: CGRect, level: Int
+
+    @MainActor static func all() -> [ScreenWindow] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let height = NSScreen.screens.first?.frame.height ?? 0
+        return list.compactMap { .init($0, mainHeight: height) }
+    }
+
+    init?(_ info: [String: Any], mainHeight: Double) {
+        guard let number = info[kCGWindowNumber as String] as? Int, let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+              let level = info[kCGWindowLayer as String] as? Int, let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds), info[kCGWindowAlpha as String] as? Double != 0 else { return nil }
+        self.init(number: number, pid: pid, frame: Self.flipped(frame, mainHeight: mainHeight), level: level)
+    }
+
+    init(number: Int, pid: pid_t, frame: CGRect, level: Int = 0) { self.number = number; self.pid = pid; self.frame = frame; self.level = level }
+
+    /// The one of `app` that the user has to do something in. Tooltips and other small ones don't count.
+    static func front(of app: pid_t, in all: [ScreenWindow]) -> CGRect? {
+        all.first { $0.pid == app && $0.level == 0 && $0.frame.width >= 200 && $0.frame.height >= 120 }?.frame
+    }
+
+    /// Whether nothing of another app lies on it.
+    static func isInFront(_ number: Int, in all: [ScreenWindow]) -> Bool {
+        guard let place = all.firstIndex(where: { $0.number == number }) else { return false }
+        return !all[..<place].contains { $0.level == 0 && $0.pid != all[place].pid && $0.frame.intersects(all[place].frame) }
+    }
+
+    /// CoreGraphics counts down from the top of the main screen.
+    static func flipped(_ frame: CGRect, mainHeight: Double) -> CGRect {
+        .init(x: frame.minX, y: mainHeight - frame.maxY, width: frame.width, height: frame.height)
+    }
+}
+
+/// Around macOS's password window. Whatever of Yawn was in front before is in front again after it, however it ended.
+@MainActor enum AroundPassword {
+    /// Call this right before macOS asks, and what it returns right after.
+    static func begin(_ windows: [HostWindow]) -> () -> Void {
+        let all = ScreenWindow.all()
+        let inFront = windows.filter { $0.window.isVisible && ScreenWindow.isInFront($0.window.windowNumber, in: all) }
+            .sorted { a, b in place(a, all) > place(b, all) }       // the front one comes last, and gets the keyboard
+        let watch = PasswordWatch()
+        watch.start()
+        return {
+            let left = watch.stop()
+            // The click may have been on Yawn itself.
+            if left, NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() { return }
+            for window in inFront where window.window.isVisible { window.front.bring() }
+        }
+    }
+
+    private static func place(_ window: HostWindow, _ all: [ScreenWindow]) -> Int { all.firstIndex { $0.number == window.window.windowNumber } ?? .max }
+}
+
+/// Yawn itself stands still while the password window is open, and goes on doing so until its helper is installed. The user
+/// may go on in another app meanwhile. So this looks, on a thread of its own, when the window went away, and whether
+/// there was a click after it.
+final class PasswordWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ended = false, wasOpen = false
+    private var closedAt: Double?
+    private let isOpen: @Sendable () -> Bool, now: @Sendable () -> Double, pressed: @Sendable (Double) -> Bool
+
+    init(isOpen: @escaping @Sendable () -> Bool = PasswordWatch.isOnScreen,
+         now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
+         pressed: @escaping @Sendable (Double) -> Bool = { Pressed.since($0) }) {
+        self.isOpen = isOpen; self.now = now; self.pressed = pressed
+    }
+
+    func start() {
+        Thread.detachNewThread { [self] in
+            while look() { Thread.sleep(forTimeInterval: 0.25) }
+        }
+    }
+
+    /// False once nobody wants to know any more.
+    func look() -> Bool {
+        let open = isOpen()
+        return lock.withLock {
+            if ended { return false }
+            if open { (wasOpen, closedAt) = (true, nil) } else if wasOpen, closedAt == nil { closedAt = now() }
+            return true
+        }
+    }
+
+    /// Whether the user went on somewhere else after the password. If the window was never seen, nobody knows, so no.
+    func stop() -> Bool {
+        let closed = lock.withLock { ended = true; return closedAt }
+        // The click on its button is a little older than the end of the window.
+        return closed.map { pressed($0) } ?? false
+    }
+
+    /// These two draw macOS's password windows. The names of programs, unlike the titles of windows, need no permission.
+    static let isOnScreen: @Sendable () -> Bool = {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { ["SecurityAgent", "coreautha"].contains($0[kCGWindowOwnerName as String] as? String) }
+    }
+}

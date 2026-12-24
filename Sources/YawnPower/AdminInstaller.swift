@@ -47,6 +47,7 @@ protocol AdminRunning: Sendable {
 /// macOS's own admin password window. The password goes to macOS and never to Yawn.
 struct PasswordWindow: AdminRunning {
     @MainActor private(set) static var isOpen = false
+    @MainActor static var around: (() -> () -> Void)?
 
     /// AppleScript only works on the main thread, so Yawn's own windows pause while the password window is open.
     @MainActor func run(_ script: String, explaining: String) async throws {
@@ -59,8 +60,9 @@ struct PasswordWindow: AdminRunning {
 
     @MainActor static func execute(_ source: String) throws {
         var problem: NSDictionary?
+        let after = around?()
         isOpen = true
-        defer { isOpen = false }
+        defer { isOpen = false; after?() }
         withoutEnvironment { _ = NSAppleScript(source: source)?.executeAndReturnError(&problem) }
         guard let problem else { return }
         throw Self.error(for: problem[NSAppleScript.errorNumber] as? Int ?? -1)
@@ -101,6 +103,8 @@ struct PasswordWindow: AdminRunning {
 extension HelperSleepBlocker {
     /// macOS is asking for the password, and until that ends, nothing else gets its turn on the main thread.
     @MainActor public static var isAskingForPassword: Bool { PasswordWindow.isOpen }
+    /// Called right before macOS asks, whoever wanted that. What it returns is called right after.
+    @MainActor public static func aroundPassword(_ work: @escaping () -> () -> Void) { PasswordWindow.around = work }
 }
 
 /// Everything that runs as root while installing or removing. All of it is fixed text from Yawn's signed code: the one

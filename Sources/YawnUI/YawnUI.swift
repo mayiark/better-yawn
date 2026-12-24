@@ -46,6 +46,9 @@ public struct YawnKeys: Scene {
     private static var setup: HostWindow?
     private static var settings: HostWindow?
 
+    /// Call this right before macOS asks for the password, and what it returns right after.
+    public static func aroundPassword() -> () -> Void { AroundPassword.begin([setup, settings].compactMap { $0 }) }
+
     /// `only` leaves the other agents as they are.
     public static func showSetup(_ controller: any YawnControlling, only: [AgentKind]? = nil) { showSetup(controller, phoneAgain: false, only: only) }
 
@@ -63,7 +66,7 @@ public struct YawnKeys: Scene {
             }
             // Steps happen in other windows, macOS's own or ChatGPT's. After each one, setup is in front again.
             window.window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-            flow.cameBack = { [weak window] in window?.comeBack() }
+            flow.cameBack = { [weak window] in window?.show() }
             flow.whileLookingAway = { await YawnPopUp.whileLookingAway(inWindow: $0, for: $1, worked: { $0 }, $2) }
             flow.end = { [weak window] in window?.window.close() }
             window.onClose = { flow.close(); setup = nil }
@@ -99,6 +102,8 @@ public struct YawnKeys: Scene {
         }
     }
 
+    static var settingsAreOpen: Bool { settings != nil }
+
     public static func showSettings(_ controller: any YawnControlling) {
         if settings == nil {
             let window = HostWindow(title: "Yawn Settings") { _ in SettingsView(controller: controller) }
@@ -115,10 +120,12 @@ public struct YawnKeys: Scene {
 
     let window: NSWindow
     let sight = Sight()
+    let front: InFront
     var onClose: () -> Void = {}
 
     init<Content: View>(title: String, @ViewBuilder content: (@escaping () -> Void) -> Content) {
         window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: true)
+        front = InFront(window)
         super.init()
         window.title = title
         window.isReleasedWhenClosed = false
@@ -137,14 +144,7 @@ public struct YawnKeys: Scene {
 
     func show() {
         if !window.isVisible, !window.isMiniaturized { center() }
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    /// In front of the app being used right now, which `show` alone can't do.
-    func comeBack() {
-        window.orderFrontRegardless()
-        show()
+        front.bring()
     }
 
     /// In the very middle. `NSWindow.center` puts it higher.

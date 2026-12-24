@@ -246,10 +246,8 @@ import YawnCore
                 update()
             case .failed(let text):
                 page = .password
-                cameBack()
                 announce(text.isEmpty ? Self.failed : text)
             default:            // the user pressed Cancel
-                cameBack()
                 skip()
             }
         }
@@ -541,7 +539,7 @@ import YawnCore
 
     private func finish(_ words: String, after least: Duration = .zero) {
         movesOn = true
-        cameBack()
+        if page != .password { cameBack() }     // after macOS's window that already happened, see `AroundPassword`
         announce(words)
         let page = page
         if least == .zero { stars.insert(page) }

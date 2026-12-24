@@ -34,7 +34,7 @@ import YawnCore
         #expect(flow.looksAway && fake.ran.isEmpty, "it looks away first")
         try await wait("finishes") { flow.page == .finish }
         #expect(fake.ran.count == 4 && Set(fake.ran) == Set(SetupStep.allCases))
-        #expect(cameBack == 4, "once after every step, and after the automation")
+        #expect(cameBack == 3, "once after every step in another app, and after the automation. After the password it happens where macOS is asked")
         #expect(flow.stars == [.password, .agents, .phone])
         #expect(fake.finished)
     }
