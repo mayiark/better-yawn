@@ -348,6 +348,7 @@ struct SetupView: View {
             switch flow.phone {
             case .works: flow.remoteStart?.words ?? "Your iPhone can wake \(mac)"
             case .unsure: "Your iPhone might not wake \(mac)"
+            case .later where flow.controller.phoneTrouble == .vpnOrCable: "Your iPhone can’t wake \(mac)\nover a VPN or network cable"
             case .later: "Your iPhone can’t wake \(mac) right now"
             case .notYet, nil: "Your iPhone can’t wake \(mac) yet"
             }
