@@ -18,9 +18,11 @@ import YawnCore
         case again
         /// On this Mac, in Shortcuts.
         case add
-        /// Instead of `add`, if that doesn't reach the iPhone.
+        /// Instead of `add`, if macOS can't make or send Wake Mac.
         case code
         case press
+        /// If iCloud doesn't bring it to the iPhone. The user clicks it in macOS's AirDrop window.
+        case send
         /// Only if the iPhone doesn't open the page with the switch by itself.
         case edit
         case automate
@@ -42,6 +44,8 @@ import YawnCore
         var tries = 6
         /// Someone who closed the window in Shortcuts can open it again after this.
         var reopen = Duration.seconds(10)
+        /// Without a press after this, the button that sends Wake Mac again gets bigger.
+        var offer = Duration.seconds(20)
         /// It can take a minute until Wake Mac is on the iPhone.
         var listen = Duration.seconds(60)
         /// For this long after it was made, Wake Mac opens its own page after a press. See `until` in iphone/make-shortcuts.py.
@@ -60,6 +64,8 @@ import YawnCore
     private(set) var isSlow = false
     /// Wake Mac comes with the code. It reads its key from iCloud Drive, and doesn't open its own page.
     private(set) var usesCode = false
+    /// How AirDrop ended in this visit, if the user needed it.
+    private(set) var airDrop: PhoneSending?
     /// The user has already opened it a second time.
     private var openedAgain = false
     /// When this visit made the shortcut that was opened last.
@@ -80,7 +86,11 @@ import YawnCore
     /// Closes the window. Only for `isPhoneAgain`, which has no last page.
     @ObservationIgnored var end: () -> Void = {}
     /// The step goes on in another app, and the window stands small beside it.
-    enum Elsewhere { case shortcuts, agent, browser }
+    enum Elsewhere {
+        case shortcuts, agent, browser
+        /// In macOS's window for AirDrop, which belongs to Yawn itself.
+        case airDrop
+    }
     private(set) var sentTo: Elsewhere?
     /// Told about changes that VoiceOver should read out.
     @ObservationIgnored var announce: (String) -> Void = { _ in }
@@ -103,6 +113,7 @@ import YawnCore
     /// There was no agent, and the one that turns up gets a few tries before setup says that it didn't work.
     private var searches = false
     @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private var closed = false
     /// The last problem or request that VoiceOver read out.
     @ObservationIgnored private var said: String?
@@ -192,11 +203,15 @@ import YawnCore
     var help: String? {
         guard isSlow, !movesOn else { return nil }
         return switch phonePart {
-        case .press: controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : usesCode ? PhoneWords.nothing : nil
+        case .press: controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : usesCode ? PhoneWords.nothing : airDrop != nil ? PhoneWords.needs : nil
+        case .send: PhoneWords.needs
         case .edit, .automate: PhoneWords.noSwitch
         case .again, .add, .code: nil
         }
     }
+
+    /// Wake Mac may not be on the iPhone. The button is there from the start, because nobody can know how long iCloud takes.
+    var canSend: Bool { phonePart == .press && !usesCode }
 
     /// The app to open on the iPhone. Someone who only has Codex uses it in ChatGPT.
     var phoneApp: String { controller.steps[.claude] == .notNeeded && controller.steps[.codex] != .notNeeded ? "ChatGPT" : "Claude" }
@@ -206,6 +221,7 @@ import YawnCore
         switch phonePart {
         case .add: if case .open(let mayReplace) = controller.phoneShortcut { mayReplace || openedAgain } else { false }
         case .code, .edit: true
+        case .send: isSlow      // macOS says when it's sent, but maybe not on every Mac
         case .again, .press, .automate: false
         }
     }
@@ -305,6 +321,7 @@ import YawnCore
         switch phonePart {
         case .add: controller.shortcutWasAdded()
         case .code: show(.press)
+        case .send: sent(.sent)
         case .edit: show(.automate)
         case .again, .press, .automate: break
         }
@@ -319,7 +336,31 @@ import YawnCore
         run()
     }
 
-    /// The backup, also to show the code again.
+    /// The backup if iCloud is slow or off: the same Wake Mac with AirDrop. A second one on the iPhone does no harm.
+    func sendShortcut() {
+        guard page == .phone, phonePart == .press, !usesCode, !movesOn else { return }
+        show(.send)
+        sentTo = .airDrop
+        sending = Task { [weak self, pace, controller] in
+            // This window gets out of the way first, and there is a moment to read it.
+            try? await Task.sleep(for: pace.look)
+            guard !Task.isCancelled else { return }
+            let before = self?.madeAt
+            self?.madeAt = Date()
+            let end = await controller.sendShortcut()
+            guard !Task.isCancelled, let self, phonePart == .send, !movesOn else { return }
+            if end == .closed { madeAt = before }
+            cameBack()
+            if end == .notPossible { showCode() } else { sent(end) }
+        }
+    }
+
+    private func sent(_ end: PhoneSending) {
+        airDrop = end
+        show(.press)
+    }
+
+    /// The backup without AirDrop, also to show the code again.
     func showCode() {
         guard page == .phone, !movesOn else { return }
         usesCode = true
@@ -329,15 +370,17 @@ import YawnCore
 
     private func show(_ part: PhonePart, after news: String? = nil) {
         listening?.cancel()
+        if part != .send { sending?.cancel() }
         phonePart = part
-        if part != .add { sentTo = nil }
-        isSlow = false
-        announce((news.map { $0 + ". " } ?? "") + PhoneWords.all(part, phoneApp))
-        listening = Task { [weak self, pace] in
-            try? await Task.sleep(for: part == .add ? pace.reopen : pace.listen)
+        if part != .add, part != .send { sentTo = nil }
+        isSlow = part == .press && airDrop == .closed       // the iPhone wasn't there, so this says why at once
+        announce([news, PhoneWords.all(part, phoneApp), help].compactMap { $0 }.joined(separator: ". "))
+        guard !isSlow else { return }
+        listening = Task { [weak self, pace, usesCode, airDrop] in
+            try? await Task.sleep(for: part == .add ? pace.reopen : part == .press && !usesCode && airDrop == nil ? pace.offer : pace.listen)
             guard let self, !Task.isCancelled, page == .phone, !movesOn, problem == nil else { return }
             isSlow = true
-            if let help { announce(help) } else if part == .press { announce(PhoneWords.notThere) }
+            if let help { announce(help) }
         }
     }
 
@@ -449,7 +492,7 @@ import YawnCore
         entered = .now
         if page == .finish { controller.finishSetup() }
         if page == .phone {
-            (usesCode, phoneBegan, openedAgain, madeAt) = (false, false, false, nil)
+            (usesCode, phoneBegan, openedAgain, madeAt, airDrop) = (false, false, false, nil, nil)
             // Added in an earlier visit, only the press is missing.
             if mayMakeNewKey { phonePart = .again } else { show(controller.phoneShortcut == .added && !isDone(.phone) ? .press : .add) }
         }
@@ -462,6 +505,7 @@ import YawnCore
         asking?.cancel()
         asking = nil
         listening?.cancel()
+        sending?.cancel()
         sentTo = nil
         isSlow = false
         looksAway = false
@@ -589,6 +633,7 @@ import YawnCore
 
     private func finish(_ words: String, after least: Duration = .zero) {
         movesOn = true
+        sending?.cancel()
         sentTo = nil
         if page != .password { cameBack() }     // after macOS's window that already happened, see `AroundPassword`
         announce(words)
@@ -611,8 +656,9 @@ import YawnCore
     #if DEBUG
     /// Shows a moment without running anything.
     func showForPicture(looksAway: Bool = false, movesOn: Bool = false, stars: Set<Page> = [], part: PhonePart = .add, isSlow: Bool = false,
-                        usesCode: Bool = false, newKey: NewKey = .none, sentTo: Elsewhere? = nil) {
+                        usesCode: Bool = false, airDrop: PhoneSending? = nil, newKey: NewKey = .none, sentTo: Elsewhere? = nil) {
         self.sentTo = sentTo
+        self.airDrop = airDrop
         self.newKey = newKey
         phonePart = part
         self.isSlow = isSlow

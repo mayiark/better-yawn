@@ -88,12 +88,14 @@ import YawnCore
             let fake = FakeController(steps: steps)
             if mayReplace { fake.phoneShortcut = .open(mayReplace: true) }
             let flow = SetupFlow(controller: fake, page: page)
-            flow.showForPicture(isSlow: isSlow, sentTo: sentTo)
+            flow.showForPicture(part: sentTo == .airDrop ? .send : .add, isSlow: isSlow, sentTo: sentTo)
             return flow
         }
         return [
             ("shortcuts", flow(.shortcuts, .phone, [:])),
             ("shortcuts-slow", flow(.shortcuts, .phone, [:], isSlow: true, mayReplace: true)),
+            ("airdrop", flow(.airDrop, .phone, [:])),
+            ("airdrop-slow", flow(.airDrop, .phone, [:], isSlow: true)),
             ("chatgpt", flow(.agent, .agents, [.codex: .needsYou("In ChatGPT’s settings, choose Hooks, then Yawn, and click “Trust all”.")])),
             ("terminal", flow(.agent, .agents, [.codex: .needsYou("Run codex in Terminal and choose “Trust all and continue”. If it counts more than 9, some aren’t from Yawn.")])),
             ("browser", flow(.browser, .agents, [.claude: .notNeeded, .codex: .notNeeded])),
@@ -143,6 +145,37 @@ import YawnCore
         try await wait { flow.phonePart == .press }
         #expect(flow.sentTo == nil)
         flow.close()
+    }
+
+    /// While macOS's AirDrop window is open, setup is small. It is big again however that ends.
+    @Test(arguments: [PhoneSending.sent, .closed, .notPossible]) func smallWhileAirDropIsOpen(end: PhoneSending) async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
+        fake.delay = .milliseconds(1)
+        fake.results = [.phone: [.needsYou("")]]
+        (fake.phoneShortcut, fake.shortcuts, fake.sendings) = (.added, [.added], [end])
+        var pace = quick
+        pace.look = .milliseconds(100)
+        let flow = SetupFlow(controller: fake, pace: pace)
+        var cameBack = 0
+        flow.cameBack = { cameBack += 1 }
+        flow.start()
+        try await wait { flow.phonePart == .press }
+        #expect(flow.sentTo == nil)
+        flow.sendShortcut()
+        #expect(flow.sentTo == .airDrop && fake.sent == 0, "out of the way before the other window is there")
+        try await wait { flow.phonePart == (end == .notPossible ? .code : .press) }
+        #expect(flow.sentTo == nil && cameBack == 1)
+        flow.close()
+    }
+
+    @Test func itFindsTheWindowForAirDrop() {
+        func window(_ number: Int, _ pid: pid_t = 1, _ width: Double = 440, level: Int = 0) -> ScreenWindow {
+            .init(number: number, pid: pid, frame: .init(x: Double(number), y: 0, width: width, height: 420), level: level)
+        }
+        // The menu bar's icon, its menu, another app, a small one, setup itself.
+        let others = [window(1, 1, 30, level: 25), window(2, level: 25), window(3, 2), window(4, 1, 100), window(5)]
+        #expect(ScreenWindow.airDrop(in: others, except: [5], of: 1) == nil)
+        for level in [0, 3, 8] { #expect(ScreenWindow.airDrop(in: others + [window(6, level: level)], except: [5], of: 1)?.minX == 6) }
     }
 
     @Test func theCodeNeedsTheBigWindow() async throws {
@@ -209,6 +242,8 @@ import YawnCore
             ("2 13 inch, big Shortcuts window", Self.laptop, "shortcuts", "Shortcuts", middle(1100, 720, Self.laptop)),
             ("3 13 inch, largest text", Self.largestText, "shortcuts", "Shortcuts", middle(560, 500, Self.largestText)),
             ("4 big screen", Self.big, "shortcuts", "Shortcuts", middle(560, 560, Self.big)),
+            ("6 13 inch, AirDrop", Self.laptop, "airdrop", "AirDrop", middle(440, 420, Self.laptop)),
+            ("7 13 inch, AirDrop, largest text", Self.largestText, "airdrop", "AirDrop", middle(440, 420, Self.largestText)),
             ("5 13 inch, ChatGPT", Self.laptop, "chatgpt", "ChatGPT", middle(1000, 720, Self.laptop)),
         ]
         for (name, screen, flow, app, window) in scenes {
@@ -226,6 +261,7 @@ import YawnCore
                         .background(Color.blue, in: .rect(cornerRadius: 8)).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 24) }
                 }
                 .frame(width: window.width, height: window.height).clipShape(.rect(cornerRadius: 12)).offset(x: top(window).x, y: top(window).y)
+                .zIndex(app == "AirDrop" ? 1 : 0)      // it opens later, and Yawn isn't above everything then
                 small.clipShape(.rect(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(.black.opacity(0.25)))
                     .offset(x: top(place).x, y: top(place).y)
             }

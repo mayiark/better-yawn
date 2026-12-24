@@ -24,10 +24,12 @@ import YawnCore
     /// How each `sendShortcut` ends. With none left, macOS's window stays open until the user leaves the page.
     var sendings: [PhoneSending] = []
     private(set) var sent = 0
+    private(set) var sendingsEnded = 0
     func sendShortcut() async -> PhoneSending {
         sent += 1
         if !sendings.isEmpty { return sendings.removeFirst() }
         try? await Task.sleep(for: .seconds(3600))
+        sendingsEnded += 1
         return .closed
     }
     func useCodeForPhone() { usedCode += 1; shortcuts = [.code] }

@@ -82,6 +82,12 @@ struct ScreenWindow: Equatable {
         all.first { $0.pid == app && $0.level == 0 && $0.frame.width >= 200 && $0.frame.height >= 120 }?.frame
     }
 
+    /// macOS shows AirDrop in a window of the app that sends. It has no name here, but it is the only new big one, and not
+    /// as high as a menu.
+    static func airDrop(in all: [ScreenWindow], except old: Set<Int>, of app: pid_t = getpid()) -> CGRect? {
+        all.first { $0.pid == app && !old.contains($0.number) && $0.level < CGWindowLevelForKey(.mainMenuWindow) && $0.frame.width >= 200 && $0.frame.height >= 120 }?.frame
+    }
+
     /// Whether nothing of another app lies on it.
     static func isInFront(_ number: Int, in all: [ScreenWindow]) -> Bool {
         guard let place = all.firstIndex(where: { $0.number == number }) else { return false }

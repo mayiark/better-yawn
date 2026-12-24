@@ -64,6 +64,8 @@ enum Beside {
     private let flow: SetupFlow
     private var size = CGSize.zero
     private var app: pid_t?
+    /// The windows that were there before macOS's one for AirDrop.
+    private var old: Set<Int> = []
     private var isBeside = false
     private var looking: Task<Void, Never>?
     /// Where it was put last. If it is somewhere else, the user has moved it, and then it stays there.
@@ -117,8 +119,11 @@ enum Beside {
         let window = host.window
         before = window.collectionBehavior
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
-        host.front.level = .floating
-        window.level = .floating
+        // AirDrop's window is one of Yawn's too, so no other app gets between them. It opens later, and stays on top.
+        let isAirDrop = flow.sentTo == .airDrop
+        if isAirDrop { old = Set(ScreenWindow.all().map(\.number)) }
+        host.front.level = isAirDrop ? .normal : .floating
+        window.level = host.front.level
         window.orderFrontRegardless()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(opened), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         place()
@@ -144,7 +149,7 @@ enum Beside {
 
     /// The first app that comes to the front is the one the user was sent to. For Shortcuts the name is known.
     @objc private func opened(_ notification: Notification) {
-        guard app == nil, flow.sentTo != .shortcuts, let new = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        guard app == nil, flow.sentTo == .agent || flow.sentTo == .browser, let new = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               new.processIdentifier != getpid() else { return }
         app = new.processIdentifier
         place()
@@ -156,7 +161,8 @@ enum Beside {
         if isMovedByUser { return }
         if flow.sentTo == .shortcuts { app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.shortcuts").first?.processIdentifier }
         let now = put ?? window.frame
-        if let app, let other = ScreenWindow.front(of: app, in: ScreenWindow.all()),
+        let other = flow.sentTo == .airDrop ? ScreenWindow.airDrop(in: ScreenWindow.all(), except: old) : app.flatMap { ScreenWindow.front(of: $0, in: ScreenWindow.all()) }
+        if let other,
            let new = Beside.place(size, beside: other, from: now, on: NSScreen.screens.map(Beside.Screen.init)) {
             go(to: new)
         } else if put == nil || put?.size != size, let room = (window.screen ?? NSScreen.main)?.visibleFrame {
@@ -235,16 +241,19 @@ struct SmallSetup: View {
         VStack(alignment: .leading, spacing: 0) {
             Lines(words.title, 25, 900, line: 28, tracking: -0.3, width: Self.width - 2 * Self.side, most: 1.3)
                 .accessibilityAddTraits(.isHeader).accessibilityFocused($titleFocused)
-            if let text = words.text { Lines(text, 15, 600, line: 20, width: Self.width - 2 * Self.side, most: 1.3).padding(.top, 8) }
+            if let text = words.text {
+                // The iPhone's picture leaves less room.
+                Lines(text, isAirDrop ? 14 : 15, 600, line: isAirDrop ? 18 : 20, width: Self.width - 2 * Self.side, most: isAirDrop ? 1.12 : 1.3).padding(.top, 8)
+            }
             drawing
             HStack(spacing: 14) {
-                if isAdding, flow.hasNext { Button("Next") { flow.next() }.buttonStyle(FatButton(height: 40, side: 18, size: 15)).fixedSize() }
+                if hasNext { Button("Next") { flow.next() }.buttonStyle(FatButton(height: 40, side: 18, size: 15)).fixedSize() }
                 if isAdding, flow.isSlow, !flow.movesOn { Button(PhoneWords.openAgain, action: flow.addShortcut).buttonStyle(QuietButton(size: 14)).fixedSize() }
                 Button(flow.isPhoneAgain ? "Close" : "Not now") { flow.skip() }.buttonStyle(QuietButton(size: 14)).fixedSize()
             }
             .environment(\.textScale, 1)        // three of them have to fit
             .frame(height: 42, alignment: .leading)
-            .padding(.leading, isAdding && flow.hasNext ? 0 : -4)
+            .padding(.leading, hasNext ? 0 : -4)
         }
         .padding(EdgeInsets(top: 40, leading: Self.side, bottom: 14, trailing: Self.side))
         .frame(width: Self.width, alignment: .leading)
@@ -255,10 +264,13 @@ struct SmallSetup: View {
     }
 
     private var isAdding: Bool { flow.sentTo == .shortcuts }
+    private var isAirDrop: Bool { flow.sentTo == .airDrop }
+    private var hasNext: Bool { flow.phonePart == (isAdding ? .add : .send) && flow.hasNext }
 
     private var words: (title: String, text: String?) {
         switch flow.sentTo {
         case .shortcuts, nil: (PhoneWords.long(.add, flow.phoneApp), nil)
+        case .airDrop: (PhoneWords.long(.send, flow.phoneApp), flow.help)
         case .agent: ("Approve Yawn", flow.request)
         case .browser: ("Install Claude Code or Codex", "Setup continues as soon as it’s installed.")
         }
@@ -268,6 +280,7 @@ struct SmallSetup: View {
     private var picture: (SetupPicture, part: CGRect)? {
         switch flow.sentTo {
         case .shortcuts, nil: (.addShortcut, .init(x: 352, y: 0, width: 388, height: 492))
+        case .airDrop: (.send, .init(x: 338, y: 36, width: 422, height: 424))
         case .agent, .browser: nil
         }
     }

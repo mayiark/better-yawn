@@ -1139,7 +1139,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
-    /// "It's not on my iPhone". The next visit begins with its own again.
+    /// Without AirDrop. The next visit begins with its own again.
     @Test func theCodeOnlyComesOnce() async {
         let (w, phone, own) = await withOwn()
         phone.isFree = true

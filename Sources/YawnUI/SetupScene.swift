@@ -16,7 +16,7 @@ enum SetupPicture: Hashable {
     /// What to click in Shortcuts on this Mac.
     case addShortcut
     /// What to tap on the iPhone. `app` is the one to open there.
-    case press, edit, automation(app: String), automated(app: String)
+    case press, send, edit, automation(app: String), automated(app: String)
     /// The iPhone button belongs to another Mac.
     case phoneTaken
     /// Yawn may keep the Mac awake, but no agent is connected.
@@ -32,6 +32,7 @@ enum SetupPicture: Hashable {
     fileprivate var bigPhone: BigPhone.Screen? {
         switch self {
         case .press: .press
+        case .send: .send
         case .edit: .edit
         case .automation(let app), .automated(let app): .automation(app: app)
         default: nil
@@ -232,7 +233,7 @@ struct SetupScene: View {
         case .phoneDone: [.x: 512, .y: 105, .size: 236, .tilt: -3, .left: 1, .right: 1, .laptop: 436, .lid: 1, .phoneY: 366,
                             .lookX: 0.8, .lookY: 0.8]
         case .addShortcut: [.x: 546, .y: 113, .size: 236, .tilt: 2, .laptop: 436, .laptopX: 546, .lid: 1, .code: 0, .shortcut: 1]
-        case .press, .edit, .automation: [.x: 440, .y: 376, .size: 190, .tilt: -4, .bigPhone: 246]
+        case .press, .send, .edit, .automation: [.x: 440, .y: 376, .size: 190, .tilt: -4, .bigPhone: 246]
         case .automated: [.x: 440, .y: 368, .size: 190, .tilt: -2, .left: 1, .right: 1, .lookX: 1, .lookY: -0.4, .bigPhone: 246]
         case .phoneTaken: [.x: 506, .y: 268, .size: 300, .tilt: 2, .right: 1, .phoneY: 366, .lookX: 1, .lookY: 0.4]
         case .notConnected: agents(nil, nil).merging([.right: 0]) { $1 }
@@ -633,7 +634,7 @@ enum AddSheet {
 
 /// An iPhone as big as the window allows, with what to tap on it.
 struct BigPhone {
-    enum Screen: Equatable { case press, edit, automation(app: String) }
+    enum Screen: Equatable { case press, send, edit, automation(app: String) }
     var y: Double
     var screen: Screen, old: Screen
     /// 0 while the old screen is still there, 1 once the new one is.
@@ -646,7 +647,13 @@ struct BigPhone {
     private static let blue = Color(red: 0, green: 0x7a / 255.0, blue: 1)
 
     /// Where the thing that wakes the Mac is on it, in the window.
-    static func star(on screen: Screen) -> CGPoint { screen == .press ? .init(x: x + 5, y: 144) : .init(x: x - 5, y: 352) }
+    static func star(on screen: Screen) -> CGPoint {
+        switch screen {
+        case .press: .init(x: x + 5, y: 144)
+        case .send: .init(x: x - 2, y: 286)
+        case .edit, .automation: .init(x: x - 5, y: 352)
+        }
+    }
 
     func draw(in context: GraphicsContext) {
         guard y < 720 else { return }
@@ -672,6 +679,16 @@ struct BigPhone {
             c.pill("Always Allow", y: 60, width: 138)
             c.faint(y: 104, width: 138)
             c.badge(2, -78, 40)
+        case .send:
+            c.box(.init(x: -84, y: -146, width: 168, height: 104), radius: 24, fill: .white, edge: 5)
+            c.label("AirDrop", 17, y: -116)
+            c.at(-39, 0).faint(y: -76, width: 62)
+            c.at(34, 0).pill("Accept", y: -76, width: 84, size: 16)
+            c.badge(1, 78, -96)
+            c.box(.init(x: -84, y: -14, width: 168, height: 162), radius: 24, fill: .white, edge: 5)
+            c.tile("Wake Mac", y: 38, star: true, scale: pressed)
+            c.pill("Add Shortcut", y: 108, width: 138)
+            c.badge(2, -78, 88)
         case .edit:
             c.label("Shortcuts", 17, y: -128)
             c.tile("Wake Mac", y: -74, star: true)

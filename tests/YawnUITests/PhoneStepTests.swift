@@ -8,7 +8,7 @@ import YawnCore
 @MainActor struct PhoneStepTests {
     private let quick = SetupFlow.Pace(lookAway: .zero, look: .zero, done: .milliseconds(20), search: .milliseconds(10), reopen: .seconds(60), listen: .seconds(60))
     /// Every part soon takes long.
-    private var slow: SetupFlow.Pace { var pace = quick; (pace.reopen, pace.listen) = (.milliseconds(30), .milliseconds(30)); return pace }
+    private var slow: SetupFlow.Pace { var pace = quick; (pace.reopen, pace.offer, pace.listen) = (.milliseconds(30), .milliseconds(30), .milliseconds(30)); return pace }
 
     private func start(_ pace: SetupFlow.Pace? = nil, _ change: (FakeController) -> Void = { _ in }) async throws -> (SetupFlow, FakeController) {
         let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
@@ -76,6 +76,10 @@ import YawnCore
         let (flow, fake) = try await start()
         switch part {
         case .press: fake.shortcutWasAdded()
+        case .send:
+            fake.shortcutWasAdded()
+            try await wait { flow.phonePart == .press }
+            flow.sendShortcut()
         case .code:
             flow.showCode()
             try await wait { fake.ran.count == 2 && fake.steps[.phone] == .needsYou("") }
@@ -126,21 +130,90 @@ import YawnCore
         flow.close()
     }
 
-    @Test func withoutAPressTheCodeIsTheBackup() async throws {
-        let (flow, fake) = try await start(slow)
-        var said: [String] = []
+    /// Nobody has to wait for a second Wake Mac, and the page only ever changes after a click or a press.
+    @Test func whatICloudDoesNotBringComesWithAirDrop() async throws {
+        let (flow, fake) = try await start(slow) { $0.sendings = [.sent] }
+        var said: [String] = [], cameBack = 0
         flow.announce = { said.append($0) }
+        flow.cameBack = { cameBack += 1 }
+        flow.sendShortcut()
+        #expect(flow.phonePart == .add && fake.sent == 0, "it is still open in Shortcuts here")
         fake.shortcutWasAdded()
         try await wait { flow.phonePart == .press }
+        #expect(words(flow).contains(PhoneWords.notThere) && words(flow).contains("Not now"))
         try await wait { flow.isSlow }
-        #expect(words(flow).contains(PhoneWords.notThere) && said.last == PhoneWords.notThere)
-        flow.showCode()
-        #expect(flow.phonePart == .code && fake.usedCode == 1)
+        #expect(words(flow).contains(PhoneWords.notThere) && !words(flow).contains(PhoneWords.needs) && flow.phonePart == .press && fake.sent == 0)
+        flow.sendShortcut()
+        #expect(flow.phonePart == .send && words(flow).contains("Click your iPhone, then tap Accept and Add Shortcut on it"))
+        try await wait { flow.phonePart == .press }
+        #expect(fake.sent == 1 && cameBack == 2 && fake.ran == [.phone] && fake.usedCode == 0, "what waits for the press goes on")
+        #expect(!flow.isSlow && !words(flow).contains(PhoneWords.needs))
+        try await wait { flow.isSlow }
+        #expect(said.last == PhoneWords.needs && words(flow).contains(PhoneWords.needs) && words(flow).contains(PhoneWords.notThere), "it can be sent again")
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate }
+        flow.close()
+    }
+
+    /// The iPhone wasn't in macOS's window. What it needs is there at once.
+    @Test func aClosedAirDropWindowLeadsBack() async throws {
+        let (flow, fake) = try await start { $0.sendings = [.closed, .sent] }
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        var said: [String] = []
+        flow.announce = { said.append($0) }
+        flow.sendShortcut()
+        try await wait { flow.phonePart == .press }
+        #expect(flow.isSlow && words(flow).contains(PhoneWords.needs) && said.last?.hasSuffix(PhoneWords.needs) == true)
+        flow.sendShortcut()
+        #expect(!flow.isSlow)
+        try await wait { flow.phonePart == .press }
+        #expect(fake.sent == 2 && !flow.isSlow && !words(flow).contains(PhoneWords.needs))
+        flow.close()
+    }
+
+    /// Nothing on the Mac says so until the user closes macOS's window.
+    @Test func aPressCountsWhileTheAirDropWindowIsOpen() async throws {
+        let (flow, fake) = try await start(slow)
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        flow.sendShortcut()
+        try await wait { fake.sent == 1 && flow.isSlow }
+        #expect(flow.hasNext && words(flow).contains("Next") && words(flow).contains(PhoneWords.needs))
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate }
+        fake.lastPhoneAutomation = Date()
+        try await wait { flow.page == .finish }
+    }
+
+    @Test(arguments: [true, false]) func leavingTheAirDropPageEndsIt(next: Bool) async throws {
+        let (flow, fake) = try await start(slow)
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        flow.sendShortcut()
+        try await wait { fake.sent == 1 && flow.hasNext }
+        if next { flow.next() } else { flow.skip() }
+        #expect(next ? flow.phonePart == .press : flow.page == .finish)
+        try await wait { fake.sendingsEnded == 1 }
+        #expect(next ? flow.phonePart == .press : flow.page == .finish)
+        flow.close()
+    }
+
+    /// Without AirDrop or signing, the code is all there is.
+    @Test func withoutAirDropTheCodeIsTheBackup() async throws {
+        let (flow, fake) = try await start(slow) { $0.sendings = [.notPossible] }
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        flow.sendShortcut()
+        try await wait { flow.phonePart == .code }
+        #expect(fake.usedCode == 1)
         try await wait { fake.ran.count == 2 && words(flow).contains("QR code for Wake Mac") }
         flow.next()
-        #expect(flow.phonePart == .press && flow.usesCode)
+        #expect(flow.phonePart == .press && flow.usesCode && !words(flow).contains(PhoneWords.notThere))
+        flow.sendShortcut()
+        #expect(flow.phonePart == .press && fake.sent == 1)
         try await wait { flow.isSlow }
-        #expect(words(flow).contains(PhoneWords.nothing))
+        #expect(words(flow).contains(PhoneWords.nothing) && words(flow).contains(PhoneWords.scanAgain))
         fake.steps[.phone] = .done
         try await wait { flow.phonePart == .edit }      // this Wake Mac doesn't open its page
         #expect(words(flow).contains("Hold Wake Mac on your iPhone and tap Edit"))
@@ -148,6 +221,20 @@ import YawnCore
         #expect(flow.phonePart == .automate)
         fake.lastPhoneAutomation = Date()
         try await wait { flow.page == .finish }
+    }
+
+    /// The new file is new again, so the iPhone opens its page after the press.
+    @Test(arguments: [true, false]) func aSentShortcutCountsAsNew(isSent: Bool) async throws {
+        let (flow, fake) = try await start { $0.phoneShortcut = .added; $0.shortcuts = [.added]; $0.sendings = [.sent] }
+        #expect(flow.phonePart == .press)
+        if isSent {
+            flow.sendShortcut()
+            try await wait { flow.phonePart == .press && fake.sent == 1 }
+        }
+        fake.steps[.phone] = .done
+        try await wait { [.automate, .edit].contains(flow.phonePart) }
+        #expect(flow.phonePart == (isSent ? .automate : .edit))
+        flow.close()
     }
 
     /// Signing may not work on some Mac. Nobody has to do anything about it.
@@ -342,7 +429,7 @@ import YawnCore
 
     // MARK: Pictures
 
-    static func view(_ part: SetupFlow.PhonePart, works: Bool = false, isSlow: Bool = false, code: Bool = false, mayReplace: Bool = false, taken: Bool = false,
+    static func view(_ part: SetupFlow.PhonePart, works: Bool = false, isSlow: Bool = false, code: Bool = false, sent: PhoneSending? = nil, mayReplace: Bool = false, taken: Bool = false,
                      onlyCodex: Bool = false, failed: String? = nil, trouble: PhoneTrouble? = nil, again: Bool = false, newKey: SetupFlow.NewKey = .none,
                      scale: Double = 1) -> some View {
         let state: StepState = works ? .done : failed.map { .failed($0) } ?? .needsYou("")
@@ -353,7 +440,7 @@ import YawnCore
         fake.phoneTrouble = trouble
         let flow = SetupFlow(controller: fake, page: .phone, phoneAgain: again)
         flow.showForPicture(movesOn: works, stars: works || part == .edit || part == .automate ? [.password, .agents, .phone] : [.password, .agents],
-                            part: part, isSlow: isSlow, usesCode: code, newKey: newKey)
+                            part: part, isSlow: isSlow, usesCode: code, airDrop: sent, newKey: newKey)
         return SetupView(flow: flow, settled: true) {}.environment(\.textScale, scale)
     }
 
@@ -365,12 +452,14 @@ import YawnCore
             ("1d add, one is there already, later", Self.view(.add, isSlow: true, mayReplace: true, scale: scale)),
             ("2 press", Self.view(.press, scale: scale)), ("2b press, later", Self.view(.press, isSlow: true, scale: scale)),
             ("2c press, no server", Self.view(.press, isSlow: true, trouble: .noServer, scale: scale)),
+            ("2d I don't see it", Self.view(.send, scale: scale)), ("2e I don't see it, later", Self.view(.send, isSlow: true, scale: scale)),
+            ("2f AirDrop was closed", Self.view(.press, isSlow: true, sent: .closed, scale: scale)),
             ("3 works", Self.view(.press, works: true, scale: scale)),
             ("4 automation", Self.view(.automate, scale: scale)), ("4b automation, later", Self.view(.automate, isSlow: true, scale: scale)),
             ("4c automation, only Codex", Self.view(.automate, onlyCodex: true, scale: scale)),
             ("4d automation works", Self.view(.automate, works: true, scale: scale)),
             ("5 only if the iPhone doesn't open the page", Self.view(.edit, scale: scale)),
-            ("6 backup, code", Self.view(.code, code: true, scale: scale)), ("6b backup, later", Self.view(.press, isSlow: true, code: true, scale: scale)),
+            ("6 backup without AirDrop", Self.view(.code, code: true, scale: scale)), ("6b backup, later", Self.view(.press, isSlow: true, code: true, scale: scale)),
             ("7 from Settings", Self.view(.again, again: true, scale: scale)),
             ("7b new key", Self.view(.again, again: true, newKey: .asking, scale: scale)),
             ("8 another Mac", Self.view(.code, code: true, taken: true, scale: scale)),

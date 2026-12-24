@@ -73,7 +73,12 @@ struct SetupView: View {
             if isAboutSwitch { return flow.phonePart == .edit ? .edit : flow.movesOn ? .automated(app: flow.phoneApp) : .automation(app: flow.phoneApp) }
             if flow.movesOn { return .phoneDone }
             if flow.controller.phoneIsTaken { return .phoneTaken }
-            return flow.phonePart == .add ? .addShortcut : flow.phonePart == .press ? .press : .phone
+            return switch flow.phonePart {
+            case .add: .addShortcut
+            case .press: .press
+            case .send: .send
+            case .again, .code, .edit, .automate: .phone
+            }
         case .finish:
             switch flow.ending {
             case .notAllowed: return .notAllowed
@@ -220,18 +225,23 @@ struct SetupView: View {
                 HStack(spacing: 16) {
                     if flow.phonePart == .again { main(PhoneWords.add) { flow.addShortcut() } }
                     if flow.hasNext { main("Next") { flow.next() }.transition(.opacity) }
+                    if flow.canSend {
+                        if sendsNow { main(PhoneWords.notThere) { flow.sendShortcut() }.transition(.opacity) } else {
+                            Button(PhoneWords.notThere) { flow.sendShortcut() }.buttonStyle(QuietButton()).fixedSize().transition(.opacity)
+                        }
+                    }
                     notNow
                     if let (words, act) = wayOut {
                         Button(words, action: act).buttonStyle(QuietButton()).fixedSize().transition(.opacity)
                     }
                 }
                 .environment(\.textScale, min(textScale, 1.06))      // three of them have to fit
-                .padding(.leading, flow.phonePart == .again || flow.hasNext ? 0 : -4)
+                .padding(.leading, flow.phonePart == .again || flow.hasNext || sendsNow ? 0 : -4)
                 .opacity(flow.movesOn ? 0 : 1)
                 .disabled(flow.movesOn)
                 .accessibilityHidden(flow.movesOn)
                 .frame(height: 50, alignment: .leading)
-                .padding(.top, flow.phonePart == .again || flow.hasNext ? 22 : 14)
+                .padding(.top, flow.phonePart == .again || flow.hasNext || flow.canSend ? 22 : 14)
                 .modifier(Arriving(2))
                 if flow.phonePart == .again {
                     Button("Make a new key") { flow.askAboutNewKey() }.buttonStyle(QuietButton(size: 14)).fixedSize()
@@ -245,14 +255,16 @@ struct SetupView: View {
         }
     }
 
+    /// Wake Mac had some time to get to the iPhone. Without its server, another one wouldn't help either.
+    private var sendsNow: Bool { flow.canSend && flow.isSlow && flow.help != PhoneTrouble.noServer.text }
+
     /// Only once a part takes long: what to press if it doesn't work.
     private var wayOut: (String, () -> Void)? {
         guard flow.isSlow, !flow.movesOn else { return nil }
         return switch flow.phonePart {
         case .add: (PhoneWords.openAgain, flow.addShortcut)
         case .press where flow.usesCode: (PhoneWords.scanAgain, flow.showCode)
-        case .press where flow.help == nil: (PhoneWords.notThere, flow.showCode)
-        case .press, .again, .code, .edit, .automate: nil
+        case .press, .send, .again, .code, .edit, .automate: nil
         }
     }
 
@@ -398,7 +410,9 @@ enum PhoneWords {
     static let noSwitch = "No switch? It needs iOS 27. Wake Mac works without it."
     static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
 
-    static let add = "Add Wake Mac", openAgain = "Open it again", scanAgain = "Scan again", notThere = "It’s not on my iPhone"
+    static let add = "Add Wake Mac", openAgain = "Open it again", scanAgain = "Scan again", notThere = "I don’t see it"
+    /// Without the same Apple Account, the iPhone may not open what this Mac made.
+    static let needs = "Your iPhone needs this Mac’s Apple Account, and Wi-Fi and Bluetooth on."
 
     static let newKey = "Do this if someone else could have your key. The old Wake Mac stops working right away. Delete it, then add the new one. Remove a lost iPhone from your Apple Account first."
 
@@ -408,6 +422,7 @@ enum PhoneWords {
         case .add: "Click Add Shortcut"
         case .code: "Scan this with your iPhone and tap Add Shortcut"
         case .press: "Open Shortcuts on your iPhone, tap Wake Mac, then Always Allow"
+        case .send: "Click your iPhone, then tap Accept and Add Shortcut on it"
         case .edit: "Hold Wake Mac on your iPhone and tap Edit"
         case .automate: "Turn on Automation, then open \(app)"
         }
@@ -417,7 +432,7 @@ enum PhoneWords {
     static func all(_ part: SetupFlow.PhonePart, _ app: String) -> String {
         switch part {
         case .automate: "Tap the arrow after Opened. \(long(part, app)). \(automation)"
-        case .again, .add, .code, .press, .edit: long(part, app)
+        case .again, .add, .code, .press, .send, .edit: long(part, app)
         }
     }
 }
