@@ -118,12 +118,14 @@ import Testing
         let stage = Stage()
         stage.show(.password, atOnce: true)
         for place in [CGPoint(x: 100, y: 400), .init(x: 3000, y: -900), nil] {
+            let start = stage.follow
             stage.pointer = place
             for _ in 0..<60 {
                 let before = stage.follow
                 stage.advance(by: 1 / 60)
                 #expect(abs(stage.follow.x - before.x) < 0.12 && abs(stage.follow.y - before.y) < 0.12)
             }
+            #expect(hypot(stage.follow.x - start.x, stage.follow.y - start.y) > 0.3, "but they do go there")
         }
         #expect(abs(stage.follow.x) < 0.02)
     }
