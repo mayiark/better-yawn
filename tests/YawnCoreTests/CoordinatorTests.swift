@@ -1948,6 +1948,39 @@ private extension World {
         #expect(w.yawn.status.decision == .hold(.plannedRun))
     }
 
+    @Test func theMenuKnowsWhenOnlyIfTheMacWillBeAwake() async throws {
+        let w = await asleep()
+        #expect(w.yawn.status.nextRun == w.blocker.wake.map { $0 + 60 })
+        try await timedWake(w)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.yawn.status.nextRun == w.clock.now + 59)
+        await w.loop(40, state: .working)
+        #expect(w.yawn.status.nextRun == nil)
+        w.blocker.failWake = true
+        await w.loop(60)
+        await w.wait(310)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone) && w.yawn.status.nextRun == nil)
+    }
+
+    @Test func theUserCanLetItSleepUntilSomethingElseIsPlanned() async throws {
+        let w = await asleep()
+        w.yawn.skipPlannedRuns()
+        await w.settle()
+        #expect(w.blocker.wakes.last == .some(nil) && w.yawn.status.nextRun == nil)
+        w.clock.correct(500)
+        await w.wait(120)
+        #expect(w.blocker.wakes.last == .some(nil))
+        // Another turn, for example because the user wrote something.
+        await w.loop(40)
+        await w.wait(310)
+        #expect(w.blocker.wake != nil && w.yawn.status.nextRun != nil)
+        try await timedWake(w)
+        #expect(w.holds)
+        w.blocker.calls = []
+        w.yawn.skipPlannedRuns()
+        await w.settle()
+        #expect(!w.holds && w.blocker.calls == [.release, .sleep])
+    }
+
     /// With a display connected people work with the lid closed.
     @Test func aMacThatWasAwakeAnywayIsNotPutToSleep() async throws {
         let w = await World()

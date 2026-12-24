@@ -116,6 +116,8 @@ import YawnCore
     func setUpPhoneAgain(newKey: Bool) { newKeys.append(newKey); steps[.phone] = .waiting }
     private(set) var phoneStepsClosed = 0
     func closePhoneStep() { phoneStepsClosed += 1 }
+    private(set) var skips = 0
+    func skipPlannedRuns() { skips += 1; status.nextRun = nil }
     private(set) var quits = 0
     func quit() { quits += 1 }
 }

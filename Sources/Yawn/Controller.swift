@@ -471,6 +471,8 @@ struct NoPhone: PhoneLinking {
         await coordinator.stop(macIsShuttingDown: macIsShuttingDown)
     }
 
+    func skipPlannedRuns() { coordinator.skipPlannedRuns() }
+
     func quit() {
         if removal != .running { pieces.quit() }
     }

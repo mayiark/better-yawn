@@ -37,6 +37,9 @@ struct MenuCard: Equatable {
         } else if !isLeaving, controller.status.decision == .allowSleep(.turnedOff), controller.status.problem == nil {
             main = .init(title: "Turn it on") { controller.settings.enabled = true }
             later = setup
+        } else if setup == nil, !isLeaving, controller.status.nextRun != nil, controller.status.problem == nil,
+                  !controller.sleepIsOffElsewhere {      // or neither button would be true
+            main = .init(title: controller.status.decision == .hold(.plannedRun) ? "Let it sleep" : "Don’t wake it", press: controller.skipPlannedRuns)
         } else {
             main = setup
         }
@@ -220,7 +223,21 @@ extension YawnStatus {
     }
 
     /// At a desk the lid may be closed already, and some Macs have none.
-    private var usual: String { mac.lidIsOpen ? "Your Mac goes to sleep when you close the lid." : "Your Mac goes to sleep as usual." }
+    private var usual: String { wakes ?? (mac.lidIsOpen ? "Your Mac goes to sleep when you close the lid." : "Your Mac goes to sleep as usual.") }
+    private var wakes: String? { nextRun.map { "Your Mac wakes up for Claude Code \(Self.when($0))." } }
+
+    /// "at 14:20", in the way this Mac shows the time.
+    static func when(_ date: Date, now: Date = Date(), in calendar: Calendar = .current, locale: Locale = .current) -> String {
+        guard date > now else { return "soon" }
+        let time = "at \(date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone)))"
+        switch calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day {
+        case 0: return time
+        case 1: return "tomorrow \(time)"
+        default:
+            let day = Date.FormatStyle(locale: Locale(identifier: "en"), calendar: calendar, timeZone: calendar.timeZone).weekday(.wide)
+            return "on \(date.formatted(day)) \(time)"
+        }
+    }
 
     private func words(_ settings: YawnSettings) -> MenuWords {
         let early = "Your Mac went to sleep early", awake = "Your Mac is staying awake"
@@ -236,7 +253,9 @@ extension YawnStatus {
             return questions.isEmpty ? .init(title: awake, text: "For up to \(minutes(settings.graceMinutes)) after an agent stops.") : .init(title: waiting, text: "\(awake).")
         case .hold(.phoneInUse):
             return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
-        case .hold(.plannedRun): return .init(title: awake, text: "Claude Code continues soon.")
+        case .hold(.plannedRun):
+            // In one line it would touch the pillow.
+            return .init(title: questions.isEmpty ? awake : waiting, text: "Claude Code continues\n\(nextRun.map { Self.when($0) } ?? "soon").")
         case .allowSleep(.turnedOff): return .init(title: "Your Mac goes to sleep as usual", text: "Staying awake while agents work is off.")
         case .allowSleep(.batteryFloor):
             return .init(title: "The battery is low", text: "It’s at \(mac.batteryPercent)%, so your Mac goes to sleep even if an agent is working.",
@@ -247,11 +266,12 @@ extension YawnStatus {
         case .allowSleep(.choseSleep): return .init(title: "Your Mac was put to sleep", text: "An agent was still working.")
         case .allowSleep(.agentsDone): break
         }
+        func why(_ text: String) -> String { [text, wakes].compactMap { $0 }.joined(separator: " ") }
         switch lastSleep {
         case .batteryFloor:
-            return .init(title: early, text: "The battery got too low.", extra: .battery)
-        case .heat: return .init(title: early, text: "It got too hot.", extra: .heat)
-        case .yawnFailed: return .init(title: early, text: Self.failed)
+            return .init(title: early, text: why("The battery got too low."), extra: .battery)
+        case .heat: return .init(title: early, text: why("It got too hot."), extra: .heat)
+        case .yawnFailed: return .init(title: early, text: why(Self.failed))
         case .agentsDone, .turnedOff, .choseSleep, nil:
             return .init(title: "No agents are working", text: usual)
         }

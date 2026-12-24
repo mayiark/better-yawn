@@ -187,6 +187,8 @@ public struct YawnStatus: Equatable, Sendable {
     public var problem: String?
     /// What agents are waiting for.
     public var questions: [AgentQuestion] = []
+    /// When Claude Code goes on by itself. Only if the Mac stays awake or surely wakes for that.
+    public var nextRun: Date?
     public init(decision: Decision = .allowSleep(.agentsDone), workingAgents: [AgentKind] = [], mac: MacState = .init(),
                 lastSleep: SleepReason? = nil, problem: String? = nil) {
         self.decision = decision; self.workingAgents = workingAgents; self.mac = mac
@@ -363,6 +365,8 @@ public enum PhoneTrouble: Sendable {
     /// Takes Yawn off this Mac and moves it to the Trash. If the user changes their mind at the password, `removal` goes back
     /// to `no`. Otherwise it ends with one page to read, and then only `quit` is left. A second call only waits for the first.
     func remove() async
+    /// The Mac doesn't stay awake or wake for what Claude Code has planned until now.
+    func skipPlannedRuns()
     /// Does nothing while Yawn is being removed, because that ends with something to read.
     func quit()
 }

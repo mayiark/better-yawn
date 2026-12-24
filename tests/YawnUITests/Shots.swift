@@ -114,10 +114,19 @@ import YawnCore
         return AnyView(SettingsView(controller: fake))
     }
 
+    private static func planned(_ decision: Decision, in seconds: Double) -> YawnStatus {
+        var status = YawnStatus(decision: decision)
+        status.nextRun = Date() + seconds
+        return status
+    }
+
     static var smallShots: [Shot] {
         [
             Shot(name: "Menu: working", view: menu(.init(decision: .hold(.agentsWorking), workingAgents: [.claude, .codex]))),
             Shot(name: "Menu: waiting for you", view: menu(.init(decision: .hold(.waitingForYou)))),
+            Shot(name: "Menu: planned soon", view: menu(planned(.hold(.plannedRun), in: 300))),
+            Shot(name: "Menu: planned later", view: menu(planned(.allowSleep(.agentsDone), in: 3 * 3600))),
+            Shot(name: "Menu: planned in days", view: menu(planned(.allowSleep(.agentsDone), in: 3 * 86_400))),
             Shot(name: "Menu: can sleep", view: menu(.init(lastSleep: .batteryFloor))),
             Shot(name: "Menu: problem", view: menu(.init(decision: .hold(.agentsWorking), workingAgents: [.claude],
                                                        problem: "Yawn lost its permission to hold off sleep."), setUp: false)),

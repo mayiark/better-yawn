@@ -169,6 +169,8 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var quitting = false
     /// What Claude Code has planned, as far as the Mac should be awake for it.
     @ObservationIgnored private var plans = Plans()
+    /// What the user doesn't want the Mac awake for.
+    @ObservationIgnored private var skipped: Set<Date> = []
     @ObservationIgnored private lazy var timedWake = TimedWakeKeeper(blocker: blocker, clock: clock)
     @ObservationIgnored private var mayAskForSleep = true
 
@@ -268,6 +270,12 @@ public struct SystemClock: TimeKeeping {
         gaveUp = false
         if blockerWorks { refusedSince = nil }      // it was the one before that said no
         if blockerWorks, holdProblemMayBeOver { problems[.hold] = nil }
+        act()
+    }
+
+    /// Whatever is planned later counts again.
+    public func skipPlannedRuns() {
+        skipped = Set(sessions.flatMap(\.runs))
         act()
     }
 
@@ -449,7 +457,7 @@ public struct SystemClock: TimeKeeping {
             // If the clock was set, the dates move with it. Otherwise a wait would end early or start again.
             let moved = clockIs - clockThen
             if abs(moved) > 1 { for i in sessions.indices { sessions[i].since += moved }; clockThen += moved }
-            plans = settings.enabled ? Plans(sessions.flatMap(\.runs)) : Plans()
+            plans = settings.enabled ? Plans(sessions.flatMap(\.runs).filter { !skipped.contains($0) }) : Plans()
             if let slept = sleptAnyway, let screenOn, screenOn > slept { sleptAnyway = nil }
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
@@ -483,6 +491,8 @@ public struct SystemClock: TimeKeeping {
         var new = YawnStatus(decision: decision, workingAgents: working, mac: mac ?? status.mac, lastSleep: saved.lastSleep,
                              problem: Part.allCases.lazy.compactMap { self.problems[$0] }.first)
         new.questions = sessions.compactMap(\.question)
+        if decision == .hold(.plannedRun) { new.nextRun = plans.next(at: now) }
+        else if decision == .allowSleep(.agentsDone), let wake = plans.nextWake(after: now), wake == timedWake.date { new.nextRun = wake + Plans.ahead }
         if new != status { status = new; statusChanged() }
         return decision
     }

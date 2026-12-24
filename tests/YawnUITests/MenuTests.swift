@@ -71,6 +71,77 @@ import YawnCore
         }
     }
 
+    @Test func saysWhenClaudeGoesOnAndOffersToSleep() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        let now = Date(timeIntervalSince1970: 1_893_492_000)      // Tuesday, 2030-01-01, 11:00
+        func when(_ hours: Double, _ locale: String = "en_GB") -> String {
+            YawnStatus.when(now + hours * 3600, now: now, in: calendar, locale: Locale(identifier: locale)).replacing("\u{202F}", with: " ")
+        }
+        #expect(when(2.5) == "at 13:30" && when(2.5, "en_US") == "at 1:30 PM")
+        #expect(when(14) == "tomorrow at 1:00" && when(37) == "on Thursday at 0:00" && when(37, "de_DE") == "on Thursday at 0:00")
+        #expect(when(0) == "soon" && when(-0.2) == "soon")
+
+        // Every day and hour, with both kinds of clock, stays clear of the pillow.
+        let font = NSFont.fat(MenuCard.text.size, 650), tracking = NSFont.fatTracking(MenuCard.text.size)
+        for hour in 0..<168 {
+            for text in ["en_US", "en_GB"].flatMap({ let when = when(Double(hour) + 0.98, $0); return ["Your Mac wakes up for Claude Code \(when).", "Claude Code continues\n\(when)."] }) {
+                let lines = Lines.lines(text, font, tracking, MenuCard.room)
+                #expect(lines.count == 2 && lines.allSatisfy { ($0 as NSString).size(withAttributes: [.font: font, .tracking: tracking]).width <= 215 }, "\(lines)")
+            }
+        }
+
+        for (decision, title, text, button) in [
+            (Decision.hold(.plannedRun), "Your Mac is staying awake", "Claude Code continues\non ", "Let it sleep"),
+            (.allowSleep(.agentsDone), "No agents are working", "Your Mac wakes up for Claude Code on ", "Don’t wake it"),
+        ] {
+            var status = YawnStatus(decision: decision)
+            status.nextRun = Date() + 5 * 86_400
+            let fake = controller(status)
+            func card() -> MenuCard { MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}) }
+            #expect(card().words.title == title && card().words.text.hasPrefix(text) && card().main?.title == button)
+            #expect(card().height < PopUpStage.size.height - 35)
+            fake.status.questions = [question(.claude), question(.codex)]
+            #expect(card().words.title == fake.status.waiting && card().words.text.hasPrefix(text) && card().height < PopUpStage.size.height - 35)
+            card().main?.press()
+            #expect(fake.skips == 1 && card().main == nil)
+            fake.status.nextRun = status.nextRun
+            fake.status.problem = "Yawn couldn't save your settings."
+            #expect(card().main == nil)
+        }
+        // Why it slept early stays, and the button needs to be about something.
+        for reason in [SleepReason.batteryFloor, .heat, .yawnFailed] {
+            var status = YawnStatus(lastSleep: reason)
+            let before = status.menuWords(.init())
+            status.nextRun = Date() + 5 * 86_400
+            #expect(status.menuWords(.init()).title == before.title && status.menuWords(.init()).text.hasPrefix("\(before.text) Your Mac wakes up for Claude Code on "))
+            #expect(MenuCard(controller(status), enterPassword: {}, openSetup: {}, openSettings: {}).height < PopUpStage.size.height - 35)
+        }
+    }
+
+    /// Something else turned sleep off, so the Mac neither sleeps nor needs to be woken, and that matters more.
+    @Test func saysNothingAboutAWakeWhileSleepIsOff() {
+        for known in [false, true] {
+            for asks in [[], [question(.claude)]] {
+                var status = YawnStatus()
+                status.questions = asks
+                let fake = controller(status)
+                (fake.sleepIsOffElsewhere, fake.knowsSleepIsOff) = (true, known)
+                func card() -> MenuCard { MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}) }
+                let before = card()
+                fake.status.nextRun = Date() + 3 * 3600
+                #expect(card() == before && card().words.text.contains("awake"), "\(card().words)")
+            }
+        }
+        // Yawn holds the Mac for the run, but it wouldn't sleep without Yawn either.
+        var status = YawnStatus(decision: .hold(.plannedRun))
+        status.nextRun = Date() + 300
+        let fake = controller(status)
+        fake.sleepIsOffElsewhere = true
+        let card = MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {})
+        #expect(card.words.title == "Your Mac is staying awake" && card.main == nil && card.later == nil)
+    }
+
     /// The coordinator's own sentences, so a change there that loses its title is noticed.
     @Test func everyProblemHasItsTitle() throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../Sources/YawnCore/Coordinator.swift")
