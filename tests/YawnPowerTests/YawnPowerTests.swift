@@ -734,6 +734,18 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         withExtendedLifetime(server) {}
     }
 
+    /// The rules of the installed helper. Each of the two alone has to keep out a program like this one, which isn't Yawn.
+    @Test(arguments: ["name", "place"]) func theRealRulesKeepOtherProgramsOut(rule: String) async throws {
+        let real = CallerRules.real, own = CommandLine.arguments[0]
+        let (server, link) = rule == "name" ? start(requirement: real.requirement()) : start(allows: real.allows)
+        await #expect(throws: HelperError.noAnswer) { try await link.send(.hold) }
+        #expect(mac.changes == 0)
+        // It does know who sent a message, so this isn't a no to everybody.
+        let (other, welcome) = start(allows: { isSender(of: $0, at: URL(filePath: own).resolvingSymlinksInPath().path) })
+        try await welcome.send(.hold)
+        withExtendedLifetime((server, other)) {}
+    }
+
     @Test func answerCarriesTheVersion() async throws {
         let (server, link) = start()
         #expect(try await link.send(.release) == HelperWire.version)
