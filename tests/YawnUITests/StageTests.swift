@@ -73,6 +73,30 @@ import Testing
         #expect(lowest(.allowed) < 0.2 && lowest(.password) == 1 && lowest(.allowed, still: true) == 1)
     }
 
+    private func picture(_ stage: Stage) throws -> Data {
+        let view = Canvas { context, _ in stage.draw(in: context) }.frame(width: Stage.size.width, height: Stage.size.height)
+        return try #require(ImageRenderer(content: view).cgImage?.dataProvider?.data as Data?)
+    }
+
+    /// No point differs so much that anyone could see it. Two drawings of the same thing aren't always the same to the last bit.
+    nonisolated static func looksSame(_ a: Data, _ b: Data) -> Bool {
+        a == b || a.count == b.count && zip([UInt8](a), [UInt8](b)).allSatisfy { abs(Int($0) - Int($1)) <= 8 }
+    }
+
+    /// Everything goes on from where it is, so nothing has changed yet at the moment a page begins.
+    @Test(arguments: [
+        (SetupPicture.agents(claude: true, codex: nil), SetupPicture.addShortcut), (.agents(claude: true, codex: nil), .ready(phone: true)),
+        (.agents(claude: nil, codex: true), .addShortcut), (.agents(claude: true, codex: false), .addShortcut), (.noAgents, .addShortcut), (.notConnected, .addShortcut),
+        (.asking, .allowed), (.allowed, .agents(claude: true, codex: nil)), (.addShortcut, .press), (.press, .send), (.automation, .automated),
+    ]) func aPageBeginsWithThePictureBeforeIt(old: SetupPicture, new: SetupPicture) throws {
+        let stage = Stage()
+        stage.show(old, atOnce: true)
+        for _ in 0..<130 { stage.advance(by: 1 / 60) }
+        let before = try picture(stage)
+        stage.show(new)
+        #expect(Self.looksSame(try picture(stage), before))
+    }
+
     /// Also when it leaves the window or comes back at another place.
     @Test func theEyesNeverJumpAfterTheMouse() {
         let stage = Stage()

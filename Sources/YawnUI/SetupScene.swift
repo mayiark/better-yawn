@@ -170,6 +170,8 @@ struct SetupScene: View {
 
     /// What the last page says about the iPhone.
     @ObservationIgnored private var phoneWakes: Bool?
+    /// The last page with agents. Their cards and cords stay as they were there while they leave.
+    @ObservationIgnored private var agents = SetupPicture.noAgents
     @ObservationIgnored private var springs: [Spring]
     @ObservationIgnored private let usual: [Spring]
     @ObservationIgnored private var clock = Later()
@@ -283,6 +285,7 @@ struct SetupScene: View {
             if self[.bigPhone] < 700 { change(.bigScreen) { $0.x = 0; $0.speed = 0 } }     // the new one pushes the old one out
         }
         scene = new
+        if Self.isAgents(new) { agents = new }
         isLively = true
         clock.cancel()
         let places = Self.rest.merging(Self.places(new, textScale)) { $1 }
@@ -509,8 +512,8 @@ struct SetupScene: View {
 
     private func drawCords(in c: GraphicsContext, _ x: Double, _ y: Double, _ t: Double, _ ink: Color) {
         var alone = false
-        if scene == .noAgents || scene == .notConnected { return }
-        if case .agents(let claude, let codex) = scene { alone = claude == nil || codex == nil }
+        if agents == .noAgents || agents == .notConnected { return }
+        if case .agents(let claude, let codex) = agents { alone = claude == nil || codex == nil }
         func cord(_ part: Part, card: CGPoint, loose: CGPoint, plugged: CGPoint, _ bend: (CGVector, CGVector), later: Double) {
             guard card.y < 600 else { return }
             let on = self[part]
@@ -529,7 +532,7 @@ struct SetupScene: View {
     }
 
     private func drawCards(in c: GraphicsContext, _ t: Double, _ ink: Color) {
-        let missing = scene == .noAgents || scene == .notConnected ? ink : nil
+        let missing = agents == .noAgents || agents == .notConnected ? ink : nil
         AgentCard(name: "Claude Code", color: Brand.pink, x: self[.claudeX], y: self[.claudeY], tilt: -5, cursor: cursor(t, true),
                   missing: missing).draw(in: c)
         AgentCard(name: "Codex", color: .white, x: self[.codexX], y: self[.codexY], tilt: 5, cursor: cursor(t + 0.3, self[.codexCord] > 0.9),
