@@ -347,4 +347,20 @@ import YawnCore
         try await wait("settled") { window.level == .normal }
         #expect(window.isBehind == isElsewhere && window.came == (isElsewhere ? 1 : 2))
     }
+
+    /// ⌘, in Yawn's menu: Command goes up a moment after Settings has opened, and macOS may take longer to make Yawn the active
+    /// app. Settings would lie behind the other app then. A click there still counts.
+    @Test(arguments: [(false, false), (true, false), (false, true)]) func lettingGoOfCommandIsNoGoingElsewhere(clicks: Bool, staysDown: Bool) async throws {
+        let window = Pretend(), front = InFront(window), up = staysDown ? 9.0 : 0.15, clicked = clicks ? 0.55 : 9
+        var time = 0.0
+        front.now = { time }
+        front.pause = { time += $0; await Task.yield() }
+        front.holdsKey = { time < up }
+        front.pressed = { since in [up, clicked].contains { $0 > since && $0 <= time } }
+        front.isActive = { false }
+        front.screen = { [ScreenWindow(number: 7, pid: 1, frame: .init(x: 0, y: 0, width: 900, height: 700))] }
+        front.bring()
+        try await wait("settled") { window.level == .normal }
+        #expect(window.isBehind == clicks && window.came == (clicks ? 1 : 2))
+    }
 }

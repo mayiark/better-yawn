@@ -14,6 +14,11 @@ enum Pressed {
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < ago
         }
     }
+
+    /// Whether a key like Command is down.
+    static func holdsKey() -> Bool {
+        !CGEventSource.flagsState(.combinedSessionState).isDisjoint(with: [.maskCommand, .maskShift, .maskControl, .maskAlternate, .maskSecondaryFn])
+    }
 }
 
 @MainActor final class InFront {
@@ -26,7 +31,7 @@ enum Pressed {
 
     static let moment = 1.2
     /// Where the user is. Tests have their own.
-    var pressed: (Double) -> Bool = { Pressed.since($0) }
+    var pressed: (Double) -> Bool = { Pressed.since($0) }, holdsKey = { Pressed.holdsKey() }
     var isActive = { NSApp.isActive }, screen = { ScreenWindow.all() }, passwordWindow = { PasswordWatch.window() }
     var now = { ProcessInfo.processInfo.systemUptime }, pause: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
 
@@ -40,11 +45,13 @@ enum Pressed {
         NSApp.activate()
         window.makeKey()        // without ordering, which could put it behind the active app's window
         settling = Task { [weak self] in
-            var asked = 0
+            // Letting go of the Command key that opened this window with ⌘, isn't going somewhere else.
+            var asked = 0, since = start, holds = self?.holdsKey() == true
             while let self, now() - start < Self.moment {
                 await pause(0.1)
                 guard !Task.isCancelled else { return }
-                if pressed(start) {
+                if holds { (holds, since) = (holdsKey(), now()) }
+                if pressed(since) {
                     // Yawn hears a little later than the click that another app is in front now, or that Yawn is. On a busy
                     // Mac that takes longer. If the click was in Yawn, it stays where it is meanwhile.
                     await pause(0.2)
@@ -56,7 +63,7 @@ enum Pressed {
                 asked += 1
                 if !isActive(), asked % 3 == 0 { NSApp.activate() } else if isActive(), !window.isKeyWindow, NSApp.keyWindow == nil { window.makeKey() }
             }
-            self?.settle(start)
+            self?.settle(since)
         }
     }
 
