@@ -1553,6 +1553,14 @@ private final class FakeApp: @unchecked Sendable {
         }
         close(near)
         #expect(!ends.belongs(to: getpid(), serverPort: farPort))
+
+        // The server hung up, and this process hasn't closed its own end yet.
+        let left = try connect(), half = ConnectionEnds(mac: home, macPort: left.nearPort, server: home)
+        defer { close(left.near) }
+        #expect(half.belongs(to: getpid(), serverPort: left.farPort))
+        close(left.far)
+        var byte: UInt8 = 0
+        #expect(read(left.near, &byte, 1) == 0 && !half.belongs(to: getpid(), serverPort: left.farPort))
     }
 
     @Test func oddAddressesAreNeverOrdinary() {
