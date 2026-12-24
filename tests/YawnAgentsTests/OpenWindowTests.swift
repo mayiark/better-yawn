@@ -41,16 +41,18 @@ import YawnCore
     }
 
     /// Nothing announces an agent without events, so Yawn looks more often once one seems to work.
-    @Test func looksMoreOftenWhenUnsure() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID())"), looks = OSAllocatedUnfairLock(initialState: 0.0)
+    @Test(.timeLimit(.minutes(5))) func looksMoreOftenWhenUnsure() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID())")
+        let looks = OSAllocatedUnfairLock(initialState: [ContinuousClock.Instant]())
         let monitor = AgentMonitor(paths: AgentPaths(claude: folder, codex: folder, yawn: folder), pace: .init(waiting: 0.01, idle: 4), hooksWork: { _ in false }) {
-            [AgentProcess(agent: .claude, pid: 1, started: 1, cpu: looks.withLock { $0 += 1; return $0 * 1000 })]
+            [AgentProcess(agent: .claude, pid: 1, started: 1, cpu: looks.withLock { $0.append(.now); return Double($0.count) * 1000 })]
         }
-        let watching = Task { for await _ in monitor.sessions() {} }
-        let end = ContinuousClock.now + .seconds(40)        // time for 11 looks at most when it doesn't
-        while looks.withLock({ $0 }) < 15, .now < end { try await Task.sleep(for: .milliseconds(100)) }
-        watching.cancel()
-        #expect(looks.withLock { $0 } >= 15)
+        // The first 20 looks count, not a set time: on a busy Mac all of them may come late. They would be 4 seconds apart when it doesn't.
+        let sessions = monitor.sessions()
+        while looks.withLock({ $0.count }) < 20 { try await Task.sleep(for: .milliseconds(100)) }
+        let times = looks.withLock { $0.prefix(20) }
+        #expect(zip(times, times.dropFirst()).count { $1 - $0 < .seconds(2) } >= 14)
+        withExtendedLifetime(sessions) {}
     }
 
     @Test(arguments: [("", true), ("--model opus fix it", true), ("--permission-mode plan", true), ("-c", true),
