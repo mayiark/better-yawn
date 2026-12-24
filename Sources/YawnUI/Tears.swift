@@ -65,6 +65,7 @@ struct Tears {
 
         stepTears(time, hurries ? time * 4 : time, mood == .hold && !hurries ? .drip : mood, pillow)
         stepStreams(mood == .hold && hurries ? time * 4 : time, stops: stops)
+        if tail == 0 { strength = eased(clamp(poured / Self.streams - 1)) }
 
         if mood == .stop { puddle.target = 0 } else if isStreaming { puddle.target = 1 }
         (puddle.stiffness, puddle.damping) = mood == .stop ? (24, 10) : isStreaming ? (14, 7) : (60, 11)
@@ -151,8 +152,8 @@ struct Tears {
         }
     }
 
-    /// The streams begin narrow.
-    private var strength: Double { tail > 0 ? 1 : eased(clamp(poured / Self.streams - 1)) }
+    /// How wide the streams are, up to 1. They begin narrow, and end as wide as they are then.
+    private(set) var strength = 0.0
 
     /// For Reduce Motion: single tears, or the streams.
     static func still(_ mood: Mood) -> Tears {
@@ -163,6 +164,7 @@ struct Tears {
         } else {
             tears.poured = streams * 2
             tears.head = 1 + round
+            tears.strength = 1
             tears.puddle = Spring(1)
             if mood == .pour { tears.drops = [.init(x: 40, out: -120, up: 400, size: 13, age: 0.2), .init(x: 440, out: 90, up: 400, size: 13, age: 0.28)] }
         }
@@ -231,7 +233,7 @@ struct Tears {
 
     private func drawnPuddle(_ ends: [Double], _ gush: Double) -> Path {
         let size = max(0, puddle.x), w = (258 + 8 * gush) * pow(size, 0.35), h = (33 + 3 * gush) * pow(size, 0.6), wave = time * 2
-        let hill = !isStreaming ? 0 : (2 + 6 * gush) * min(1, size)
+        let hill = head < 1 ? 0 : (2 + 6 * gush) * (1 - tail) * min(1, size)
         return Path(around: (0..<56).map { i in
             let a = Double(i) / 56 * 2 * .pi, r = 1 + 0.018 * sin(3 * a + 1) + 0.014 * sin(5 * a + wave) + 0.012 * sin(4 * a - wave)
             let x = 256 + cos(a) * w * r, up = sin(a) < 0

@@ -127,6 +127,7 @@ struct SettingsScene: View {
     var isInTheAir: Bool { tears.isInTheAir }
     var isDry: Bool { tears.isDry }
     var isStreaming: Bool { tears.isStreaming }
+    var streamWidth: Double { tears.strength }
 
     // MARK: - What happens
 

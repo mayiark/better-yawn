@@ -260,6 +260,14 @@ import YawnCore
         #expect(abs(stage.pillow.cry) < 0.01)
     }
 
+    /// Removing can fail while the streams are still narrow.
+    @Test(arguments: [2.0, 2.4, 2.9, 5]) func theStreamsStayAsWideAsTheyAre(removing: Double) {
+        let stage = crying(for: 4, then: removing), before = stage.streamWidth
+        #expect(before > 0 && (removing > 4 || before < 0.9))
+        stage.mood = .awake
+        for _ in 0..<12 { run(stage, 1 / 60); #expect(stage.streamWidth == before) }
+    }
+
     @Test func aStillPictureHasTears() {
         let stage = SettingsStage()
         stage.still = true
