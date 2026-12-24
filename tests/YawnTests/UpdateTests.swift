@@ -68,8 +68,9 @@ private struct Phone: PhonePairing {
     lazy var app = Controller(Pieces(
         agents: around, hooks: hooks, installedAgents: { [.claude: .app] }, sensors: around, blocker: helper,
         phone: (phone, URL(filePath: "/")), login: PretendLogin(.on), updates: updates, isInUse: { self.inUse }, clock: clock, folder: folder,
-        sleepIsOff: { false }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: { self.quits += 1 }))
+        sleepIsOff: { false }, allowSleep: { await self.sleepComesBack() }, open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: { self.quits += 1 }))
 
+    func sleepComesBack() async { await helper.prepare() }
     func session(_ state: AgentSession.State, asks: Bool = false) -> AgentSession {
         AgentSession(id: "a", agent: .claude, state: state, since: clock.now,
                      question: asks ? AgentQuestion(session: "a", agent: .claude, asked: clock.steady) : nil)
@@ -89,10 +90,10 @@ private struct Phone: PhonePairing {
         await w.end()
     }
 
-    enum Busy: CaseIterable { case agentWorks, agentHasNoPower, question, lidClosed, window, setupStep, noPassword, switchedOff }
+    enum Busy: CaseIterable { case agentWorks, agentHasNoPower, question, lidClosed, window, setupStep, sleepComesBack, agentsAreUpdated, noPassword, switchedOff }
 
     @Test(arguments: Busy.allCases) func itWaitsWhile(_ busy: Busy) async {
-        let w = World()
+        let w = World(), slow = DispatchSemaphore(value: 0)
         var step: Task<Void, Never>?
         switch busy {
         case .agentWorks: w.around.working = [w.session(.working)]
@@ -101,17 +102,20 @@ private struct Phone: PhonePairing {
         case .question: w.around.working = [w.session(.waitingForUser, asks: true)]; w.around.working[0].since = .distantPast
         case .lidClosed: w.around.mac = MacState(lidClosedSince: w.clock.now)
         case .window: w.inUse = true
-        case .setupStep: await w.helper.set(.notInstalled)
+        case .setupStep, .sleepComesBack: break     // once Yawn has started
+        case .agentsAreUpdated: w.hooks.slow = slow
         case .noPassword: await w.helper.set(.notInstalled)     // the new version would open setup
         case .switchedOff: w.app.updatesItself = false
         }
-        if busy == .setupStep { step = Task { await w.app.run(.keepAwake) }; await Task.yield() }
         await w.app.start()
+        if busy == .setupStep { step = Task { await w.app.run(.keepAwake) } }
+        if busy == .sleepComesBack { step = Task { await w.app.turnSleepBackOn() } }
         #expect(await w.staysAway())
 
         w.around.working = []; w.around.mac = MacState(); w.inUse = false
         w.hooks.state = .installed
         w.app.updatesItself = true
+        slow.signal()
         await w.helper.answer()
         await step?.value
         if busy == .noPassword { await w.helper.set(.ready); w.app.cameToFront() }

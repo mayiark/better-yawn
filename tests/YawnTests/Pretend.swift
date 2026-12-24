@@ -42,11 +42,13 @@ struct WorkingHelper: RemovableBlocking {
 /// The same for all agents.
 final class PretendHooks: HookInstalling, @unchecked Sendable {
     var state: HookStatus
+    /// Holds up `refresh`.
+    var slow: DispatchSemaphore?
     init(_ state: HookStatus = .installed) { self.state = state }
     func status(of agent: AgentKind) -> HookStatus { state }
     func install(for agent: AgentKind) {}
     func uninstall(for agent: AgentKind) {}
-    func refresh() {}
+    func refresh() { slow?.wait() }
 }
 
 final class PretendLogin: LoginItem {
