@@ -57,6 +57,8 @@ final class Napping: Sendable {
     let addresses: OSAllocatedUnfairLock<[Data]>
     /// The Mac has joined another network, so it no longer has the address that its connection was made from.
     let moved = OSAllocatedUnfairLock(initialState: false)
+    /// Holds up every lookup.
+    let slowLookup = OSAllocatedUnfairLock<Gate?>(initialState: nil)
     private let events = OSAllocatedUnfairLock(initialState: (ups: 0, downs: 0, messages: 0))
     private let lookups = OSAllocatedUnfairLock(initialState: 0)
     /// How often it tried to connect.
@@ -68,7 +70,11 @@ final class Napping: Sendable {
     init(ipv6: Bool = false, hidesAddress: Bool = false) throws {
         relay = try LocalRelay()
         addresses = OSAllocatedUnfairLock(initialState: Resolver.ask(ipv6 ? "::1" : "127.0.0.1", relay.plain.port!))
-        let resolver = Resolver { [addresses, lookups] _, _ in lookups.withLock { $0 += 1 }; return addresses.withLock { $0 } }
+        let resolver = Resolver { [addresses, lookups, slowLookup] _, _ in
+            lookups.withLock { $0 += 1 }
+            slowLookup.withLock { $0 }?.block()
+            return addresses.withLock { $0 }
+        }
         let address = Connection.Address(url: relay.plain, lane: "main", region: nil, pass: String(repeating: "a", count: 64))
         connection = Connection(address, clock: time.clock, resolver: resolver, log: { _ in },
                                 hasAddress: { [moved] _ in !hidesAddress && !moved.withLock { $0 } }) { [events, moved] event in

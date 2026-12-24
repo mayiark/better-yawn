@@ -161,6 +161,24 @@ import Testing
         #expect(mac.ups == 1 && mac.downs == 0 && mac.relay.visits == 1)
     }
 
+    /// The old one was only slow. What arrives on it is heard at once, and ends the try to make a new one.
+    @Test func aPressIsHeardWhileANewOneIsBeingMade() async throws {
+        let mac = try Napping(), lookup = Gate()
+        defer { lookup.open() }
+        try await mac.isUp()
+        mac.relay.stall()
+        try await mac.sleep()
+        try await mac.pinged(1)
+        try await mac.awake()
+        mac.slowLookup.withLock { $0 = lookup }
+        try await mac.sleep()
+        try await until("a new one") { lookup.isReached }
+        mac.relay.push("a press")
+        mac.relay.unstall()
+        try await until("it is heard") { mac.messages == 1 }        // no time passes, and the lookup still hangs
+        #expect(mac.ups == 1 && mac.downs == 0 && mac.relay.visits == 1)
+    }
+
     /// Every try is cut off by the next sleep. Each wake begins a new one at once, so the first that can work does.
     @Test func triesCutOffBySleepDoNotAddUp() async throws {
         let mac = try Napping(), nowhere = try SilentPort(listens: true)
