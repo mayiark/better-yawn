@@ -3,13 +3,6 @@ import os
 import Testing
 @testable import YawnLink
 
-private final class MemoryStore: SecretStore {
-    private let secrets = OSAllocatedUnfairLock<Secrets?>(initialState: nil)
-    func load() -> Secrets? { secrets.withLock { $0 } }
-    func save(_ new: Secrets) { secrets.withLock { $0 = new } }
-    func delete() { secrets.withLock { $0 = nil } }
-}
-
 /// Another Mac may take over the iPhone after this one was paired. Only ever in a temporary folder.
 @Suite struct AnotherMacTests {
     private let folder: URL, store = MemoryStore(), next = MemoryStore(), link: PhoneLink
@@ -29,11 +22,11 @@ private final class MemoryStore: SecretStore {
         #expect(await link.owner() == .thisMac)
         try await link.pair(replacing: true)
         #expect(await link.owner() == .thisMac, "a new key of its own")
-        let ours = store.load()
+        let ours = store.saved
         try await mac(folder, MemoryStore(), MemoryStore()).pair(takingOver: true)
         let theirs = try Data(contentsOf: file)
         #expect(await link.owner() == .anotherMac)
-        #expect(try Data(contentsOf: file) == theirs && store.load() == ours && link.isPaired, "it only looks")
+        #expect(try Data(contentsOf: file) == theirs && store.saved == ours && link.isPaired, "it only looks")
         try await link.pair(takingOver: true)
         #expect(await link.owner() == .thisMac)
     }

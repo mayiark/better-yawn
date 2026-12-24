@@ -4,13 +4,6 @@ import Testing
 import YawnCore
 @testable import YawnLink
 
-private final class MemoryStore: SecretStore {
-    private let secrets = OSAllocatedUnfairLock<Secrets?>(initialState: nil)
-    func load() -> Secrets? { secrets.withLock { $0 } }
-    func save(_ new: Secrets) { secrets.withLock { $0 = new } }
-    func delete() { secrets.withLock { $0 = nil } }
-}
-
 /// Stands in for macOS's `shortcuts` and for the app Shortcuts. Neither is ever started here.
 private final class Mac: @unchecked Sendable {
     var list: String? = "Other (AAAA)\n", signs = true, opens = true
@@ -57,7 +50,7 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
 
     @Test func itSignsOnThisMacAndOpensIt() async throws {
         try await link.makeKeys()
-        let secrets = try #require(store.load())
+        let secrets = try #require(store.saved)
         #expect(try await !own.add())
         #expect(mac.unsigned == "https://relay.example/send?region=\n\(secrets.key)\n\(secrets.pass)")
         #expect(mac.rights == [0o600, 0o700])
@@ -81,7 +74,7 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
     /// The one for AirDrop. Shortcuts on this Mac has nothing to do with it.
     @Test func itMakesAFileWithoutOpeningIt() async throws {
         try await link.makeKeys()
-        let secrets = try #require(store.load())
+        let secrets = try #require(store.saved)
         let file = try await own.file()
         #expect(mac.opened.isEmpty && mac.calls.map { $0[0] } == ["sign"])
         #expect(file.lastPathComponent == "Wake Mac.shortcut", "that is its name on the iPhone")
@@ -207,34 +200,34 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
 
     @Test func itsKeysNeverTouchICloudDrive() async throws {
         #expect(try await !link.makeKeys())
-        let first = try #require(store.load())
+        let first = try #require(store.saved)
         #expect(link.isPaired && !first.hasFile && !FileManager.default.fileExists(atPath: pairing.path))
         #expect(try await !link.makeKeys())
-        #expect(store.load() == first, "asking again changes nothing")
+        #expect(store.saved == first, "asking again changes nothing")
         #expect(try await !link.makeKeys(replacing: true))
-        #expect(store.load()?.key != first.key && store.load()?.hasFile == false)
+        #expect(store.saved?.key != first.key && store.saved?.hasFile == false)
         #expect(await link.owner() == .thisMac)
 
         // Someone else's file is none of its business.
         try Data("another Mac's".utf8).write(to: pairing)
         #expect(try await link.unpair() == true)
-        #expect(!link.isPaired && store.load() == nil)
+        #expect(!link.isPaired && store.saved == nil)
         #expect(try String(contentsOf: pairing, encoding: .utf8) == "another Mac's")
     }
 
     @Test func theCodeUsesTheSameKey() async throws {
         try await link.makeKeys()
-        let key = try #require(store.load()).key
+        let key = try #require(store.saved).key
         try await link.pair()
-        #expect(store.load()?.key == key && store.load()?.hasFile == true)
+        #expect(store.saved?.key == key && store.saved?.hasFile == true)
         #expect(try PairingFile.key(in: folder) == key)
 
         // From now on both have to agree, also with a new key.
         #expect(try await link.makeKeys())
-        #expect(store.load()?.key == key)
+        #expect(store.saved?.key == key)
         #expect(try await link.makeKeys(replacing: true))
-        #expect(store.load()?.key != key)
-        #expect(try PairingFile.key(in: folder) == store.load()?.key)
+        #expect(store.saved?.key != key)
+        #expect(try PairingFile.key(in: folder) == store.saved?.key)
 
         try await link.unpair()
         #expect(!FileManager.default.fileExists(atPath: pairing.path))
@@ -244,6 +237,6 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
         try await link.pair()
         try FileManager.default.removeItem(at: pairing)
         #expect(try await !link.makeKeys())
-        #expect(store.load()?.hasFile == false && !FileManager.default.fileExists(atPath: pairing.path))
+        #expect(store.saved?.hasFile == false && !FileManager.default.fileExists(atPath: pairing.path))
     }
 }

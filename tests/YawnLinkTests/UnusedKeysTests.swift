@@ -4,18 +4,6 @@ import Testing
 import YawnCore
 @testable import YawnLink
 
-private final class MemoryStore: SecretStore {
-    private let secrets = OSAllocatedUnfairLock<Secrets?>(initialState: nil)
-    /// Holds up `delete`, as a busy disk might.
-    let slowDelete = OSAllocatedUnfairLock<Gate?>(initialState: nil)
-    func load() -> Secrets? { secrets.withLock { $0 } }
-    func save(_ new: Secrets) { secrets.withLock { $0 = new } }
-    func delete() {
-        slowDelete.withLock { $0 }?.block()
-        secrets.withLock { $0 = nil }
-    }
-}
-
 /// Keys go again if the user leaves the iPhone's page. A press may arrive at that very moment.
 @Suite final class UnusedKeysTests {
     private let relay: LocalRelay, folder: URL, store = MemoryStore(), link: PhoneLink
@@ -44,7 +32,7 @@ private final class MemoryStore: SecretStore {
         try await link.pair()
         await link.start { _ in PhoneReply(battery: 81, charging: true, agents: [], lastSleep: nil) }
         try await until("connected") { events.withLock { $0.last } == .connected(true) }
-        return try #require(store.load())
+        return try #require(store.saved)
     }
 
     private func press(_ secrets: Secrets) { relay.push(relayed(message("wake", key: secrets.key, ts: Int(Date().timeIntervalSince1970)))) }
@@ -52,13 +40,13 @@ private final class MemoryStore: SecretStore {
     @Test func onlyAPressKeepsThem() async throws {
         _ = try await pair()
         #expect(try await link.unpairIfUnused())
-        #expect(!link.isPaired && store.load() == nil && !FileManager.default.fileExists(atPath: file.path))
+        #expect(!link.isPaired && store.saved == nil && !FileManager.default.fileExists(atPath: file.path))
 
         let secrets = try await pair()
         press(secrets)
         try await until("a press") { presses == 1 }
         #expect(try await !link.unpairIfUnused())
-        #expect(link.isPaired && store.load() == secrets && FileManager.default.fileExists(atPath: file.path))
+        #expect(link.isPaired && store.saved == secrets && FileManager.default.fileExists(atPath: file.path))
         press(secrets)
         try await until("another press") { presses == 2 }
         await link.stop()
@@ -74,7 +62,7 @@ private final class MemoryStore: SecretStore {
         await link.stop()
         let next = try PhoneLink(relay: relay.plain, pairingFolder: folder, supportFolder: folder, store: store, next: MemoryStore())
         #expect(try await next.unpairIfUnused() == !pressed)
-        #expect(FileManager.default.fileExists(atPath: file.path) == pressed && store.load() == (pressed ? secrets : nil))
+        #expect(FileManager.default.fileExists(atPath: file.path) == pressed && store.saved == (pressed ? secrets : nil))
     }
 
     /// The iPhone must not hear that it worked when its keys are on their way out.
@@ -114,7 +102,7 @@ private final class MemoryStore: SecretStore {
             press(secrets)
             let areGone = try await going.value
             if areGone { #expect(presses == before && !link.isPaired) } else {
-                #expect(presses == before + 1 && link.isPaired && store.load() == secrets)
+                #expect(presses == before + 1 && link.isPaired && store.saved == secrets)
                 try await link.unpair()
             }
         }

@@ -5,25 +5,6 @@ import Testing
 import YawnCore
 @testable import YawnLink
 
-private final class MemoryStore: SecretStore {
-    private let secrets = OSAllocatedUnfairLock<Secrets?>(initialState: nil)
-    /// Holds up the next `load` after reading, as a busy disk might, or the next `save`.
-    let slowLoad = OSAllocatedUnfairLock<Gate?>(initialState: nil), slowSave = OSAllocatedUnfairLock<Gate?>(initialState: nil)
-    /// How many times `load` still fails.
-    let failures = OSAllocatedUnfairLock(initialState: 0)
-    func load() throws -> Secrets? {
-        if failures.withLock({ left in defer { left = max(0, left - 1) }; return left > 0 }) { throw PhoneLinkError.cannotSave(EIO) }
-        let found = secrets.withLock { $0 }
-        slowLoad.withLock { gate in defer { gate = nil }; return gate }?.block()
-        return found
-    }
-    func save(_ new: Secrets) {
-        slowSave.withLock { gate in defer { gate = nil }; return gate }?.block()
-        secrets.withLock { $0 = new }
-    }
-    func delete() { secrets.withLock { $0 = nil } }
-}
-
 /// Everything the app would be told, with a way to wait for the next thing.
 private actor Events {
     private(set) var all: [PhoneEvent] = []

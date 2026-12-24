@@ -3,25 +3,6 @@ import os
 import Testing
 @testable import YawnLink
 
-/// A port that takes connections and never says a word.
-private final class DeafPort {
-    private let door: Int32
-    let port: Int
-    init() throws {
-        var name = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
-        name.sin_family = sa_family_t(AF_INET)
-        name.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let door = socket(AF_INET, SOCK_STREAM, 0)
-        let works = withUnsafeMutablePointer(to: &name) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(door, $0, size) == 0 && listen(door, 5) == 0 && getsockname(door, $0, &size) == 0 }
-        }
-        self.door = door
-        port = Int(UInt16(bigEndian: name.sin_port))
-        try #require(works)
-    }
-    deinit { close(door) }
-}
-
 private final class Copy: Sendable {
     let connection: Connection
     private let passed: OSAllocatedUnfairLock<Double>, isUp: OSAllocatedUnfairLock<Bool>, log: OSAllocatedUnfairLock<[String]>
@@ -52,7 +33,7 @@ private final class Copy: Sendable {
 /// A move to IPv4 got as far as sending its request, and nobody ever heard it. Hours later another copy of Yawn takes over.
 /// The first one still thinks that this may be its own doing and connects once more, but it doesn't fight.
 @Test func anOldAttemptIsNoReasonToFight() async throws {
-    let relay = try LocalRelay(), deaf = try DeafPort(), ipv4 = OSAllocatedUnfairLock(initialState: [Data]())
+    let relay = try LocalRelay(), deaf = try SilentPort(listens: true), ipv4 = OSAllocatedUnfairLock(initialState: [Data]())
     let old = Copy(relay, deaf: ipv4)
     try await until("the first is up") { old.lives }
     relay.staySilentOverIPv4()      // from now on it also says why it hangs up, as the real one does

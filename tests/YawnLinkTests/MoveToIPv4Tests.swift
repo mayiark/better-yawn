@@ -3,26 +3,6 @@ import os
 import Testing
 @testable import YawnLink
 
-/// A port on this Mac that is taken but not listened on. macOS gives no answer there, and refuses once it is closed.
-final class SilentPort {
-    private let door = socket(AF_INET, SOCK_STREAM, 0)
-    let port: Int
-    init() throws {
-        var name = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
-        name.sin_family = sa_family_t(AF_INET)
-        name.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let door = door
-        let bound = withUnsafeMutablePointer(to: &name) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(door, $0, size) == 0 && getsockname(door, $0, &size) == 0 }
-        }
-        try #require(bound)
-        port = Int(UInt16(bigEndian: name.sin_port))
-    }
-    private var isOpen = true
-    func shut() { if isOpen { close(door); isOpen = false } }
-    deinit { shut() }
-}
-
 /// One connection to a relay whose IPv4 address can come and go.
 private final class Moving: @unchecked Sendable {
     let relay: LocalRelay, connection: Connection
