@@ -11,12 +11,16 @@ private let chat = HostApp(pid: 20, name: "ChatGPT", url: URL(fileURLWithPath: "
 private struct Desk {
     var rules = PopUpRules(opened: 0, yawn: 99), now = 5.0
     var questions: [AgentQuestion] = []
+    /// Whether nothing was on screen at any moment of the last `wait`. A pop-up is gone again after 8 seconds, so a look at the end
+    /// of a longer one finds nothing either way.
+    var wasQuiet = true
 
     init() { tell(.front(50)); tell(.screen(visible: true)); wait(5) }
     mutating func tell(_ event: PopUpRules.Event) { rules.handle(event, now: now) }
     mutating func wait(_ seconds: Double) {
         let end = now + seconds
-        while let next = rules.nextCheck, next <= end { now = next; tell(.timePassed) }
+        wasQuiet = rules.popUp == nil
+        while let next = rules.nextCheck, next <= end { now = next; tell(.timePassed); wasQuiet = wasQuiet && rules.popUp == nil }
         now = end
     }
     mutating func send() { tell(.questions(questions, apps: ["a": terminal, "b": terminal, "c": chat])) }
@@ -36,7 +40,7 @@ private struct Desk {
     #expect(desk.shown == ["c"])
     desk.wait(7.5); #expect(desk.shown == ["c"], "it gets its full time")
     desk.wait(0.5); #expect(desk.shown == [])
-    desk.wait(600); #expect(desk.shown == [] && desk.rules.nextCheck == nil, "both were on screen once")
+    desk.wait(600); #expect(desk.wasQuiet && desk.rules.nextCheck == nil, "both were on screen once")
 }
 
 @Test func openingAnAppIsAboutEveryoneInIt() {
@@ -44,14 +48,14 @@ private struct Desk {
     desk.ask("a", "b"); desk.wait(2)
     desk.tell(.opened(terminal))
     #expect(desk.shown == [])
-    desk.wait(60); #expect(desk.shown == [])
+    desk.wait(60); #expect(desk.wasQuiet)
 }
 
 @Test func closingIsAboutEveryone() {
     var desk = Desk()
     desk.ask("a", "c"); desk.wait(2)
     desk.tell(.closed); desk.wait(60)
-    #expect(desk.shown == [])
+    #expect(desk.wasQuiet)
 }
 
 @Test func anAnswerLeavesTheOtherItsFullTime() {
@@ -68,7 +72,7 @@ private struct Desk {
     let same = desk.questions
     desk.answer("a"); #expect(desk.shown == [])
     desk.wait(20); desk.questions = same; desk.send(); desk.wait(20)
-    #expect(desk.shown == [], "the command it was about has ended")
+    #expect(desk.wasQuiet, "the command it was about has ended")
     desk.answer("a"); desk.ask("a"); desk.wait(1.1)
     #expect(desk.shown == ["a"], "its next one is")
 }
@@ -85,7 +89,7 @@ private struct Desk {
 @Test func bothWaitForTheLid() {
     var desk = Desk()
     desk.ask("a"); desk.wait(3); desk.tell(.lid(closed: true)); desk.ask("c"); desk.wait(600)
-    #expect(desk.shown == [])
+    #expect(desk.wasQuiet)
     desk.tell(.lid(closed: false)); desk.wait(2.1)
     #expect(desk.shown == ["a", "c"])
 }
@@ -93,7 +97,7 @@ private struct Desk {
 @Test func switchedOffNobodyShows() {
     var desk = Desk()
     desk.tell(.setting(on: false)); desk.ask("a", "c"); desk.wait(60)
-    #expect(desk.shown == [])
+    #expect(desk.wasQuiet)
     desk.tell(.setting(on: true)); desk.wait(60)
-    #expect(desk.shown == [], "old questions stay quiet")
+    #expect(desk.wasQuiet, "old questions stay quiet")
 }

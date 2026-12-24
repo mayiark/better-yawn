@@ -44,6 +44,9 @@ private struct Desk {
     var rules = PopUpRules(opened: 1000, yawn: yawn)
     var now = 1000.0
     var questions: [AgentQuestion] = [], apps = ["a": terminal, "b": terminal, "c": chat]
+    /// Whether nothing was on screen at any moment of the last `wait`. A pop-up is gone again after 8 seconds, so a look at the end
+    /// of a longer one finds nothing either way.
+    var wasQuiet = true
 
     init(visible: Bool = true) {
         tell(.front(50))
@@ -54,7 +57,8 @@ private struct Desk {
     mutating func wait(_ seconds: Double) {
         let end = now + seconds
         var checks = 0
-        while let next = rules.nextCheck, next <= end, checks < 100 { now = next; checks += 1; tell(.timePassed) }
+        wasQuiet = rules.popUp == nil
+        while let next = rules.nextCheck, next <= end, checks < 100 { now = next; checks += 1; tell(.timePassed); wasQuiet = wasQuiet && rules.popUp == nil }
         #expect(checks < 100, "it keeps asking without getting anywhere")
         now = end
     }
@@ -75,13 +79,13 @@ private struct Desk {
     var desk = Desk()
     desk.tell(.front(front)); desk.lid(true); desk.tell(.screen(visible: false))
     desk.tell(.need(.cutOff(.heat))); desk.lid(false); desk.wait(600)
-    #expect(desk.title == nil, "macOS's login screen")
+    #expect(desk.wasQuiet, "macOS's login screen")
     desk.tell(.screen(visible: true)); desk.wait(1.9); #expect(desk.title == nil)
     desk.wait(0.2); #expect(desk.title == "Your Mac went to sleep early" && desk.rules.popUp?.button == nil)
     desk.lid(true); #expect(desk.title == nil && !desk.rules.needIsHandled, "nobody had the time to read it")
     desk.lid(false); desk.wait(2.1); #expect(desk.title != nil)
     desk.wait(8); #expect(desk.title == nil && desk.rules.needIsHandled)
-    desk.lid(true); desk.lid(false); desk.wait(60); #expect(desk.title == nil)
+    desk.lid(true); desk.lid(false); desk.wait(60); #expect(desk.wasQuiet)
 }
 
 @Test func showsOncePerQuestion() {
@@ -93,7 +97,7 @@ private struct Desk {
     desk.wait(7.5); #expect(desk.title != nil)
     desk.wait(0.5); #expect(desk.title == nil)
     desk.send(); desk.wait(3600)
-    #expect(desk.title == nil, "the same question again")
+    #expect(desk.wasQuiet, "the same question again")
     desk.answer("a"); desk.send(); desk.questions = []; desk.send()
     desk.ask("a"); desk.wait(1.1)
     #expect(desk.title != nil, "a new question")
@@ -105,14 +109,14 @@ private struct Desk {
     let old = desk.questions
     desk.answer("a"); desk.wait(20)
     desk.questions = old; desk.send(); desk.wait(20)
-    #expect(desk.title == nil && desk.rules.nextCheck == nil)
+    #expect(desk.wasQuiet && desk.rules.nextCheck == nil)
 }
 
 @Test func aRestartRepeatsNothing() {
     var desk = Desk()
     desk.questions = [AgentQuestion(session: "a", agent: .claude, asked: 990)]
     desk.send(); desk.wait(60)
-    #expect(desk.title == nil)
+    #expect(desk.wasQuiet)
     desk.ask("a"); desk.wait(1.1)
     #expect(desk.title != nil, "its next question is news")
 }
@@ -122,7 +126,7 @@ private struct Desk {
     desk.tell(.front(10)); desk.ask("a"); desk.wait(2)
     #expect(desk.title == nil)
     desk.tell(.front(50)); desk.wait(60)
-    #expect(desk.title == nil, "they saw it")
+    #expect(desk.wasQuiet, "they saw it")
     desk.ask("c", .codex); desk.wait(1.1)
     #expect(desk.title == "Codex needs an answer")
     desk.tell(.front(20))
@@ -148,7 +152,7 @@ private struct Desk {
     #expect(desk.title == "Claude Code and Codex need answers")
     desk.wait(8); #expect(desk.title == nil)
     desk.tell(away(true)); desk.wait(60); desk.tell(away(false)); desk.wait(60)
-    #expect(desk.title == nil, "once is enough")
+    #expect(desk.wasQuiet, "once is enough")
 }
 
 @Test func comingBackToTheAgentItselfIsQuiet() {
@@ -168,8 +172,10 @@ private struct Desk {
 
 @Test func showsNothingUntilItKnowsTheScreen() {
     var desk = Desk(visible: false)
-    desk.ask("a"); desk.wait(60)
-    #expect(desk.title == nil)
+    desk.wait(5); desk.ask("a"); desk.wait(60)      // asked after Yawn was opened, or it would be quiet anyway
+    #expect(desk.wasQuiet)
+    desk.tell(.screen(visible: true)); desk.wait(2.5)
+    #expect(desk.title != nil)
 }
 
 @Test func theSettingTurnsItOff() {
@@ -177,8 +183,9 @@ private struct Desk {
     desk.ask("a"); desk.wait(2); desk.tell(.setting(on: false))
     #expect(desk.title == nil)
     desk.ask("b"); desk.tell(.need(.password)); desk.wait(60)
+    #expect(desk.wasQuiet, "nor does Yawn say anything about itself")
     desk.tell(.setting(on: true)); desk.wait(60)
-    #expect(desk.title == nil, "old questions stay quiet")
+    #expect(desk.wasQuiet, "old questions stay quiet")
     desk.ask("a"); desk.wait(2)
     #expect(desk.title != nil)
 }
@@ -214,7 +221,7 @@ private struct Desk {
     #expect(desk.title == nil)
     desk.ask("a"); desk.wait(2); desk.tell(.closed)
     #expect(desk.title == nil)
-    desk.wait(60); #expect(desk.title == nil)
+    desk.wait(60); #expect(desk.wasQuiet)
 }
 
 @Test func oneForEveryone() {
@@ -295,7 +302,7 @@ private struct Desk {
 @Test func yawnIsQuietWhileItsOwnWindowIsInFront() {
     var desk = Desk()
     desk.tell(.front(yawn)); desk.tell(.need(.password)); desk.tell(.front(50)); desk.wait(60)
-    #expect(desk.title == nil)
+    #expect(desk.wasQuiet)
 }
 
 // MARK: - With a timer
