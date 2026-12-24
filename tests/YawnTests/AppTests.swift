@@ -1882,19 +1882,19 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     }
 
     /// Bringing the agents' settings up to date may take long. Until then nothing waits, complains or changes them.
-    @Test func aSlowUpdateOfTheAgentsHoldsNothingUp() async {
+    @Test(arguments: [false, true]) func aSlowUpdateOfTheAgentsHoldsNothingUp(removes: Bool) async {
         let w = World(), slow = DispatchSemaphore(value: 0)
         w.hooks.slow = slow
         w.hooks.states[.claude] = .installed
         await w.blocker.set(.ready)
         await w.app.start()
         #expect(await w.until { await w.blocker.held })
-        let setup = Task { await w.app.run(.claude) }
-        try? await Task.sleep(for: .milliseconds(30))
+        let change = Task { if removes { await w.app.remove() } else { await w.app.run(.claude) } }
+        for _ in 0..<50 where w.hooks.order.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(w.hooks.order.isEmpty)
         slow.signal()
-        await setup.value
-        #expect(w.hooks.order == ["refresh", "install"] && w.hooks.onMain.isEmpty)
+        await change.value
+        #expect(w.hooks.order == ["refresh"] + (removes ? ["uninstall", "uninstall"] : ["install"]) && w.hooks.onMain.isEmpty)
         await w.end()
     }
 
