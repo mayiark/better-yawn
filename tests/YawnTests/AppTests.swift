@@ -144,6 +144,7 @@ private final class Own: ShortcutMaking, @unchecked Sendable {
     var fails = false, mayReplace = false, isAdded = false, wasThere = false, opened = 0, cleaned = 0, looks = 0
     func add() async throws -> Bool {
         if fails { throw Failure() }
+        if isSlow { try await Task.sleep(for: .seconds(60)) }
         opened += 1
         return mayReplace
     }
@@ -1308,6 +1309,16 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         phone.press()
         await run.value
         #expect(w.app.steps[.phone] == .done && phone.newKeys == 0)
+        await w.end()
+    }
+
+    @Test func leavingWhileItsOwnIsMadeDoesNotLeadToTheCode() async {
+        let (w, phone, own) = await withOwn()
+        (own.isSlow, phone.isFree) = (true, true)
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .making && phone.isPaired })
+        run.cancel(); await run.value
+        #expect(w.app.phoneShortcut != .code && w.app.phoneLink == nil)
         await w.end()
     }
 
