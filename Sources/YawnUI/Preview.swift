@@ -45,6 +45,7 @@ import YawnCore
     var phoneIsPaired = false
     var phoneTrouble: PhoneTrouble?
     var phoneIsTaken = false
+    var phoneIsLost = false
     var codexIsInTerminal = false
     var claudeIsInTerminal = false
     private(set) var openedRemoteControl: [AgentKind] = []

@@ -109,7 +109,8 @@ struct SettingsView: View {
             choice("After an agent stops, stay awake for", \.graceMinutes, [0, 5, 10, 15, 30], minutes)
                 .modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
-            if phoneIsOurs { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
+            // One that is lost can be given up here, or the menu would ask for good.
+            if phoneIsOurs || controller.phoneIsLost { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
             if phoneIsOurs, let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
             if controller.phoneIsPaired, controller.phoneIsTaken { Lines(Self.taken, 13, 600, line: 17, width: column) }
             if controller.steps[.phone] != .notNeeded {

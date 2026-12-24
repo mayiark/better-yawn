@@ -95,11 +95,12 @@ private struct Login: LoginItem {
     lazy var blocker: any RemovableBlocking = parts
 
     /// The first thing Yawn shows about itself in this many seconds.
-    func popUp(within seconds: Double, then: (Controller) async -> Void = { _ in }) async -> PopUp? {
+    func popUp(within seconds: Double, setup: Bool? = nil, then: (Controller) async -> Void = { _ in }) async -> PopUp? {
         let app = Controller(Pieces(agents: mac, hooks: parts, installedAgents: { self.agents }, sensors: mac, blocker: blocker,
                                     phone: nil, login: Login(), clock: clock, folder: folder, sleepIsOff: { false },
                                     open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
         await app.start()
+        if let setup { #expect(app.opensSetup(quietly: true) == setup) }
         _ = await clock.until(within: seconds) { app.popUps?.popUp != nil }
         let found = app.popUps?.popUp
         await then(app)
@@ -143,6 +144,16 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     mac.parts.helper = .notInstalled
     #expect(await mac.popUp(within: 5) { $0.opensAtLogin = true } == nil)
     #expect(await mac.popUp(within: 100) == nil)
+    mac.end()
+}
+
+/// Setup opens by itself then, so a pop-up half a minute later would only say it again. After the next login it does.
+@MainActor @Test func aHelperThatIsGoneIsSaidBySetupFirst() async {
+    let mac = Launches()
+    #expect(await mac.popUp(within: 5, setup: false) == nil)
+    mac.parts.helper = .notInstalled
+    #expect(await mac.popUp(within: 100, setup: true) == nil)
+    #expect(await mac.popUp(within: 200, setup: false) == .yawn(.password))
     mac.end()
 }
 

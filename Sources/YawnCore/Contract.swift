@@ -306,6 +306,8 @@ public enum PhoneTrouble: Sendable {
     func useServer(_ address: String) async -> ServerProblem?
     /// Whether an iPhone is set up: this Mac has its keys, and a press has arrived.
     var phoneIsPaired: Bool { get }
+    /// An iPhone was set up and can't wake this Mac any more, because its keys are gone or only count on the Mac before this one.
+    var phoneIsLost: Bool { get }
     /// Only while the iPhone may wake this Mac, and only once it has lasted a while. Also before the first press.
     var phoneTrouble: PhoneTrouble? { get }
     /// The iPhone button belongs to another Mac, or to an earlier setup of this one. The phone step stops there until

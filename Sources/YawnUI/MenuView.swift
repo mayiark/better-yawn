@@ -144,8 +144,11 @@ struct MenuCardView: View, @preconcurrency Equatable {
 }
 
 extension YawnControlling {
-    /// Yawn works without an iPhone, and Settings offers it. An update of the helper isn't setup.
-    var needsSetup: Bool { steps.contains { $0 != .phone && !($0 == .keepAwake && oldHelperWorks) && $1 != .done && $1 != .notNeeded } }
+    /// Yawn works without an iPhone, and Settings offers it. But someone who had one counts on it. An update of the helper isn't setup.
+    var needsSetup: Bool {
+        phoneIsLost && settings.wakesFromPhone
+            || steps.contains { $0 != .phone && !($0 == .keepAwake && oldHelperWorks) && $1 != .done && $1 != .notNeeded }
+    }
 
     /// macOS never got the password, or the helper it was for is gone.
     var needsPassword: Bool {

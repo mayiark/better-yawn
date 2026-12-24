@@ -113,7 +113,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
     }
 
-    /// Quietly means no windows at all, even if setup isn't finished.
+    /// Quietly means no windows, even if setup isn't finished. Only a lost helper opens setup then too, once.
     private func start(quietly: Bool) async {
         if Launch.current == .real {
             if quietly, MoveToApplications.isNeeded(bundlePath: Bundle.main.bundlePath) { return NSApp.terminate(nil) }
@@ -134,8 +134,8 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             return YawnWindows.showLastPage(controller)
         }
         // Without the password Yawn can't do its job, and perhaps it was only moved to Applications, as setup says. Setup
-        // asks for nothing before a click. If something stops working later, the menu and a pop-up say so.
-        if !quietly, controller.neverHadPassword { YawnWindows.showSetup(controller) }
+        // asks for nothing before a click. If something else stops working later, the menu and a pop-up say so.
+        if controller.opensSetup(quietly: quietly) { YawnWindows.showSetup(controller, again: !controller.neverHadPassword) }
     }
 
     /// Opening Yawn again while it runs, for people who can't find the menu bar icon.

@@ -1543,6 +1543,94 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await forgetful.end(); await first.end()
     }
 
+    /// Yawn was in the Trash until its helper left, or came to a new Mac without it. Somebody who says no is left alone.
+    @Test(arguments: [false, true]) func aHelperThatIsGoneOpensSetupOnce(quietly: Bool) async {
+        let first = World()
+        await first.app.start()
+        #expect(first.app.opensSetup(quietly: false) && !first.app.opensSetup(quietly: true), "never had the password")
+        await first.app.run(.keepAwake)
+        #expect(!first.app.opensSetup(quietly: quietly))
+        await first.app.stop()
+        func open(_ status: BlockerStatus, _ then: (World) async -> Void = { _ in }) async -> Bool {
+            let w = World(folder: first.folder)
+            await w.blocker.set(status)
+            await w.app.start()
+            let opens = w.app.opensSetup(quietly: quietly)
+            await then(w)
+            await w.app.stop()
+            return opens
+        }
+        #expect(await !open(.ready))
+        #expect(await !open(.outdated), "after an update")
+        #expect(await !open(.unavailable("Not answering.")), "after a restart")
+        let opened = await open(.notInstalled) { w in
+            #expect(!w.app.opensSetup(quietly: quietly))
+            await w.blocker.fail(prepare: BlockerError.cancelled)
+            await w.app.run(.keepAwake)
+        }
+        #expect(opened)
+        for _ in 0..<3 { #expect(await !open(.notInstalled), "they said no") }
+        let openedAgain = await open(.notInstalled) { w in
+            await w.app.run(.keepAwake)
+            #expect(w.app.steps[.keepAwake] == .done)
+        }
+        #expect(!openedAgain)
+        #expect(await open(.notInstalled), "gone another time")
+        await first.end()
+    }
+
+    /// Nobody could remember that it was already said, so it would come after every login.
+    @Test func setupStaysClosedAtLoginIfThatCannotBeSaved() async throws {
+        let first = World()
+        await first.app.start()
+        await first.app.run(.keepAwake)
+        await first.app.stop()
+        let w = World(folder: first.folder)
+        await w.blocker.set(.notInstalled)
+        await w.app.start()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: first.folder.path)
+        #expect(!w.app.opensSetup(quietly: true))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: first.folder.path)
+        await w.end()
+    }
+
+    /// Its keys only count on the Mac before this one. Setup may be over, or the password came from the menu.
+    @Test func aLostIPhoneKeepsAskingForSetup() async throws {
+        let w = World(), phone = Phone()
+        (w.phone, phone.isFree) = (phone, true)
+        try FileManager.default.createDirectory(at: w.folder, withIntermediateDirectories: true)
+        try Data(#"{"settings":{"wakesFromPhone":true},"heardFromPhone":true,"setupWasFinished":true,"stepsThatWorked":["keepAwake","claude","phone"]}"#.utf8).write(to: w.folder.appending(path: "state.json"))
+        await w.blocker.set(.notInstalled)
+        await w.app.start()
+        #expect(w.app.opensSetup(quietly: true))
+        await w.app.run(.keepAwake); await w.app.run(.claude)
+        #expect(w.app.phoneIsLost && w.app.needsSetup)
+        // They look at the iPhone's page and leave it.
+        let look = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) })
+        look.cancel(); await look.value
+        #expect(await w.until { !phone.isPaired })
+        #expect(w.app.phoneIsLost && w.app.needsSetup)
+        w.app.settings.wakesFromPhone = false
+        #expect(!w.app.needsSetup, "given up")
+        w.app.settings.wakesFromPhone = true
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { phone.press(); return w.app.steps[.phone] == .done })       // one before the new keys doesn't count
+        run.cancel(); await run.value
+        #expect(!w.app.phoneIsLost && !w.app.needsSetup)
+        await w.end()
+    }
+
+    /// Without one, or with one that another Mac took over, nothing asks.
+    @Test func anIPhoneNobodySetUpIsNotLost() async {
+        let w = World(), phone = Phone()
+        w.phone = phone
+        await w.app.start()
+        await w.app.run(.keepAwake); await w.app.run(.claude)
+        #expect(w.app.steps[.phone] == .waiting && !w.app.phoneIsLost && !w.app.needsSetup)
+        await w.end()
+    }
+
     @Test func aFailedHookSaysWhy() async {
         let w = World()
         w.hooks.fails = true

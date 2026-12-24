@@ -56,8 +56,10 @@ public struct YawnKeys: Scene {
     public static var setupIsOpen: Bool { setup != nil && flow.map(isUnfinished) ?? false }
     static func isUnfinished(_ flow: SetupFlow) -> Bool { flow.page != .finish || flow.ending != .ready }
 
-    /// `only` leaves the other agents as they are.
-    public static func showSetup(_ controller: any YawnControlling, only: [AgentKind]? = nil) { showSetup(controller, phoneAgain: false, only: only) }
+    /// `only` leaves the other agents as they are. `again` is for someone who was through setup before.
+    public static func showSetup(_ controller: any YawnControlling, only: [AgentKind]? = nil, again: Bool = false) {
+        showSetup(controller, phoneAgain: false, only: only, again: again)
+    }
 
     /// For the pretend version. Everybody else gets there through setup.
     public static func showLastPage(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false, lastPage: true) }
@@ -67,12 +69,12 @@ public struct YawnKeys: Scene {
 
     /// `phoneAgain` opens only the iPhone's page. One setup window is enough, so the one that is already open stays, except
     /// for its last page.
-    static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool, lastPage: Bool = false, only: [AgentKind]? = nil) {
+    static func showSetup(_ controller: any YawnControlling, phoneAgain: Bool, lastPage: Bool = false, only: [AgentKind]? = nil, again: Bool = false) {
         if isInTheWay(flow, phoneAgain: phoneAgain) { setup?.window.close() }
         if setup == nil {
             let flow = SetupFlow(controller: controller, phoneAgain: phoneAgain, only: only)
             // Coming back to finish: the welcome was already read.
-            if lastPage { flow.start(at: .finish) } else if phoneAgain || controller.steps.values.contains(.done) { flow.start() }
+            if lastPage { flow.start(at: .finish) } else if phoneAgain || again || controller.steps.values.contains(.done) { flow.start() }
             let window = HostWindow(title: "Set up Yawn", resizes: true) { close in
                 SetupWindow(flow: flow, fit: { mover?.fit($0) }, onClose: { flyOut(flow, close) })
             }

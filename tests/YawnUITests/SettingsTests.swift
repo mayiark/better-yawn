@@ -73,6 +73,18 @@ import YawnCore
         #expect(said.contains("Set up iPhone") && !said.contains("Let my iPhone wake this Mac") && !said.contains(PhoneTrouble.noServer.text))
     }
 
+    /// Set up on the Mac before this one. The menu asks for setup, so there has to be a way to say no.
+    @Test func aLostIPhoneCanBeSetUpOrGivenUp() {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
+        #expect(!fake.needsSetup, "it is optional")
+        fake.phoneIsLost = true
+        #expect(fake.needsSetup)
+        func said() -> [String] { Accessible.elements(SettingsView(controller: fake)).map(\.label) }
+        #expect(said().contains("Set up iPhone") && said().contains("Let my iPhone wake this Mac"))
+        fake.settings.wakesFromPhone = false
+        #expect(!fake.needsSetup && said().contains("Let my iPhone wake this Mac"), "the switch doesn't go away under the pointer")
+    }
+
     /// They hold back the iPhone too, so they stay useful without the agents.
     @Test func theLimitsCountForAnyoneWhoKeepsTheMacAwake() {
         let fake = FakeController()

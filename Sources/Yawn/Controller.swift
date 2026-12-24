@@ -136,6 +136,9 @@ struct NoPhone: PhoneLinking {
     var sendsAutomation: Bool { pieces.macOS >= 27 }
     private(set) var ownServer: String?
     private(set) var phoneIsPaired = false
+    var phoneIsLost: Bool {
+        steps[.phone] != .notNeeded && !phoneIsPaired && coordinator.stepsThatWorked.contains(SetupStep.phone.rawValue)
+    }
     /// Also before the first press.
     private var hasPhoneKeys = false
     private var keyIsMissing = false
@@ -185,6 +188,19 @@ struct NoPhone: PhoneLinking {
     var hasBegunSetup: Bool { !coordinator.stepsThatWorked.isEmpty }
     /// Yawn could never keep this Mac awake, because nobody gave the password. An older helper had it.
     var neverHadPassword: Bool { !coordinator.stepsThatWorked.contains(SetupStep.keepAwake.rawValue) && !helperIsOutdated }
+
+    /// Whether opening Yawn opens setup too. Call once, after `start`. Someone whose helper is gone may think that everything
+    /// still works: Yawn was in the Trash for a while, or came to a new Mac without it. They see setup once, also after
+    /// logging in, and not again until a helper has worked in between. One that is old or slow to answer isn't gone.
+    func opensSetup(quietly: Bool) -> Bool {
+        if neverHadPassword { return !quietly }
+        guard helperIsGone, removal == .no, !coordinator.stepsThatWorked.contains(Self.told(.keepAwake)) else { return false }
+        coordinator.stepsThatWorked.insert(Self.told(.keepAwake))
+        guard coordinator.isSaved || !quietly else { return false }     // or it would come after every login
+        setupSaidIt = true
+        return true
+    }
+
     var isSetUp: Bool { steps.values.allSatisfy { $0 == .done || $0 == .notNeeded } }
 
     @ObservationIgnored private let pieces: Pieces
@@ -196,6 +212,10 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var helperCheck: Task<Void, Never>?
     /// The helper worked before, and still didn't answer after a while.
     @ObservationIgnored private var helperIsLost = false
+    /// It isn't on this Mac at all.
+    @ObservationIgnored private var helperIsGone = false
+    /// Setup opened because of that, so no pop-up has to say it again.
+    @ObservationIgnored private var setupSaidIt = false
     /// The pop-up about it was seen since Yawn was opened.
     @ObservationIgnored private var helperWasTold = false
     @ObservationIgnored private var reachable: Task<Void, Never>?
@@ -281,14 +301,14 @@ struct NoPhone: PhoneLinking {
             let worked = coordinator.stepsThatWorked.union(done.map(\.rawValue)).subtracting(done.map(Self.told))
             if worked != coordinator.stepsThatWorked { coordinator.stepsThatWorked = worked }
         }
-        if steps[.keepAwake] == .done { helperIsLost = false }
+        if steps[.keepAwake] == .done { (helperIsLost, setupSaidIt) = (false, false) }
         updatePopUp()
     }
 
     /// Only what worked before. Steps the user skipped are their choice.
     private var need: YawnNeed? {
         let password: YawnNeed? = helperIsLost && steps[.keepAwake] == .waiting ? .password : nil
-        if password != nil, !helperIsOutdated { return password }
+        if password != nil, !helperIsOutdated { return setupSaidIt ? nil : password }
         // The old helper still works, so what Yawn no longer hears goes first. Once is enough for the update.
         let update = helperWasTold ? nil : password
         guard refreshed else { return update }
@@ -314,7 +334,7 @@ struct NoPhone: PhoneLinking {
 
     private static let agents = [(SetupStep.claude, AgentKind.claude), (.codex, .codex)]
 
-    /// Saved with the steps that worked, for an agent whose loss the user has heard of. It goes once that agent is connected again.
+    /// Saved with the steps that worked, for an agent or a helper whose loss the user has heard of. It goes once that works again.
     private static func told(_ step: SetupStep) -> String { "\(step.rawValue) is gone" }
 
     /// Yawn's entries are gone, or the file can't be read or turns them off. The agent may have been reset, or its settings
@@ -715,6 +735,7 @@ struct NoPhone: PhoneLinking {
 
     private func lookAtHelper() async -> BlockerStatus {
         let found = await pieces.blocker.status()
+        helperIsGone = found == .notInstalled
         if helperIsOutdated != (found == .outdated) { helperIsOutdated.toggle() }
         return found
     }
