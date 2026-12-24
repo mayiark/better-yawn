@@ -213,7 +213,7 @@ extension PopUpKeeper {
         }, turnSleepOn: { [weak self] in
             if controller.steps[.keepAwake] != .done { self?.letGo() }
             Task { await self?.turnSleepBackOn(controller) }
-        })
+        }, setupIsOpen: YawnWindows.setupIsOpen)
     }
 
     private func askForPassword(_ controller: any YawnControlling) async {

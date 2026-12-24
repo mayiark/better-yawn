@@ -105,6 +105,27 @@ import YawnCore
         FakeController(status: status, steps: Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .done) }).merging(steps) { $1 })
     }
 
+    /// The iPhone's page may be all that is left, and another window may cover it.
+    @Test func leadsBackToTheOpenSetup() async throws {
+        func titles(_ fake: FakeController, setupIsOpen: Bool) -> [String] {
+            MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}, setupIsOpen: setupIsOpen).choices.map(\.title)
+        }
+        let fake = controller(.init(), [.phone: .waiting])
+        #expect(titles(fake, setupIsOpen: true) == ["Finish setup", "Settings", "Quit Yawn"])
+        #expect(titles(fake, setupIsOpen: false) == ["Settings", "Quit Yawn"])
+        fake.removal = .running
+        #expect(titles(fake, setupIsOpen: true) == ["Settings", "Quit Yawn"])
+        fake.removal = .no
+        fake.results[.phone] = [.needsYou("")]
+        let flow = SetupFlow(controller: fake)
+        flow.start()
+        #expect(flow.page == .phone && YawnWindows.isUnfinished(flow))
+        flow.skip()
+        #expect(flow.page == .finish && !YawnWindows.isUnfinished(flow), "only Done is left")
+        flow.close()
+        #expect(!YawnWindows.setupIsOpen)
+    }
+
     @Test func offersWhatNeedsDoing() {
         func titles(_ fake: FakeController) -> [String] {
             MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}).choices.map(\.title)

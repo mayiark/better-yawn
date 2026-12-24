@@ -44,11 +44,17 @@ public struct YawnKeys: Scene {
 
 @MainActor public enum YawnWindows {
     private static var setup: HostWindow?
+    private static weak var flow: SetupFlow?
     private static var settings: HostWindow?
     private static var mover: BesideMover?
 
     /// Call this right before macOS asks for the password, and what it returns right after.
     public static func aroundPassword() -> () -> Void { AroundPassword.begin([setup, settings].compactMap { $0 }) }
+
+    /// Yawn has no icon in the Dock, and Command-Tab leaves it out. So if another window covers setup, the menu and opening
+    /// Yawn again bring it back. On its last page nothing is left to do.
+    public static var setupIsOpen: Bool { setup != nil && flow.map(isUnfinished) ?? false }
+    static func isUnfinished(_ flow: SetupFlow) -> Bool { flow.page != .finish || flow.ending != .ready }
 
     /// `only` leaves the other agents as they are.
     public static func showSetup(_ controller: any YawnControlling, only: [AgentKind]? = nil) { showSetup(controller, phoneAgain: false, only: only) }
@@ -73,6 +79,7 @@ public struct YawnKeys: Scene {
             flow.end = { [weak window] in window?.window.close() }
             window.onClose = { mover?.stop(); mover = nil; flow.close(); setup = nil }
             setup = window
+            self.flow = flow
         }
         setup?.show()
     }

@@ -19,9 +19,10 @@ struct MenuCard: Equatable {
     var choices: [Choice] { [main, later].compactMap { $0 } + others }
 
     @MainActor init(_ controller: any YawnControlling, enterPassword: @escaping () -> Void, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void,
-                    turnSleepOn: @escaping () -> Void = {}) {
+                    turnSleepOn: @escaping () -> Void = {},
+                    setupIsOpen: Bool = false) {
         let isLeaving = controller.removal != .no       // then only quitting is left
-        let setup = controller.needsSetup && !isLeaving ? Choice(title: "Finish setup", press: openSetup) : nil
+        let setup = (controller.needsSetup || setupIsOpen) && !isLeaving ? Choice(title: "Finish setup", press: openSetup) : nil
         (face, words) = controller.menuLook
         if controller.asksAboutSleep {
             main = .init(title: Self.sleepOn, press: turnSleepOn)
