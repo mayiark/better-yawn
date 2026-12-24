@@ -31,9 +31,13 @@ import Testing
         try tool("launchctl", """
             echo "$1" >> '\(state)/calls'
             case $1 in
-              bootstrap) [ ! -e '\(state)/refuse' ] && touch '\(state)/loaded' ;;
-              bootout) rm -f '\(state)/loaded'; [ -e '\(state)/killed' ] || rm -f '\(marker)' '\(state)/disabled' ;;
-              print) [ -e '\(state)/loaded' ] ;;
+              bootstrap) [ ! -e '\(state)/refuse' ] && [ ! -e '\(state)/loaded' ] && touch '\(state)/loaded' ;;
+              bootout) if [ -e '\(state)/slow' ]; then touch '\(state)/ending'; else rm -f '\(state)/loaded'; fi; [ -e '\(state)/killed' ] || rm -f '\(marker)' '\(state)/disabled' ;;
+              print)
+                if [ -e '\(state)/ending' ]; then
+                  echo x >> '\(state)/ending'; [ $(wc -l < '\(state)/ending') -lt 3 ] || rm -f '\(state)/ending' '\(state)/loaded'
+                fi
+                [ -e '\(state)/loaded' ] ;;
             esac
             """)
         try tool("pmset", "echo \"$*\" >> '\(state)/calls'; [ -e '\(state)/stuck' ] || rm -f '\(state)/disabled'")
@@ -95,6 +99,15 @@ import Testing
         #expect(try String(contentsOfFile: files.helper, encoding: .utf8) == "old", "the one that works stays")
         #expect(try FileManager.default.contentsOfDirectory(atPath: files.toolsFolder) == [HelperWire.installedLabel])
         #expect(calls.last == "bootstrap", "it isn't stopped")
+    }
+
+    /// launchd may answer before the old one is gone, and doesn't take a second one until then.
+    @Test func anUpdateWaitsUntilTheOldHelperIsGone() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        set("slow")
+        #expect(try run(script.install(hash: hash)) == 0)
+        #expect(files.areIntact() && calls.suffix(5) == ["bootout", "print", "print", "print", "bootstrap"])
     }
 
     @Test(arguments: ["changed", "link", "missing"])
