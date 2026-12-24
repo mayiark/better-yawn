@@ -58,8 +58,10 @@ private func find(_ apps: [pid_t: (HostApp, Bool)]) -> (pid_t) -> (app: HostApp,
     #expect(!Screen(session: ["CGSSessionScreenIsLocked": true], isOn: true).isVisible)
     #expect(!Screen(session: [kCGSessionOnConsoleKey: false], isOn: true).isVisible)
     var screen = Screen(session: [:], isOn: true)
-    for (off, on) in [(Screen.locked, Screen.unlocked), (NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
-                      (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification)] {
+    for (center, off, on) in [(Listener.Center.everyone, Screen.locked, Screen.unlocked),
+                              (.workspace, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
+                              (.workspace, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification)] {
+        for name in [off, on] { #expect(Screen.news.contains { $0 == (center, name) }, "nobody tells Yawn about \(name.rawValue)") }
         screen.heard(off); #expect(!screen.isVisible)
         screen.heard(on); #expect(screen.isVisible)
     }
