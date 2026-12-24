@@ -1391,34 +1391,34 @@ extension SessionTracker {
     }
     private static let realCodex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex })
 
-    @Test(arguments: [AgentKind.claude], files) func addsAndRemovesWithoutTouchingAnythingElse(agent: AgentKind, before: String) throws {
+    @Test(arguments: files) func addsAndRemovesWithoutTouchingAnythingElse(before: String) throws {
         let box = try Sandbox(); defer { box.remove() }
-        try box.write(before, agent)
-        #expect(box.installer.status(of: agent) == .notInstalled)
-        try box.installer.install(for: agent)
-        #expect(box.installer.status(of: agent) == .installed)
-        let installed = try box.text(agent)
+        try box.write(before, .claude)
+        #expect(box.installer.status(of: .claude) == .notInstalled)
+        try box.installer.install(for: .claude)
+        #expect(box.installer.status(of: .claude) == .installed)
+        let installed = try box.text(.claude)
         #expect(try JSONSerialization.jsonObject(with: Data(installed.utf8)) is [String: Any])
-        try box.installer.install(for: agent)
-        #expect(try box.text(agent) == installed)
+        try box.installer.install(for: .claude)
+        #expect(try box.text(.claude) == installed)
 
-        try box.installer.uninstall(for: agent)
+        try box.installer.uninstall(for: .claude)
         // A list or an object that was already empty isn't told apart from one Yawn emptied.
         let expected = before == "{\n}\n" ? "{}\n" : before.replacing(",\n\t\t\"Interrupt\": []", with: "")
-        #expect(try box.text(agent) == expected)
-        for file in [box.paths.hook, box.paths.app, box.paths.events, box.paths.record(agent)] { #expect(!FileManager.default.fileExists(atPath: file.path)) }
+        #expect(try box.text(.claude) == expected)
+        for file in [box.paths.hook, box.paths.app, box.paths.events, box.paths.record(.claude)] { #expect(!FileManager.default.fileExists(atPath: file.path)) }
     }
 
     /// Settings can hold API keys.
-    @Test(arguments: [AgentKind.claude]) func keepsNoCopyOfTheSettings(agent: AgentKind) throws {
+    @Test func keepsNoCopyOfTheSettings() throws {
         let box = try Sandbox(); defer { box.remove() }
-        try box.write("{\"key\": \"SECRET\"}", agent)
-        let folder = box.paths.folder(agent), leftover = folder.appending(path: ".yawn-\(UUID().uuidString)"), other = folder.appending(path: ".yawn-mine")
+        try box.write("{\"key\": \"SECRET\"}", .claude)
+        let folder = box.paths.folder(.claude), leftover = folder.appending(path: ".yawn-\(UUID().uuidString)"), other = folder.appending(path: ".yawn-mine")
         for file in [leftover, other] { try Data("SECRET".utf8).write(to: file) }   // the first as if a save had crashed
-        try box.installer.install(for: agent)
+        try box.installer.install(for: .claude)
         let files = FileManager.default.enumerator(at: box.root, includingPropertiesForKeys: [.isRegularFileKey])!.compactMap { $0 as? URL }
         let copies = files.filter { (try? String(contentsOf: $0, encoding: .utf8))?.contains("SECRET") == true }.map(\.lastPathComponent)
-        #expect(Set(copies) == [box.paths.settings(agent).lastPathComponent, ".yawn-mine"])
+        #expect(Set(copies) == [box.paths.settings(.claude).lastPathComponent, ".yawn-mine"])
     }
 
     /// The disk seems full halfway, and nothing in the folder can be deleted. So the unfinished copy stays as it was
@@ -1459,8 +1459,8 @@ extension SessionTracker {
     }
 
     /// Rewrites what is installed as if an older Yawn had done it.
-    private func makeOld(_ box: Sandbox, _ agent: AgentKind) throws {
-        for file in [box.paths.settings(agent), box.paths.record(agent)] {
+    private func makeOld(_ box: Sandbox) throws {
+        for file in [box.paths.settings(.claude), box.paths.record(.claude)] {
             let text = try String(contentsOf: file, encoding: .utf8).replacing("\\/", with: "/")
             #expect(text.contains("else cat >/dev/null; fi"))
             try Data(text.replacing("else cat >/dev/null; fi", with: "fi").utf8).write(to: file)
@@ -1468,83 +1468,83 @@ extension SessionTracker {
         try Data("newer program".utf8).write(to: box.program)
     }
 
-    @Test(arguments: [AgentKind.claude]) func updateRefreshesOnlyWhatItMust(agent: AgentKind) throws {
+    @Test func updateRefreshesOnlyWhatItMust() throws {
         let box = try Sandbox(); defer { box.remove() }
-        func inode() throws -> Int? { try FileManager.default.attributesOfItem(atPath: box.paths.settings(agent).path)[.systemFileNumber] as? Int }
-        try box.write("{ \"a\": 1 }", agent)
+        func inode() throws -> Int? { try FileManager.default.attributesOfItem(atPath: box.paths.settings(.claude).path)[.systemFileNumber] as? Int }
+        try box.write("{ \"a\": 1 }", .claude)
         box.installer.refresh()
         #expect(!FileManager.default.fileExists(atPath: box.paths.hook.path))         // never installed
-        #expect(try box.text(agent) == "{ \"a\": 1 }")
+        #expect(try box.text(.claude) == "{ \"a\": 1 }")
 
-        try box.installer.install(for: agent)
-        let working = box.installer.status(of: agent), text = try box.text(agent), file = try inode()
+        try box.installer.install(for: .claude)
+        let working = box.installer.status(of: .claude), text = try box.text(.claude), file = try inode()
         try Data("newer program".utf8).write(to: box.program)
-        #expect(box.installer.status(of: agent) == .outdated)
+        #expect(box.installer.status(of: .claude) == .outdated)
         box.installer.refresh()
-        #expect(box.installer.status(of: agent) == working)
-        #expect(try box.text(agent) == text)
+        #expect(box.installer.status(of: .claude) == working)
+        #expect(try box.text(.claude) == text)
         #expect(try inode() == file)                                                  // not even saved again
 
-        try makeOld(box, agent)
-        #expect(box.installer.status(of: agent) == .outdated)
+        try makeOld(box)
+        #expect(box.installer.status(of: .claude) == .outdated)
         box.installer.refresh()
-        #expect(box.installer.status(of: agent) == working)
-        #expect(try box.text(agent) == text)
+        #expect(box.installer.status(of: .claude) == working)
+        #expect(try box.text(.claude) == text)
     }
 
-    @Test(arguments: [AgentKind.claude], [false, true]) func updateNeverPutsBackWhatTheUserRemoved(agent: AgentKind, older: Bool) throws {
+    @Test(arguments: [false, true]) func updateNeverPutsBackWhatTheUserRemoved(older: Bool) throws {
         let box = try Sandbox(); defer { box.remove() }
-        try box.installer.install(for: agent)
-        if older { try makeOld(box, agent) }
-        let fewer = try box.text(agent).replacing("\"Stop\"", with: "\"Removed\"").replacing("yawn-hook", with: "gone", maxReplacements: 2)
-        try box.write(fewer, agent)
+        try box.installer.install(for: .claude)
+        if older { try makeOld(box) }
+        let fewer = try box.text(.claude).replacing("\"Stop\"", with: "\"Removed\"").replacing("yawn-hook", with: "gone", maxReplacements: 2)
+        try box.write(fewer, .claude)
         box.installer.refresh()
-        #expect(try box.text(agent) == fewer)
-        try box.write("{}", agent)
+        #expect(try box.text(.claude) == fewer)
+        try box.write("{}", .claude)
         box.installer.refresh()
-        #expect(try box.text(agent) == "{}")
+        #expect(try box.text(.claude) == "{}")
     }
 
-    @Test(arguments: [AgentKind.claude], [false, true]) func removalLeavesNoEntriesBehind(agent: AgentKind, older: Bool) throws {
+    @Test(arguments: [false, true]) func removalLeavesNoEntriesBehind(older: Bool) throws {
         let box = try Sandbox(); defer { box.remove() }
-        try box.write("{ \"a\": 1 }", agent)
-        try box.installer.install(for: agent)
-        if older { try makeOld(box, agent) }
+        try box.write("{ \"a\": 1 }", .claude)
+        try box.installer.install(for: .claude)
+        if older { try makeOld(box) }
         else {
-            try box.write(box.text(agent).replacing("\"timeout\": 3", with: "\"timeout\": 9"), agent)
-            try box.installer.install(for: agent)
+            try box.write(box.text(.claude).replacing("\"timeout\": 3", with: "\"timeout\": 9"), .claude)
+            try box.installer.install(for: .claude)
         }
-        try box.installer.uninstall(for: agent)
-        #expect(try box.text(agent) == "{ \"a\": 1 }")
+        try box.installer.uninstall(for: .claude)
+        #expect(try box.text(.claude) == "{ \"a\": 1 }")
     }
 
-    @Test(arguments: [AgentKind.claude]) func keepsHardLinksTogether(agent: AgentKind) throws {
+    @Test func keepsHardLinksTogether() throws {
         let box = try Sandbox(); defer { box.remove() }
         let other = box.root.appending(path: "other name")
-        try box.write("{ \"a\": 1 }", agent)
-        try FileManager.default.linkItem(at: box.paths.settings(agent), to: other)
-        try box.installer.install(for: agent)
-        #expect(try box.text(agent).contains("yawn-hook"))
-        #expect(try String(contentsOf: other, encoding: .utf8) == box.text(agent))
-        try box.installer.uninstall(for: agent)
-        #expect(try box.text(agent) == "{ \"a\": 1 }")                                // and nothing after it
-        #expect(try String(contentsOf: other, encoding: .utf8) == box.text(agent))
+        try box.write("{ \"a\": 1 }", .claude)
+        try FileManager.default.linkItem(at: box.paths.settings(.claude), to: other)
+        try box.installer.install(for: .claude)
+        #expect(try box.text(.claude).contains("yawn-hook"))
+        #expect(try String(contentsOf: other, encoding: .utf8) == box.text(.claude))
+        try box.installer.uninstall(for: .claude)
+        #expect(try box.text(.claude) == "{ \"a\": 1 }")                                // and nothing after it
+        #expect(try String(contentsOf: other, encoding: .utf8) == box.text(.claude))
     }
 
-    @Test(arguments: [AgentKind.claude]) func makesAndRemovesItsOwnFile(agent: AgentKind) throws {
+    @Test func makesAndRemovesItsOwnFile() throws {
         let box = try Sandbox(); defer { box.remove() }
-        try box.installer.install(for: agent)
-        #expect(try box.text(agent).contains("UserPromptSubmit"))
-        try box.installer.uninstall(for: agent)
-        #expect(!FileManager.default.fileExists(atPath: box.paths.settings(agent).path))
+        try box.installer.install(for: .claude)
+        #expect(try box.text(.claude).contains("UserPromptSubmit"))
+        try box.installer.uninstall(for: .claude)
+        #expect(!FileManager.default.fileExists(atPath: box.paths.settings(.claude).path))
     }
 
-    @Test(arguments: [AgentKind.claude], ["{ \"a\": 1, ", "[]", "// note\n{}", "", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"])
-    func refusesWhatItCannotUnderstand(agent: AgentKind, text: String) throws {
+    @Test(arguments: ["{ \"a\": 1, ", "[]", "// note\n{}", "", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"])
+    func refusesWhatItCannotUnderstand(text: String) throws {
         let box = try Sandbox(); defer { box.remove() }
-        try box.write(text, agent)
-        #expect(throws: HookError.unreadable(box.paths.settings(agent).lastPathComponent)) { try box.installer.install(for: agent) }
-        #expect(try box.text(agent) == text)
+        try box.write(text, .claude)
+        #expect(throws: HookError.unreadable(box.paths.settings(.claude).lastPathComponent)) { try box.installer.install(for: .claude) }
+        #expect(try box.text(.claude) == text)
     }
 
     /// JSONSerialization can read it, so it could look fine.
@@ -1581,16 +1581,16 @@ extension SessionTracker {
         acl_free(UnsafeMutableRawPointer(acl))
     }
 
-    @Test(arguments: [AgentKind.claude]) func leavesReadOnlyFilesAndBrokenLinksAlone(agent: AgentKind) throws {
+    @Test func leavesReadOnlyFilesAndBrokenLinksAlone() throws {
         let box = try Sandbox(); defer { box.remove() }
-        let file = box.paths.settings(agent), name = file.lastPathComponent
-        try box.write("{}", agent)
+        let file = box.paths.settings(.claude), name = file.lastPathComponent
+        try box.write("{}", .claude)
         try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
-        #expect(throws: HookError.readOnly(name)) { try box.installer.install(for: agent) }
-        #expect(try box.text(agent) == "{}")
+        #expect(throws: HookError.readOnly(name)) { try box.installer.install(for: .claude) }
+        #expect(try box.text(.claude) == "{}")
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "/nowhere/\(UUID().uuidString)")
-        #expect(throws: HookError.unreadable(name)) { try box.installer.install(for: agent) }
+        #expect(throws: HookError.unreadable(name)) { try box.installer.install(for: .claude) }
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: file.path).hasPrefix("/nowhere"))
     }
 
@@ -1620,17 +1620,17 @@ extension SessionTracker {
         #expect(left == ["hooks": ["UserPromptSubmit": [["hooks": [["type": "command", "command": "say done"]]]]]])
     }
 
-    @Test(arguments: [AgentKind.claude]) func neverLosesAnotherProgramsSave(agent: AgentKind) throws {
+    @Test func neverLosesAnotherProgramsSave() throws {
         let box = try Sandbox(); defer { box.remove() }
-        try box.write("{}", agent)
-        let file = box.paths.settings(agent), theirs = Data("{\"theirs\": true}".utf8)
+        try box.write("{}", .claude)
+        let file = box.paths.settings(.claude), theirs = Data("{\"theirs\": true}".utf8)
         var installer = box.installer
         installer.beforeSaving = { try? theirs.write(to: file, options: .atomic) }
-        #expect(throws: HookError.changedMeanwhile(file.lastPathComponent)) { try installer.install(for: agent) }
+        #expect(throws: HookError.changedMeanwhile(file.lastPathComponent)) { try installer.install(for: .claude) }
         #expect(try Data(contentsOf: file) == theirs)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: box.paths.folder(agent).path) == [file.lastPathComponent])
-        try box.installer.install(for: agent)
-        #expect(try box.text(agent).contains("theirs"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: box.paths.folder(.claude).path) == [file.lastPathComponent])
+        try box.installer.install(for: .claude)
+        #expect(try box.text(.claude).contains("theirs"))
     }
 
     /// Installed a moment ago and never opened, so there is no folder yet.
