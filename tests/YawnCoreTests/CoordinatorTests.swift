@@ -2072,6 +2072,20 @@ private extension World {
         #expect(!w.holds && w.blocker.count(.sleep) == 0)
     }
 
+    /// A closed Mac that stopped at a limit doesn't go on by itself, so waking it for each run would be for nothing.
+    @Test(arguments: [true, false]) func afterALimitAClosedMacIsNotWokenUntilItMayStayAwake(heat: Bool) async {
+        let w = await asleep()
+        #expect(w.blocker.wake != nil)
+        w.change { if heat { $0.heat = .critical } else { $0.onBattery = true; $0.batteryPercent = 15 } }
+        await w.settle()
+        w.change { if heat { $0.heat = .normal } else { $0.batteryPercent = 25 } }
+        await w.wait(61)
+        #expect(w.blocker.wakes.last == .some(nil) && w.yawn.status.nextRun == nil)
+        if heat { await w.lid(closed: false) } else { w.change { $0.onBattery = false } }
+        await w.wait(61)
+        #expect(w.blocker.wake != nil && w.yawn.status.nextRun != nil)
+    }
+
     /// An old helper, or macOS said no.
     @Test func ifNoWakeCanBeSetTheMacSleepsAsBefore() async {
         let w = await World()

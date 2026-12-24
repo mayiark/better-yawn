@@ -549,10 +549,11 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
-    /// Whether it had to ask the blocker. A limit or the user's own choice is a reason not to wake the Mac.
+    /// Whether it had to ask the blocker. A limit or the user's own choice is a reason not to wake the Mac, also a limit that is
+    /// over but still sticks: the Mac would only wake to fall asleep again.
     private func setWake(for decision: Decision) async -> Bool {
         if timedWake.wokeTheMac(), !decision.isHold, sleeper == nil { fallAsleep() }     // the lid is checked there
-        let isWanted = decision.isHold || decision == .allowSleep(.agentsDone)
+        let isWanted = decision.isHold || decision == .allowSleep(.agentsDone) && stopped == nil
         return await timedWake.set(isWanted ? plans.nextWake(after: clock.now) : nil)
     }
 
