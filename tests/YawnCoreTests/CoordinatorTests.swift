@@ -722,6 +722,41 @@ private struct FakeSensors: MacSensing {
         #expect((w.yawn.status.decision == .hold(.agentsWorking)) == goesOn)
     }
 
+    /// With 0 minutes, an agent that goes on by itself is only seen after its next step. The menu says at once that nobody works.
+    @Test(arguments: ["goes on", "is done", "closed", "battery"]) func zeroMinutesStillLetAnAgentGoOn(what: String) async {
+        let w = await World()
+        w.yawn.settings.graceMinutes = 0
+        await w.workWithLidClosed()
+        await w.agent(.waitingForUser, isGone: what == "closed")
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone))
+        await w.wait(28)
+        #expect(w.blocker.count(.release) == 0 && w.blocker.count(.block) >= 20, "and the hold is renewed meanwhile")
+        switch what {
+        case "goes on":
+            await w.agent(.working)
+            await w.wait(10)
+            #expect(w.holds && w.blocker.count(.release) == 0)
+        case "battery":
+            w.change { $0.onBattery = true; $0.batteryPercent = 5 }
+            await w.settle(); await w.wait(1)
+            #expect(w.blocker.calls.suffix(2) == [.release, .sleep])
+        default:
+            await w.wait(4)
+            #expect(w.blocker.calls.suffix(2) == [.release, .sleep] && w.blocker.count(.release) == 1)
+        }
+    }
+
+    /// The usual minutes don't get longer.
+    @Test func fiveMinutesStayFiveMinutes() async {
+        let w = await World()
+        await w.workWithLidClosed()
+        await w.agent(.waitingForUser)
+        await w.wait(299)
+        #expect(w.blocker.count(.release) == 0)
+        await w.wait(15)        // at the next renewal, and the look before it sleeps
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep])
+    }
+
     /// A look that never ends must not keep the Mac awake in a bag. Heat, the battery and quitting don't wait for it at all.
     @Test(arguments: ["hangs", "heat", "battery", "quits"]) func aLookThatHangsDoesNotKeepTheMacAwake(what: String) async {
         let w = await World()

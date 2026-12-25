@@ -218,6 +218,9 @@ public struct SystemClock: TimeKeeping {
     /// A dead connection is found after 4 s, and usually repaired in the next one. Not longer, because the last renewal may
     /// be 8 s ago, and the blocker's own limit is 15 s.
     private static let timeToCheckPhone = 5.0
+    /// Someone who chose 0 minutes still wants the work done. An agent may stop and go on by itself, for example because of a
+    /// Stop hook of the user's own, and that only shows after its next step. The menu doesn't count this short time.
+    private static let timeToGoOn = 30.0
 
     public init(agents: any AgentMonitoring, phone: any PhoneLinking, sensors: any MacSensing, blocker: any SleepBlocking,
                 clock: any TimeKeeping = SystemClock(), file: URL = Coordinator.defaultFile, log: @escaping @Sendable (String) -> Void = { _ in }) {
@@ -639,6 +642,10 @@ public struct SystemClock: TimeKeeping {
             if wasOnline { phone.check() }
             let check = Task {
                 _ = try? await clock.sleep(Self.timeToCheckPhone)
+                while !Task.isCancelled, status.decision == .allowSleep(.agentsDone), sinceAnAgentStopped < Self.timeToGoOn {
+                    try? await blocker.hold(until: limits.heatLimit)
+                    _ = try? await clock.sleep(1)
+                }
                 if !Task.isCancelled { await lookAgain() }
             }
             phoneCheck = check
@@ -676,6 +683,8 @@ public struct SystemClock: TimeKeeping {
         if refresh().isHold { changed = true; return }
         fallAsleep(failure: failure)
     }
+
+    private var sinceAnAgentStopped: Double { sessions.map { abs(clock.now.timeIntervalSince($0.since)) }.min() ?? .infinity }
 
     /// Waits until somebody has looked at the agents once more. On a busy Mac the news can be many seconds late, so time
     /// alone says nothing. A look that hangs must not keep a Mac awake in a bag, and a limit doesn't wait for it.
