@@ -94,7 +94,7 @@ struct AgentEvent: Codable, Equatable {
             // One of them may have started another at that moment, too late for the list. The other events tell.
             let others = events.filter { $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake - 5 }
                 .flatMap { ($0.subagents ?? []) + ($0.event == "SubagentStop" ? [] : [$0.by].compactMap { $0 }) }
-            let late = Set(others).subtracting(listed).count { SubagentNote.isOver($0, in: chat, since: event.time - 5) != true }
+            let late = Set(others).subtracting(listed).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
             var now = event
             now.tasks = tasks - max(0, ended - late)
             return now

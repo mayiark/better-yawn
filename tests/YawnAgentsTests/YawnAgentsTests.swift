@@ -1051,6 +1051,29 @@ extension SessionTracker {
         #expect(try look()?.runningCommands == 0)
     }
 
+    /// One that the user stopped long ago is still in the lists that Yawn makes itself. It doesn't stand in for one that is stopped now.
+    @Test func whatWasStoppedLongAgoIsNoWorkLater() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func note(_ id: String, _ text: String, ago: TimeInterval = 0) throws {
+            let file = folder.appending(path: "agent-\(id).meta.json")
+            try Data(text.utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -ago)], ofItemAtPath: file.path)
+        }
+        func send(_ event: String, by: String = "", _ more: String = "") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"\#(by)","tool_name":"Bash","transcript_path":"\#(chat.path).jsonl"\#(more)}"#)
+        }
+        func tasks() -> Int? { AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map(\.event)).first { $0.event == "Stop" }?.tasks }
+        try send("UserPromptSubmit"); try send("SubagentStart", by: "old"); try send("SubagentStart", by: "new")
+        try note("old", #"{"stoppedByUser":true}"#, ago: 600); try note("new", "{}")
+        try send("PermissionRequest"); try send("Stop", #","background_tasks":[{"id":"new","type":"subagent"}]"#)
+        #expect(tasks() == 1)
+        try note("new", #"{"stoppedByUser":true}"#)
+        #expect(tasks() == 0)
+    }
+
     /// Claude announces a message at once when the user writes it during a turn, but not that its turn begins, also after Esc.
     /// The numbers are the ids that 2.1.355 gave.
     @Test(arguments: ["Stop", "StopFailure", "Interrupt"]) func aMessageWrittenAheadStartsATurnWithoutAnEvent(event: String) throws {
