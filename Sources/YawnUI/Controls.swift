@@ -157,6 +157,7 @@ struct LineField: View {
         TextField(label, text: $text, prompt: Text(prompt).foregroundStyle(.black.opacity(0.6)))
             .textFieldStyle(.plain)
             .labelsHidden()
+            .accessibilityLabel(label)
             .font(.fat(13 * u, 600))
             .foregroundStyle(.black)
             .environment(\.colorScheme, .light)

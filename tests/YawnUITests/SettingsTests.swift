@@ -416,6 +416,7 @@ import YawnCore
         #expect(read(fake, opened: false).contains(Self.link) && !read(fake, opened: false).contains(Self.field))
         #expect(try Shots.render(SettingsView(controller: fake), .light).height == without)
         #expect(!read(fake).contains(Self.link) && read(fake).contains(Self.field) && read(fake).contains("How to make one"))
+        #expect(read(fake).filter { $0 == Self.field }.count == 2, "VoiceOver has a name for the field too, not only for the heading")
         fake.steps[.phone] = .notNeeded
         #expect(!read(fake, opened: false).contains(Self.link) && !read(fake).contains(Self.field))
     }
