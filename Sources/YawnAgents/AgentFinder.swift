@@ -1,7 +1,7 @@
 import AppKit
 import YawnCore
 
-/// An agent this person has, and where. At least one of the two is set.
+/// An agent that is installed on this Mac, and where. At least one of `command` and `app` is set.
 public struct InstalledAgent: Equatable, Sendable {
     public var agent: AgentKind
     /// The Terminal command, such as ~/.local/bin/claude.
@@ -14,7 +14,8 @@ public struct InstalledAgent: Equatable, Sendable {
     }
 }
 
-/// Finds installed agents by looking for files, without running anything.
+/// Finds installed agents by looking for files. Only `codex` runs a program, and only if there are several Codex programs: it
+/// asks them for their versions.
 public struct AgentFinder: Sendable {
     /// To support another agent, add it to AgentKind and here.
     private static let known: [AgentKind: (command: String, bundleID: String)] = [
@@ -24,9 +25,9 @@ public struct AgentFinder: Sendable {
 
     /// Where installers and package managers put commands. A menu bar app doesn't get the Terminal's PATH.
     private static let places = [
-        "~/.local/bin", "~/bin", "~/.claude/local",                                  // native installers, and Claude's older one
+        "~/.local/bin", "~/bin", "~/.claude/local",                                  // the agents' own installers, and an older one of Claude Code
         "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",                     // Homebrew, npm, MacPorts
-        "~/.npm-global/bin", "~/.npm-packages/bin", "~/.npm/bin", "~/n/bin",         // npm with its own folder
+        "~/.npm-global/bin", "~/.npm-packages/bin", "~/.npm/bin", "~/n/bin",         // npm, if the user gave it a folder of its own
         "~/.bun/bin", "~/.cache/.bun/bin", "~/Library/pnpm", "~/Library/pnpm/bin", "~/.local/share/pnpm",
         "~/.yarn/bin", "~/.config/yarn/global/node_modules/.bin", "~/.deno/bin", "~/.cargo/bin",
         "~/.volta/bin", "~/.nvm/versions/node/*/bin", "~/.config/nvm/versions/node/*/bin", "~/.nodenv/shims",
@@ -50,8 +51,8 @@ public struct AgentFinder: Sendable {
         self.home = home; self.root = root; self.path = path; self.apps = apps
     }
 
-    /// The agents this person has, in a fixed order. Empty means they need to install one.
-    /// Takes a few milliseconds, so call it again whenever the answer is about to be shown.
+    /// The agents that are installed on this Mac, in a fixed order. Takes a few milliseconds, so call it again whenever the
+    /// answer is about to be shown.
     public func installed() -> [InstalledAgent] {
         let folders = folders()
         return AgentKind.allCases.compactMap { agent in
@@ -72,8 +73,8 @@ public struct AgentFinder: Sendable {
         // macOS lets people and installers add folders to everyone's PATH here.
         let lists = [root.appending(path: "etc/paths")] + contents(root.appending(path: "etc/paths.d"))
         let shared = lists.flatMap { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init) }
-        // npm's own settings can say that its programs are elsewhere. They may also hold keys for npm, so only the lines with
-        // `prefix` are looked at, and nothing of the file is kept.
+        // npm's settings can name another folder for its programs. The same file may contain access tokens for npm, so Yawn only
+        // uses the lines with `prefix` and keeps nothing else.
         let npm = ((try? String(contentsOf: home.appending(path: ".npmrc"), encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline)
             .map { $0.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) } }
             .filter { $0.count == 2 && $0[0] == "prefix" }
@@ -81,7 +82,7 @@ public struct AgentFinder: Sendable {
         return path.split(separator: ":").map { URL(fileURLWithPath: String($0)) } + (Self.places + npm + shared).flatMap(expand)
     }
 
-    /// Fills in `~` and each `*`.
+    /// Replaces `~` with the home folder, and each `*` with everything that is in the folder before it.
     func expand(_ place: String) -> [URL] {
         let inHome = place.hasPrefix("~")
         return place.dropFirst(inHome ? 1 : 0).split(separator: "/").reduce([inHome ? home : root]) { found, part in
@@ -100,8 +101,8 @@ public struct AgentFinder: Sendable {
             && FileManager.default.isExecutableFile(atPath: file.path)
     }
 
-    /// macOS also knows apps in downloads, projects, the Trash and on installer disks. Any of them can call itself ChatGPT, and
-    /// Yawn runs the Codex inside without anybody opening it. So only an app that somebody has put in its place counts.
+    /// macOS also finds apps in Downloads, in projects, in the Trash and on disk images. Any of them can claim to be ChatGPT, and
+    /// Yawn runs the Codex inside even if the user never opened the app. So only apps in an Applications folder count.
     private func isUsable(_ app: URL) -> Bool {
         FileManager.default.fileExists(atPath: app.path)
             && [root, home].contains { app.path.hasPrefix($0.appending(path: "Applications").path + "/") }

@@ -3,17 +3,20 @@ import os
 import YawnCore
 
 public struct AgentMonitor: AgentMonitoring {
-    /// Seconds between looks. New events are noticed at once, so these are only for what no event announces.
+    /// All times are in seconds. The first three are between looks at the agents. New events are noticed at once, so these only
+    /// matter for changes that no event announces.
     struct Pace {
-        /// Something is working or asking: notice when a command ends or is approved. No event says either.
+        /// While an agent works or asks something. No event says when a command has ended or was approved.
         var working = 2.0
-        /// Waiting for the user, and the grace period is running. Or an agent without events may be at work.
+        /// While an agent waits for the user and the grace period may still run, or while an agent without events may be at work.
         var waiting = 15.0
-        /// Nothing going on: only an agent without working hooks can start unnoticed, and it must be busy for minutes anyway.
+        /// While nothing is going on. Only an agent whose hooks don't work can start unnoticed, and it must be busy for minutes
+        /// anyway before it counts.
         var idle = 60.0
-        /// The longest without a report, so whoever listens knows that this isn't stuck. A little under a minute.
+        /// If nothing changed for this long, the next look still reports the list, to show that the monitor isn't stuck. A little
+        /// under a minute.
         var report = 55.0
-        /// How long an agent's events still count after its hooks stopped working.
+        /// How long an agent's events still count after its hooks were last found to work.
         var forget = 300.0
         /// Between two calls of `hourly`.
         var hour = 3600.0
@@ -25,15 +28,16 @@ public struct AgentMonitor: AgentMonitoring {
     fileprivate let processes: @Sendable () -> [AgentProcess]
     /// Whether an agent's hooks can be relied on. If not, its processes are watched instead.
     fileprivate let hooksWork: @Sendable (AgentKind) -> Bool
-    /// Whether an agent tells when the user stops it. If not, a turn that is quiet for long counts as over.
+    /// Whether an agent sends an event when the user stops it. If not, an unfinished turn in which nothing happens is usually
+    /// given up after 15 minutes instead of an hour.
     var tellsInterrupts: @Sendable (AgentKind) -> Bool = { _ in true }
-    /// Since when an agent that starts should send events.
+    /// An agent that was started after this date should send events.
     var installed: @Sendable (AgentKind) -> Date? = { _ in nil }
-    /// When an agent was last updated, if its events may be different since then.
+    /// When an agent was last updated. Nil if unknown, or if an update makes no difference to its events.
     var updated: @Sendable (AgentKind) -> Date? = { _ in nil }
-    /// Told whether events arrive from an agent, at least since it was `updated`. Gives back whether that is news.
+    /// Called with whether events arrive from an agent, and with the date of its last update. Returns true if that is new.
     var note: @Sendable (_ agent: AgentKind, _ heard: Bool, _ updated: Date?) -> Bool = { _, _, _ in false }
-    /// Told the oldest Claude Code among those in Terminal, nil if one doesn't say its version.
+    /// Called with the oldest version among the Claude Codes in Terminal, or nil if one of them doesn't report its version.
     var noteVersion: @Sendable (AgentVersion?) -> Void = { _ in }
     /// Called once an hour, the first time after an hour.
     var hourly: @Sendable () -> Void = {}
@@ -57,7 +61,7 @@ public struct AgentMonitor: AgentMonitoring {
         self.paths = paths; self.pace = pace; self.hooksWork = hooksWork; self.processes = processes
     }
 
-    /// Gives the current list at once, then again each time it changes, and once a minute in between.
+    /// Gives the current list at once, then again each time it changes, and about once a minute if it doesn't.
     public func sessions() -> AsyncStream<[AgentSession]> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let watch = Watch(self) { continuation.yield($0) }
@@ -77,7 +81,7 @@ private final class Watch: @unchecked Sendable {
     private var pace: AgentMonitor.Pace { monitor.pace }
     private let report: @Sendable ([AgentSession]) -> Void
 
-    /// Low, because that keeps the many looks while an agent works on the cores that need little energy.
+    /// Low priority, so macOS runs the many looks while an agent works on the cores that need little energy.
     private let queue = DispatchQueue(label: "yawn.agents", qos: .utility)
     private let timer: DispatchSourceTimer
     private var folders: [URL: (source: DispatchSourceFileSystemObject, inode: UInt64)] = [:]
@@ -120,7 +124,8 @@ private final class Watch: @unchecked Sendable {
     private func look() {
         guard !stopped else { return }
         lastLook = .now()
-        // Before reading, so nothing written in between is missed. Yawn's own folder shows when `events` appears.
+        // Watch the folders before reading them, so nothing written in between is missed. Yawn's own folder is watched because
+        // `events` may not exist yet.
         follow(paths.yawn); follow(paths.events)
         let clock = Clock.read()
         if clock.now.total - (lastHour ?? clock.now.total) >= pace.hour { monitor.hourly(); lastHour = nil }
@@ -129,14 +134,16 @@ private final class Watch: @unchecked Sendable {
         if clock.now.total - checkedHooks > 30 || (changed && hooked.count < AgentKind.allCases.count) {
             let working = AgentKind.allCases.filter(monitor.hooksWork)
             for agent in working { worked[agent] = clock.now.awake }
-            // The settings may be unreadable for a moment, and a closed Mac would sleep in the middle of the work.
+            // The settings may be unreadable for a moment. If the agent's events stopped counting at once, a closed Mac could
+            // fall asleep in the middle of the work.
             hooked = hooked.filter { clock.now.awake - (worked[$0] ?? 0) < pace.forget }.union(working); checkedHooks = clock.now.total
             tracker.silentAboutInterrupts = Set(AgentKind.allCases.filter { !monitor.tellsInterrupts($0) })
             tracker.expected = Dictionary(uniqueKeysWithValues: hooked.compactMap { agent in monitor.installed(agent).map { (agent, $0.timeIntervalSince1970) } })
         }
         changed = false
-        // Processes first: an agent seen without its newest event would look like one without hooks.
-        // The other way round, a new agent is only seen at the next look, which its event causes at once.
+        // Reads the processes before the events. The other way round, an agent that starts in between would be seen without its
+        // first event, and look like one whose hooks don't work. In this order it is only missed until the next look, and its
+        // event causes that at once.
         let running = monitor.processes()
         let events = AgentEvent.withoutStopped(AgentEvent.readAndTidy(paths.events, clock, running))
         if clock.now.total - checkedUpdates > 30 {
@@ -146,7 +153,7 @@ private final class Watch: @unchecked Sendable {
             updated = Dictionary(uniqueKeysWithValues: AgentKind.allCases.compactMap { agent in monitor.updated(agent).map { (agent, $0) } })
             checkedUpdates = clock.now.total
         }
-        // One that has been running since before its update says nothing about the new version.
+        // An agent that was started before its update still runs the old version, so its events say nothing about the new one.
         let telling = events.filter { ($0.started ?? $0.time) > updated[$0.agent]?.timeIntervalSince1970 ?? 0 }
         for agent in Set(telling.map(\.agent)) where monitor.note(agent, true, updated[agent]) && monitor.hooksWork(agent) { hooked.insert(agent) }
         let current = tracker.sessions(events: events, processes: running, hooked: hooked, clock: clock)
@@ -157,13 +164,13 @@ private final class Watch: @unchecked Sendable {
 
         isWorking = current.contains(where: \.isBusy)
         let busy = isWorking || current.contains { $0.question != nil }
-        // An hour is longer than anyone's grace period.
+        // An hour is longer than every grace period in Settings.
         let waiting = current.contains { clock.now.time - $0.since.timeIntervalSince1970 < 3600 }
         let next = busy ? pace.working : waiting || tracker.isUnsure ? pace.waiting : pace.idle
         timer.schedule(deadline: lastLook + next, leeway: .milliseconds(Int(next * 100)))
     }
 
-    /// Watches a folder, again if it was deleted and made anew.
+    /// Watches a folder. If it was deleted and created again, watches the new one.
     private func follow(_ folder: URL) {
         var info = stat()
         let inode = stat(folder.path, &info) == 0 ? UInt64(info.st_ino) : nil
@@ -180,8 +187,9 @@ private final class Watch: @unchecked Sendable {
             changed = true
             let next = max(.now(), lastLook + pace.working / 4)     // many events at once need only one look
             if isWorking { return timer.schedule(deadline: next) }
-            // Ahead of other work: maybe nothing keeps the Mac awake yet. On one with more to do than it can, this look came up to
-            // 14 seconds after a prompt, and a Mac that is closed meanwhile falls asleep in the middle of the turn.
+            // High priority, because maybe nothing keeps the Mac awake yet. At low priority, this look came up to 14 seconds
+            // after a prompt on a very busy Mac. If the user closes the Mac in that time, it falls asleep in the middle of the
+            // turn.
             queue.asyncAfter(deadline: next, qos: .userInitiated, flags: .enforceQoS) { [weak self] in
                 if let self, changed { look() }
             }

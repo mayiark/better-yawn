@@ -4,7 +4,7 @@ import Foundation
 /// Only made from text that JSONSerialization already accepted, so the scanner can stay simple.
 struct JSONText {
     final class Node {
-        /// Where the value is, and where its key (if any) starts.
+        /// `range` is the value. `start` is where its key begins, or the value itself if it has no key.
         var range = 0..<0, start = 0
         var key: String?
         var children: [Node] = []
@@ -37,7 +37,7 @@ struct JSONText {
         return Self.decode(bytes[node.range])
     }
 
-    /// Adds `item` at the end of an object or array that sits `level - 1` deep.
+    /// Adds `item` at the end of an object or array. `level` says how far to indent the item: 1 is directly inside the root.
     mutating func append(_ item: String, to parent: Node, level: Int) {
         if let last = parent.children.last {
             replace(last.range.upperBound..<last.range.upperBound, with: "," + line(level) + item)

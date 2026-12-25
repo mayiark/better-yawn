@@ -7,8 +7,9 @@ struct AgentProcess: Equatable {
         var pid: pid_t
         /// Seconds the Mac had been awake, like `Moment.awake`, because the clock may be set between a prompt and its command.
         var started: TimeInterval
-        /// CPU seconds, open ports and last visible output of the command and everything it started. The CPU seconds
-        /// include what already ended, or a script that runs many short programs would look idle.
+        /// For the command and everything it started: the CPU seconds, whether one of them listens on a port, and when one last
+        /// wrote to its terminal or output file. The CPU seconds include programs that have ended, or a script that runs many
+        /// short programs would look idle.
         var cpu: TimeInterval
         var listens: Bool
         var output: TimeInterval?
@@ -23,19 +24,22 @@ struct AgentProcess: Equatable {
     var started: TimeInterval
     var cpu: TimeInterval = 0
     var commands: [Command] = []
-    /// When Claude Code last drew on its terminal. At work it does so every second, also while the model says nothing.
-    /// Nil if it has none, or only prints its answer at the end.
+    /// When Claude Code last wrote to its terminal. While it works it draws there every second, even if the model hasn't answered
+    /// yet. Nil for Codex, without a terminal, and with `claude -p`, which only prints the answer at the end.
     var drew: TimeInterval?
-    /// In Terminal, Codex starts a server in the background that does all the work, and the program in the window only shows
-    /// it. But a `worker` does its own: Claude Code, the ChatGPT app's Codex, `codex exec` and `codex --no-daemon`.
-    /// `claude remote-control` is a `doorman`: it waits for the phone and starts a program of its own for each chat. So does
-    /// `claude daemon`, which stays there after `claude --bg`, and `claude agents` only shows a list of those chats.
-    /// All three keep asking for news, which is enough to look like work. Whatever else stays open without a chat only waits
-    /// and stays below `busyAgent`, also on slow cores: MCP servers, signing in, the lists of old chats, Codex's servers.
-    /// ChatGPT also works in the cloud, and has a `hand` here that runs its commands. No events come from that.
+    /// What the process does for its agent:
+    /// - `worker` does the work itself: Claude Code, the Codex of the ChatGPT app, `codex exec` and `codex --no-daemon`.
+    /// - `server` is what Codex in Terminal starts in the background. It does all the work.
+    /// - `window` is the Codex in the Terminal window, which only shows that work.
+    /// - `doorman` doesn't work itself. `claude remote-control` waits for the user's phone and starts a program of its own for
+    ///   each chat. So does `claude daemon`, which keeps running after `claude --bg`. `claude agents` only shows a list of those
+    ///   chats. All three keep asking for news, which takes enough CPU to look like work.
+    /// - `hand` runs commands for ChatGPT while it works in the cloud. No events come from that.
+    /// Other programs of the agents may also stay open without a chat: MCP servers, sign-in, lists of old chats, Codex's servers.
+    /// They only wait, and stay below `busyAgent` even on slow cores.
     enum Role { case worker, server, window, doorman, hand }
     var role = Role.worker
-    /// Whether it doesn't use the user's settings. Then it tells nothing, however well Yawn is connected.
+    /// Whether the process ignores the user's settings. Then it runs none of Yawn's hooks and sends no events.
     var hasOwnSettings = false
 }
 
@@ -60,10 +64,10 @@ enum ProcessSnapshot {
         let known = Set(agents.map(\.pid)), now = Clock.read().now.awake
         for i in agents.indices {
             for child in children[agents[i].pid] ?? [] {
-                // Both agents start each command in its own login session; MCP servers and helpers stay in the agent's.
-                // Under a second old is most likely a hook, not a command.
+                // Both agents start each command in a process session of its own (`setsid`). MCP servers and helpers stay in the
+                // agent's session. A child that is less than a second old is most likely a hook, not a command.
                 guard getsid(child) == child, !known.contains(child), let started = started(child), now - started > 1,
-                      // Claude keeps a git file watcher running that looks just like a command.
+                      // Claude Code keeps Git's file watcher running, which looks just like a command.
                       !hasArgument("fsmonitor--daemon", child) else { continue }
                 var family = [child], next = 0
                 while next < family.count { family += children[family[next]] ?? []; next += 1 }
@@ -75,10 +79,11 @@ enum ProcessSnapshot {
         return agents
     }
 
-    /// YawnHook has the same test.
+    /// Which agent the program at this path is, if any. YawnHook has the same test, so change both.
     static func agent(at path: String) -> AgentKind? {
-        // The desktop app is "Claude", with a capital. The command line tool's file is named after its version.
-        // Installed with npm it is claude.exe, on a Mac too. Nix puts a script in the program's place and renames the program.
+        // The program of the Claude app is called "Claude", with a capital C, and doesn't count. Claude Code's own installer
+        // names the program after its version, and npm names it claude.exe, on a Mac too. Nix puts a script in the program's
+        // place and renames the program to .claude-wrapped or .codex-wrapped.
         if ["/claude", "/claude.exe", "/.claude-wrapped"].contains(where: path.hasSuffix) || path.contains("/claude/versions/") { return .claude }
         return ["/codex", "/.codex-wrapped"].contains(where: path.hasSuffix) ? .codex : nil
     }
@@ -86,7 +91,8 @@ enum ProcessSnapshot {
     private static func path(of pid: pid_t) -> String {
         var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let length = Int(proc_pidpath(pid, &buffer, UInt32(buffer.count)))
-        // An update deletes the program's file while it runs. Then only the block still says how it was started.
+        // An update may delete the program's file while it runs. Then macOS only has the path in the block with the program's
+        // arguments.
         return length > 0 ? String(decoding: buffer.prefix(length), as: UTF8.self) : withArguments(of: pid, path(in:)) ?? ""
     }
 
@@ -103,17 +109,18 @@ enum ProcessSnapshot {
         return hasNoServer || isCodex("exec", "e", "review", "mcp-server") ? .worker : .window      // `e` is short for `exec`
     }
 
-    /// Claude Code has five names for the first. `claude --remote-control` is a normal chat.
+    /// The first five are names of the same command, `claude remote-control`. The option `claude --remote-control` starts a
+    /// normal chat.
     private static func claudeRole(_ pid: pid_t) -> AgentProcess.Role {
         withArguments(of: pid) { block in
             isCommand(["remote-control", "rc", "remote", "sync", "bridge", "daemon", "agents"], in: block) ? .doorman : .worker
         } ?? .worker
     }
 
-    /// Xcode keeps both agents in its own folder, and gives each another one for its settings. Other programs, and scripts,
-    /// tell Claude Code to leave the user's settings out.
+    /// Xcode has its own copies of both agents, each with a settings folder of its own. Other programs, and scripts, can start
+    /// Claude Code with options that leave out the user's settings.
     static func hasOwnSettings(_ path: String, in block: UnsafeRawBufferPointer) -> Bool {
-        var next = false        // `--setting-sources user` and `--setting-sources=user` are the same
+        var next = false        // true right after `--setting-sources`: its value may come after a space or after `=`
         return path.contains("/Xcode/") || hasArgument(in: block) { _, one in
             let name = "--setting-sources", value = next ? one[...] : one.starts(with: (name + "=").utf8) ? one.dropFirst(name.utf8.count + 1) : nil
             next = one.elementsEqual(name.utf8)
@@ -128,13 +135,14 @@ enum ProcessSnapshot {
         return seconds(info.ri_user_time + info.ri_system_time + (withEnded ? info.ri_child_user_time + info.ri_child_system_time : 0))
     }
 
-    /// See `Command.steps`. What macOS still has in memory isn't read from the disk, but the place in the open file moves on.
+    /// See `Command.steps`. The position in each open file is part of the sum because macOS doesn't count it as reading from the
+    /// disk if the content is still in memory.
     static func steps(of pid: pid_t) -> UInt64 {
         let places = files(of: pid).filter { $0.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) }.reduce(UInt64(0)) { sum, file in
             var info = vnode_fdinfo()
             let size = Int32(MemoryLayout<vnode_fdinfo>.size)
             guard proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDVNODEINFO, &info, size) == size,
-                  info.pvi.vi_stat.vst_mode & S_IFMT == S_IFREG else { return sum }     // a watcher keeps opening folders
+                  info.pvi.vi_stat.vst_mode & S_IFMT == S_IFREG else { return sum }     // only files, because a file watcher keeps opening folders
             return sum &+ UInt64(bitPattern: Int64(info.pfi.fi_offset))
         }
         guard let info = usage(of: pid) else { return places }
@@ -180,7 +188,7 @@ enum ProcessSnapshot {
         return files.prefix(Int(max(0, used)) / entry)
     }
 
-    /// When it last wrote to the file or terminal its output goes to. Pipes don't say.
+    /// When the process last wrote to the terminal or file its output goes to. Nil for anything else, such as a pipe.
     static func output(_ pid: pid_t) -> TimeInterval? { [1, 2].compactMap { written(pid, $0)?.time }.max() }
 
     private static func written(_ pid: pid_t, _ number: Int32) -> (time: TimeInterval, toTerminal: Bool)? {
@@ -200,7 +208,7 @@ enum ProcessSnapshot {
         return last.time
     }
 
-    /// `claude -p`, also as `claude -cp`. If in doubt it does.
+    /// Whether Claude Code was started with `-p` or `--print`, also as part of `-cp`. If in doubt, true.
     static func onlyPrints(in block: UnsafeRawBufferPointer) -> Bool {
         let dash = UInt8(ascii: "-")
         return hasArgument(in: block) { number, text in
@@ -208,8 +216,8 @@ enum ProcessSnapshot {
         }
     }
 
-    /// macOS only gives a program's arguments together with its environment, which may hold passwords. So nothing in there
-    /// but the path is made into text, and all of it is wiped right after. Nil if the program is gone.
+    /// macOS only gives a program's arguments together with its environment variables, which may hold passwords. So only the path
+    /// is ever turned into text, and all of the memory is overwritten right after. Nil if the program is gone.
     private static func withArguments<Result>(of pid: pid_t, _ look: (UnsafeRawBufferPointer) -> Result) -> Result? {
         var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
         guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
@@ -229,14 +237,16 @@ enum ProcessSnapshot {
     }
 
     /// The block has the number of arguments, the program's path, zeros up to a multiple of 8, the arguments, and then the
-    /// environment, which this never gets to. Each text ends with a zero.
+    /// environment variables, which this never gets to. Each text ends with a zero.
     static func hasArgument(_ text: String, in block: UnsafeRawBufferPointer) -> Bool {
         // Much faster than Swift's `contains`. A command can be very long.
         hasArgument(in: block) { memmem($1.baseAddress!, $1.count, text, text.utf8.count) != nil }
     }
 
-    /// Whether the first word after the program's name is one of `names`. Many people have an alias that puts options before
-    /// it, as in `claude --model opus agents`. The word right after an option may be its value. After one of `options` it always is.
+    /// Whether the command after `claude` or `codex`, such as `agents`, is one of `names`. Many people have an alias that puts
+    /// options before it, as in `claude --model opus agents`. The word right after an option may be the option's value, so the
+    /// search goes on after it unless it is one of `names`. The word right after one of `options` is always a value, never the
+    /// command.
     static func isCommand(_ names: [String], in block: UnsafeRawBufferPointer, notAfter options: [String] = []) -> Bool {
         var found = false, isAfterOption = false, isValue = false
         _ = hasArgument(in: block) { number, text in

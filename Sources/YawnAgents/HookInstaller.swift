@@ -4,7 +4,7 @@ import YawnCore
 
 public enum HookError: LocalizedError, Equatable {
     case agentMissing(AgentKind), unreadable(String), readOnly(String), changedMeanwhile(String), hooksTurnedOff(String), hookProgramMissing, codexTooOld
-    /// The path of a file or folder that belongs to somebody else, for example after `sudo claude`.
+    /// The path of a file or folder that this user may not read or change, for example because `sudo claude` created it.
     case notAllowed(String), diskFull
 
     /// What macOS says when it can't read or save a file. Nil if it's something else.
@@ -15,7 +15,7 @@ public enum HookError: LocalizedError, Equatable {
         case .fileWriteOutOfSpace: self = .diskFull
         case .fileReadNoPermission: self = .notAllowed(error.filePath ?? "")
         case .fileWriteNoPermission, .fileWriteVolumeReadOnly:
-            // The folder it should be in, or the one above if that couldn't be made either.
+            // The folder that the file should be in, or the closest one above it that exists.
             var folder = URL(filePath: error.filePath ?? "/").deletingLastPathComponent()
             while !FileManager.default.fileExists(atPath: folder.path) { folder.deleteLastPathComponent() }
             self = .notAllowed(folder.path)
@@ -52,16 +52,16 @@ public struct HookInstaller: HookInstalling {
 
     private struct Record: Codable {
         var entries: [Entry]
-        /// The settings file didn't exist before.
+        /// Yawn created the settings file.
         var madeFile: Bool
-        /// Nor did the folder it is in.
+        /// Yawn also created the folder it is in.
         var madeFolder: Bool?
     }
 
-    /// The turn starts, carries on, waits, stops, fails, is interrupted, or the session ends.
-    /// Codex runs no Stop hook when a request to the model fails, hence its two model request hooks,
-    /// and no PermissionRequest hook when it asks the user a question, hence PreToolUse for those two tools.
-    /// Codex skips the ones it doesn't know. All of these are there since `CodexPlugin.oldest`.
+    /// With these events Codex says that a turn starts, goes on, waits, stops, fails or is interrupted, or that the session ends.
+    /// Codex runs no Stop hook if a request to the model fails, so Yawn uses the two hooks for model requests. Codex runs no
+    /// PermissionRequest hook if it asks the user a question, so Yawn uses PreToolUse for the two tools that do that.
+    /// Codex ignores hooks for events it doesn't know. It knows all of these since `CodexPlugin.oldest`.
     private static let codexEvents: [(event: String, matcher: String?)] = [
         ("UserPromptSubmit", nil), ("PreModelRequest", nil), ("PostModelRequest", nil), ("PermissionRequest", nil),
         ("PreToolUse", "^request_user_input(_async)?$"), ("Stop", nil), ("SubagentStop", nil), ("Interrupt", nil), ("SessionEnd", nil),
@@ -75,24 +75,25 @@ public struct HookInstaller: HookInstalling {
         ("Stop", nil, nil), ("StopFailure", nil, AgentVersion(2, 1, 78)), ("SubagentStart", nil, AgentVersion(2, 0, 43)), ("SubagentStop", nil, nil),
         ("Interrupt", nil, AgentVersion(2, 1, 335)), ("SessionEnd", nil, nil), ("PreCompact", nil, AgentVersion(1, 0, 48)),
     ]
-    /// Its version was never announced. It is in Claude Code's guide since April 2026, so one from the end of May has it.
-    /// Older ones have an event after each tool instead, which YawnHook takes for the same.
+    /// Which version added PostToolBatch was never announced. It is in Claude Code's guide since April 2026, so Yawn counts on it
+    /// from a version of the end of May. Older ones get a hook for PostToolUse instead, which runs after each tool. YawnHook
+    /// treats both the same.
     private static let afterTools = "PostToolBatch", afterEachTool = "PostToolUse"
 
-    /// How many Codex asks the user to trust.
+    /// How many hooks Codex asks the user to trust.
     public static let codexCount = codexEvents.count
 
-    /// `claude` is the usual folder of Claude Code. See `others`.
+    /// `paths.claude` is Claude Code's usual folder. `others` has the rest.
     private(set) var paths: AgentPaths
-    /// Only one at a time may change Claude Code's settings.
+    /// Only one thread at a time may change Claude Code's settings.
     private let lock = NSRecursiveLock()
     private let program: URL
     private let codex: @Sendable ([String]) throws -> Void
     /// Lets a test save the file at the worst possible moment.
     var beforeSaving: @Sendable () -> Void = {}
-    /// Which Claude Code must understand what Yawn writes. Nil if unknown.
+    /// The oldest Claude Code that must understand what Yawn writes into the settings. Nil if unknown.
     var claudeCode: @Sendable () -> AgentVersion? = { AgentFinder().oldestClaudeCode() }
-    /// The Codex that adds the plugin. Nil if unknown.
+    /// The version of the Codex that installs the plugin. Nil if unknown.
     var codexVersion: @Sendable () -> AgentVersion? = { nil }
     /// When Codex was last updated. Nil if unknown.
     var codexUpdated: @Sendable () -> Date? = { nil }
@@ -117,7 +118,7 @@ public struct HookInstaller: HookInstalling {
         self.paths = paths; self.program = program; self.codex = codex
     }
 
-    /// Codex gets a plugin. The rest of this file is about Claude Code's settings.
+    /// For Codex, Yawn installs a plugin. Most of the rest of this file is about Claude Code's settings.
     private var plugin: CodexPlugin {
         CodexPlugin(paths: paths, hooks: codexEntries.map { .init(event: $0.event, matcher: $0.matcher, command: $0.command, timeout: $0.timeout) },
                     codex: codex, codexVersion: codexVersion, save: { try save($0, to: $1, replacing: $2) })
@@ -125,7 +126,7 @@ public struct HookInstaller: HookInstalling {
 
     // MARK: Status
 
-    /// An agent that works without telling Yawn isn't connected, whatever its settings say.
+    /// An agent that works without sending events doesn't count as connected, whatever its settings say.
     public func status(of agent: AgentKind) -> HookStatus {
         let status = settingsStatus(of: agent)
         return status == .installed && heard(agent) == false ? .silent : status
@@ -133,9 +134,10 @@ public struct HookInstaller: HookInstalling {
 
     private func heard(_ agent: AgentKind) -> Bool? { (try? String(contentsOf: paths.heard(agent), encoding: .utf8)).map { $0 == "yes" } }
 
-    /// Called when an event arrived, or when the agent worked without any. It may use another settings folder, or its
-    /// organization may only allow its own hooks. Once an event arrived, a missing one can have other reasons, until the
-    /// agent is `updated`: a new version may use other names for its events, or want the approval again.
+    /// Saves whether events arrive from an agent, and returns true if that is new. `now` is false if the agent worked without
+    /// sending any: it may use another settings folder, or its organization may only allow its own hooks. Once an event has
+    /// arrived, a missing one can have other reasons, so `false` is ignored until the agent is `updated`. A new version may use
+    /// other names for its events, or want a new approval.
     func note(_ agent: AgentKind, heard now: Bool, updated: Date? = nil) -> Bool {
         var known = heard(agent)
         if known == true, let updated, let noted = date(of: paths.heard(agent)), noted < updated { known = nil }
@@ -143,17 +145,18 @@ public struct HookInstaller: HookInstalling {
         return (try? Data((now ? "yes" : "no").utf8).write(to: paths.heard(agent), options: .atomic)) != nil
     }
 
-    /// Since when an agent that starts should tell Yawn what it does. After an update, only the new version counts.
+    /// An agent that was started after this date should send events. It is when Yawn's hooks were added or last changed, or when
+    /// the agent was updated if that was later.
     func installed(_ agent: AgentKind) -> Date? {
         date(of: agent == .codex ? plugin.installedHooks : paths.record(agent)).map { max($0, updated(agent) ?? $0) }
     }
 
-    /// Only for Codex. Claude Code keeps the names of its events, and never asks for an approval.
+    /// Nil for Claude Code, because it keeps the names of its events and never asks for an approval.
     func updated(_ agent: AgentKind) -> Date? { agent == .codex ? codexUpdated() : nil }
 
     private func date(of file: URL) -> Date? { try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date }
 
-    /// The usual folder decides, or the others if that one was never connected or is gone.
+    /// For Claude Code, the usual folder decides, or the others if that one was never connected or is gone.
     private func settingsStatus(of agent: AgentKind) -> HookStatus {
         let own = ownStatus(of: agent)
         if agent == .codex || own == .installed || own != .agentMissing && exists(paths.record(agent)) { return own }
@@ -161,7 +164,8 @@ public struct HookInstaller: HookInstalling {
         return all.contains(.installed) ? .installed : own == .agentMissing ? all.first ?? own : own
     }
 
-    /// Whether an agent's events can be relied on. If one Claude Code isn't connected, its process is watched instead.
+    /// Whether Yawn can rely on an agent's events. For Claude Code, one connected folder is enough. The processes of a Claude
+    /// Code that isn't connected are watched as well.
     func works(_ agent: AgentKind) -> Bool {
         status(of: agent) == .installed || agent == .claude && heard(agent) != false && others.contains { $0.ownStatus(of: agent) == .installed }
     }
@@ -176,7 +180,7 @@ public struct HookInstaller: HookInstalling {
         guard let text = try? read(agent), !hooksTurnedOff else { return .notInstalled }
         let found = ours(in: text, agent).map(\.entry)
         if found.isEmpty { return .notInstalled }
-        // Those for an older Claude Code work in a newer one too, until `refresh` adds the rest.
+        // Entries for an older Claude Code also work in a newer one. `followClaudeCode` adds the missing ones later.
         let fits = ([nil] + Self.claudeEvents.map(\.since)).contains { same(found, claudeEntries($0)) }
         return fits && programIsCurrent ? .installed : .outdated
     }
@@ -203,7 +207,7 @@ public struct HookInstaller: HookInstalling {
 
     public func install(for agent: AgentKind) throws {
         do {
-            if heard(agent) == false {      // another try
+            if heard(agent) == false {      // the user tries again
                 if agent == .codex { try plugin.forgetApproval() }
                 try? FileManager.default.removeItem(at: paths.heard(agent))
             }
@@ -219,13 +223,14 @@ public struct HookInstaller: HookInstalling {
         }
     }
 
-    /// Someone may have installed the agent a moment ago and never opened it. Only some installers make its folder, so Yawn
-    /// makes it then. Both agents take what they find in there at their first start: Claude Code's guide says to make
-    /// settings.json yourself, and Codex reads a missing config.toml like an empty one (codex-rs/config/src/loader/mod.rs).
+    /// The user may have installed the agent a moment ago and not opened it yet. Only some installers create its folder, so Yawn
+    /// creates it if it is missing. Both agents use what they find in there at their first start: Claude Code's guide says to
+    /// make settings.json yourself, and Codex reads a missing config.toml like an empty one (codex-rs/config/src/loader/mod.rs).
     private func addToNew(_ agent: AgentKind) throws {
         let folder = paths.folder(agent)
         if exists(folder) { return try addHere(to: agent) }
-        // Without the folder above, or behind a link to a drive that isn't there, this fails, and only the agent can help.
+        // This fails if the folder above is missing too, or if the folder is a link to a drive that isn't there. Then the user
+        // has to open the agent first.
         do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) } catch {
             throw HookError(error) ?? HookError.agentMissing(agent)
         }
@@ -258,9 +263,9 @@ public struct HookInstaller: HookInstalling {
         try write(try JSONEncoder().encode(made), to: paths.record(agent), mode: 0o600)
     }
 
-    /// Call once when the app starts, before watching the agents. After an update it brings Yawn's own copy of the
-    /// hook program up to date. An agent's settings change only if this version, or the Claude Code that is here now,
-    /// needs different entries and the last ones are all still there. Entries the user removed are never put back.
+    /// Call once when the app starts, before watching the agents. After an update of Yawn, this also updates the copy of YawnHook
+    /// that the agents run. An agent's settings only change if this version, or the Claude Code that is installed now, needs
+    /// different entries and the ones Yawn added before are all still there. Entries the user removed are never put back.
     public func refresh() {
         if plugin.isInstalled { try? add(to: .codex) }
         guard ([self] + others).contains(where: \.hasEntries) else { return }
@@ -271,8 +276,9 @@ public struct HookInstaller: HookInstalling {
     /// Call now and then: Claude Code may have been updated and know more, or an older one may have been added.
     public func followClaudeCode() { lock.withLock { ([self] + others).forEach { $0.followHere() } } }
 
-    /// Call now and then with what a Claude Code in Terminal says about itself, nil if it doesn't say its version. An older one counts
-    /// at once, a newer one only after a week without the older: before 2.1.101, one ignores all settings if it doesn't know an event.
+    /// Call this now and then with the version that a Claude Code in Terminal reports, or nil if it reports none. An older
+    /// version counts at once. A newer one only counts after a week without the older one, because before 2.1.101 Claude Code
+    /// ignores all settings if it doesn't know one of the events in them.
     func note(_ version: AgentVersion?) {
         lock.withLock {
             if let noted = (try? FileManager.default.attributesOfItem(atPath: paths.claudeVersion.path))?[.modificationDate] as? Date {
@@ -298,7 +304,8 @@ public struct HookInstaller: HookInstalling {
         defer { if !isUsed { for file in [paths.hook, paths.app, paths.events] { try? FileManager.default.removeItem(at: file) } } }
         if agent == .codex { return exists(paths.codex) ? try plugin.uninstall() : () }
         try lock.withLock {
-            // If one can't be changed, the others still can. Their records stay then, or `connectNew` would take them for new.
+            // If the settings in one folder can't be changed, the entries in the others are still removed. The records of all
+            // folders stay then, or `connectNew` would take the folders for new ones and connect them again.
             let all = [self] + setups.filter(\.isKnown) + others.filter(\.hasEntries)
             for result in all.map({ one in Result { try one.removeHere() } }) { try result.get() }
             for file in records + [paths.claudeVersion] { try? FileManager.default.removeItem(at: file) }
@@ -326,7 +333,7 @@ public struct HookInstaller: HookInstalling {
 
     private var hasEntries: Bool { (try? read(.claude)).map { !ours(in: $0, .claude).isEmpty } ?? false }
 
-    /// Written fresh rather than copied, so the download's quarantine mark doesn't come along.
+    /// Writes a new file instead of a copy, which would also get the quarantine mark that macOS puts on downloads.
     private func installProgram() throws {
         guard let data = try? Data(contentsOf: program) else { throw HookError.hookProgramMissing }
         if (try? Data(contentsOf: paths.hook)) == data { return }
@@ -335,13 +342,15 @@ public struct HookInstaller: HookInstalling {
 
     // MARK: More than one Claude Code
 
-    // Somebody with several accounts may have a folder with its own settings for each, such as `~/.claude-work`.
-    // What isn't private in here is about all of them.
+    // A user with several accounts may have a folder with its own settings for each, such as `~/.claude-work`. The functions in
+    // this file that aren't private are about all of them, except `installed`, which only looks at the usual one.
 
-    /// The other folders that Yawn connects. Settings that are a link could lead anywhere. If it's to connected ones, their events come anyway.
+    /// The other folders that Yawn connects. Yawn leaves out a folder whose settings file is a link, because it could lead
+    /// anywhere. If it leads to settings that are connected already, the events come anyway.
     private var others: [HookInstaller] { setups.filter { !isLink($0.paths.settings(.claude)) && ($0.isKnown || $0.isInUse) } }
 
-    /// What could be one, only by its name. Never looks anywhere else.
+    /// The folders that could belong to a Claude Code: everything in the home folder whose name begins with `.claude`, except
+    /// links and the usual folder. Yawn doesn't search anywhere else.
     private var setups: [HookInstaller] {
         guard let home = paths.home else { return [] }
         let usual = paths.claude.resolvingSymlinksInPath().path
@@ -364,8 +373,8 @@ public struct HookInstaller: HookInstalling {
 
     private func names(in folder: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
 
-    /// Call now and then. If Claude Code is connected, new setups are connected too. Where the user took Yawn out, it stays
-    /// out, unless the folder was deleted since.
+    /// Call this now and then. If Claude Code is connected, this also connects folders that are new. If the user took Yawn's
+    /// entries out of a folder, they stay out, unless the folder was deleted since.
     func connectNew() {
         guard let home = paths.home else { return }
         lock.withLock {
@@ -373,7 +382,8 @@ public struct HookInstaller: HookInstalling {
                 let name = file.deletingPathExtension().lastPathComponent.dropFirst("hooks-claude".count)
                 if !name.isEmpty, !exists(home.appending(path: String(name))) { try? FileManager.default.removeItem(at: file) }
             }
-            // Settings from another Mac may already have Yawn's entries. That alone doesn't mean that anybody connected it here.
+            // Settings that were copied from another Mac may already have Yawn's entries. That alone doesn't mean that the user
+            // connected Claude Code here.
             let all = [self] + others
             guard all.contains(where: \.isKnown), [.installed, .outdated].contains(settingsStatus(of: .claude)) else { return }
             for one in all where !one.isKnown { try? one.addHere(to: .claude) }
@@ -386,7 +396,7 @@ public struct HookInstaller: HookInstalling {
         func shell(_ path: String) -> String { "'" + path.replacing("'", with: "'\\''") + "'" }
         let hook = shell(paths.hook.path)
         let events = paths.yawn == AgentPaths.usualYawn ? "" : " " + shell(paths.events.path)
-        // If the program is gone the agent must not notice, so its input is still read.
+        // If YawnHook is gone, the command still reads its input, so the agent doesn't notice.
         return "if [ -x \(hook) ]; then \(hook) \(agent.rawValue)\(events); else cat >/dev/null; fi"
     }
 
@@ -395,7 +405,7 @@ public struct HookInstaller: HookInstalling {
         Self.codexEvents.map { Entry(event: $0.event, matcher: $0.matcher, command: command(.codex), timeout: 3) }
     }
 
-    /// What this version of Claude Code knows, or every version if it is nil.
+    /// The entries for this version of Claude Code. If the version is nil, only events that every version knows.
     private func claudeEntries(_ version: AgentVersion?) -> [Entry] {
         Self.claudeEvents.compactMap { event, matcher, since in
             let isKnown = since.map { since in version.map { $0 >= since } ?? false } ?? true
@@ -410,7 +420,8 @@ public struct HookInstaller: HookInstalling {
 
     private func same(_ a: [Entry], _ b: [Entry]) -> Bool { a.count == b.count && Set(a) == Set(b) }
 
-    /// Only commands exactly as this version or the installed one wrote them. One the user changed is theirs.
+    /// Yawn's entries in the settings. Their command must be exactly what this version of Yawn, or the one that added them,
+    /// wrote. If the user changed it, the entry is the user's.
     private func ours(in text: JSONText, _ agent: AgentKind) -> [(entry: Entry, group: Int, handler: Int, path: [JSONText.Node])] {
         guard let hooks = text.root["hooks"] else { return [] }
         let commands = Set([command(agent)] + (record(agent)?.entries.map(\.command) ?? []))
@@ -470,9 +481,10 @@ public struct HookInstaller: HookInstalling {
         return text
     }
 
-    /// Puts the new text in place without ever losing what another program saves at the same moment.
+    /// Puts the new text in place. If another program saves the file at the same moment, that text is kept and this throws
+    /// `changedMeanwhile`. There is no such guarantee for hard links, see `overwrite`.
     private func save(_ new: Data, to place: URL, replacing old: Data) throws {
-        let name = place.lastPathComponent, file = place.resolvingSymlinksInPath()   // keeps a linked dotfile linked
+        let name = place.lastPathComponent, file = place.resolvingSymlinksInPath()   // changes the file behind a link, not the link
         let changed = HookError.changedMeanwhile(name)
         let temporary = file.deletingLastPathComponent().appending(path: ".yawn-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -486,7 +498,8 @@ public struct HookInstaller: HookInstalling {
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path), mode = attributes[.posixPermissions] as? Int
         if attributes[.referenceCount] as? Int ?? 1 > 1 { return try overwrite(file, with: new, replacing: old, or: changed) }
         try write(new, to: temporary, mode: 0o600)
-        // Its own permissions come last, once its access list is there too.
+        // The access list is copied first and the permissions are set last, so nobody can read the new file who couldn't read the
+        // old one.
         guard copyfile(file.path, temporary.path, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) == 0,
               chmod(temporary.path, mode_t(mode ?? 0o600)) == 0 else { throw CocoaError(.fileWriteUnknown) }
         guard try Data(contentsOf: file) == old else { throw changed }
@@ -499,7 +512,7 @@ public struct HookInstaller: HookInstalling {
         }
         var mine = new, theirs = try swap()
         if theirs == old { return }
-        while true {   // put theirs back, and again if they saved once more in between
+        while true {   // put the other program's text back, and again if it saved once more in between
             let out = try swap()
             if out == mine { throw changed }
             (mine, theirs) = (theirs, out)

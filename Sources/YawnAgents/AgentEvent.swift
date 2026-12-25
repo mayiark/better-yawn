@@ -1,9 +1,9 @@
 import Foundation
 import YawnCore
 
-/// A moment that can still be placed after the Mac slept or its clock was changed.
+/// A point in time that stays correct if the Mac sleeps or its clock is changed.
 struct Moment: Equatable {
-    /// What the clock said.
+    /// What the Mac's clock showed, in seconds since 1970.
     var time: TimeInterval
     /// Seconds since the Mac started, with and without the time it was asleep.
     var total: TimeInterval, awake: TimeInterval
@@ -21,7 +21,8 @@ struct Clock {
                                  awake: Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9), boot: boot)
     }
 
-    /// When a moment was, by today's clock. Whole minutes, so tiny corrections don't look like a change.
+    /// The date of a moment by the clock as it is set now. A change of the clock is rounded to whole minutes, so tiny corrections
+    /// make no difference.
     func date(of moment: Moment) -> Date {
         let changed = (now.time - now.total) - (moment.time - moment.total)
         return Date(timeIntervalSince1970: moment.time + (changed / 60).rounded() * 60)
@@ -31,7 +32,8 @@ struct Clock {
     func age(of moment: Moment) -> TimeInterval { now.awake - moment.awake }
 }
 
-/// The latest hook event of one kind in one session. YawnHook writes these; keep the keys the same in both.
+/// The latest hook event of one kind, from a chat or from one of its subagents. YawnHook writes these files, so keep the keys the
+/// same in both.
 struct AgentEvent: Codable, Equatable {
     var agent: AgentKind
     var session: String
@@ -41,64 +43,79 @@ struct AgentEvent: Codable, Equatable {
     /// The agent's process. Missing if YawnHook didn't recognise it.
     var pid: pid_t?
     var started: TimeInterval?
-    /// Only of a Claude Code in Terminal, by its own word. "unknown" if it doesn't say it.
+    /// Only for a Claude Code in Terminal: the version it reports, or "unknown" if it reports none.
     var version: String?
     /// The subagent it came from, or nil for the chat itself. Both have the chat's session.
     var by: String?
-    /// The subagent's last step, as far as anybody knows. Only a stop hook of the user's own or a message lets it go on.
+    /// True if the subagent has just handed over its report, which is usually its last step. It can still go on after one of the
+    /// user's own hooks or a message.
     var handedOver: Bool?
-    /// The turn it belongs to. Claude gives a message that is written during a turn the id of that one.
+    /// The ID of the turn. If the user sends a message while Claude Code works, the event for it has the ID of the turn that is
+    /// still running.
     var turn: String?
-    /// Said when a turn ended: the next one begins at once, with a message the user wrote meanwhile. No event will say so. Only for Claude.
+    /// Set when a turn ended and the next one begins at once, with a message that the user sent meanwhile. No event says that it
+    /// begins. Only for Claude Code.
     var begins: Bool?
-    /// Background work when a turn ended: shell commands, and everything else. Only Claude says.
+    /// What still ran in the background when a turn or a subagent ended: the number of shell commands, and of everything else
+    /// that needs this Mac. Only Claude Code reports this.
     var shells, tasks: Int?
-    /// Which of those tasks are subagents, and the folder where Claude keeps what belongs to the chat. A subagent's own events have it too.
+    /// The IDs of the subagents among those tasks. Claude Code sends no list after Esc, after a failed request and when it asks
+    /// for permission. Then these are the subagents that started and sent no event when they stopped. `chat` is the folder where
+    /// Claude Code keeps the files of the chat. A subagent's own events have it too.
     var subagents: [String]?
     var chat: String?
-    /// When that was so, if the list is older than the event, and all subagents that had begun and sent no end.
+    /// Only when a session ends and `subagents` is set. `listed` is when that list was made. `begun` are all subagents that had
+    /// started by the end of the session and sent no event when they stopped.
     var listed: TimeInterval?
     var begun: [String]?
-    /// Only when a session ends without a list of its tasks: how many the last list had that aren't subagents.
+    /// Only when a session ends after Esc or a failed request, because those come without a list of tasks: how many tasks in the
+    /// last list weren't subagents.
     var others: Int?
-    /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
+    /// Set when a turn ended: whether the next one may begin without the user, because a run is planned (for example with
+    /// `/loop`) or something still runs in the background. Only for Claude Code.
     var goesOn: Bool?
-    /// When it goes on by itself, as planned when a turn ended or failed. Only Claude says. Seconds since 1970, by the clock as it is set.
+    /// When Claude Code will go on by itself, as known when a turn ended or failed. Seconds since 1970, by the Mac's clock.
     var runs: [TimeInterval]?
     /// The end of a used-up limit that ended the turn. Claude Code goes on after it.
     var limitEnds: TimeInterval?
 
-    /// Only when a session ends: whether the user did that by hand, and for how long it had been done by then.
+    /// Only when a session ends. `byHand` is true if the user ended it, and for most sessions that did nothing at all. `idle` is
+    /// for how many seconds its last turn had been over by then.
     var byHand: Bool?
     var idle: TimeInterval?
 
     var moment: Moment { Moment(time: time, total: total, awake: awake) }
 
-    /// When a session that ended by itself was done.
+    /// When a session that the user didn't end finished its last turn, or when it ended if that was in the middle of one.
+    /// Otherwise nil.
     var leftSince: Moment? {
         guard event == "SessionEnd", byHand != true else { return nil }
         let idle = idle ?? 0
         return Moment(time: time - idle, total: total - idle, awake: awake - idle)
     }
 
-    /// Leaves out the subagents that are over by now. When the user stops them, with Ctrl-C, by going back to an older message or in
-    /// the app, Claude sends no event. If nobody knows for sure, they still count.
+    /// Takes out the subagents that are over by now. If the user stops one with Ctrl-C, by going back to an older message or in
+    /// the Claude app, Claude Code sends no event and only notes it in a file, see `SubagentNote`. Without such a note, a
+    /// subagent from Claude Code's own list of tasks still counts.
     static func withoutStopped(_ events: [AgentEvent]) -> [AgentEvent] {
-        // What such a subagent did last is over too, or it would count as work for up to an hour.
+        // The events of a stopped subagent have to go too, or they would count as work for up to an hour.
         let left = events.filter { event in
             guard let by = event.by, event.event != "SubagentStop", let chat = event.chat else { return true }
-            // Esc and the app's Stop also end one that the chat itself waited for, and Claude notes nothing.
+            // Esc, and Stop in the Claude app, also end a subagent that the chat was waiting for. Claude Code makes no note of
+            // that.
             if SubagentNote.isInFront(by, in: chat), events.contains(where: {
                 $0.event == "Interrupt" && $0.by == nil && $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake }) { return false }
             return SubagentNote.isOver(by, in: chat, since: event.time) != true
         }
-        // After `/clear`, Claude only notes that in the new chat's folder, and the closed chat still lists it.
+        // If a subagent is stopped after `/clear`, Claude Code only notes that in the new chat's folder, and the closed chat
+        // still lists it.
         let over = Set(events.compactMap(\.by)).subtracting(left.compactMap(\.by)).union(events.filter { $0.event == "SessionEnd" }.flatMap { closed in
             let later = Set(events.filter { $0.awake > closed.awake && $0.pid == closed.pid && $0.started == closed.started }.compactMap(\.chat))
             return ((closed.subagents ?? []) + (closed.begun ?? [])).filter { id in later.contains { SubagentNote.isOver(id, in: $0) == true } }
         })
         return left.map { event in
-            // No list came with it, so only those count of which Claude noted that they aren't over.
+            // Claude Code sent no list with this event. So a subagent only counts if there is a note about it that doesn't say it
+            // is over.
             if event.tasks == nil, event.subagents != nil || event.others != nil {
                 let begun = event.subagents ?? [], chat = event.chat ?? ""
                 var now = event
@@ -108,10 +125,10 @@ struct AgentEvent: Codable, Equatable {
             guard let subagents = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
             let since = (event.listed ?? event.time) - 5, ended = subagents.count { over.contains($0) || SubagentNote.isOver($0, in: chat, since: since) == true }
             guard ended > 0 else { return event }
-            // One of them may have started another at that moment, too late for the list. The other events tell.
+            // One of the subagents may have started another one too late for the list. The session's other events show that one.
             let others = events.filter { $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake - 5 }
                 .flatMap { ($0.subagents ?? []) + ($0.event == "SubagentStop" ? [] : [$0.by].compactMap { $0 }) }
-            let late = Set(others + (event.begun ?? []).filter { !SubagentNote.isInFront($0, in: chat) }).subtracting(over.union(subagents)).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
+            let late = Set(others + (event.begun ?? []).filter { !SubagentNote.isInFront($0, in: chat) }).subtracting(over.union(subagents)).count { SubagentNote.isOver($0, in: chat) != true }      // one may have ended long ago
             var now = event
             now.tasks = tasks - max(0, ended - late)
             return now
@@ -119,7 +136,7 @@ struct AgentEvent: Codable, Equatable {
     }
 
     static func read(from folder: URL) -> [(file: URL, event: AgentEvent)] {
-        // Hidden files are still being written, and may be gone under that name a moment later.
+        // A hidden file is one that YawnHook is still writing. It is renamed when it is complete.
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         return files.compactMap { file in
             guard let data = try? Data(contentsOf: file), let event = try? JSONDecoder().decode(AgentEvent.self, from: data) else { return nil }
@@ -130,7 +147,8 @@ struct AgentEvent: Codable, Equatable {
     /// Whether this is the process it came from, and not a later one with the same number.
     func isFrom(_ process: AgentProcess) -> Bool { process.pid == pid && abs(process.started - (started ?? 0)) < 0.001 }
 
-    /// Reads every event, deleting those of ended sessions, very old ones and unreadable leftovers.
+    /// Reads all events, and deletes the files that Yawn doesn't need any more: of sessions that ended over an hour ago, of
+    /// sessions without an event for a day or since the Mac was started, and unreadable ones that aren't new.
     static func readAndTidy(_ folder: URL, _ clock: Clock, _ processes: [AgentProcess]) -> [AgentEvent] {
         let found = read(from: folder), readable = Set(found.map(\.file.lastPathComponent))
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !readable.contains(name) {
@@ -140,7 +158,7 @@ struct AgentEvent: Codable, Equatable {
         }
         for group in Dictionary(grouping: found, by: { "\($0.event.agent) \($0.event.session)" }).values {
             guard let last = group.max(by: { $0.event.awake < $1.event.awake })?.event else { continue }
-            // Yawn still waits a while after the end, see `SessionTracker`.
+            // The grace period can go on after a session has ended, see `SessionTracker`.
             let keep: TimeInterval = last.event == "SessionEnd" ? 3600 : 24 * 3600
             // In the middle of a turn, the agent may be waiting for a command that runs for days.
             // Or a planned run is days away.
@@ -155,23 +173,25 @@ struct AgentEvent: Codable, Equatable {
     }
 }
 
-/// The small file in which Claude Code notes how a subagent is. It isn't the chat. It also holds a title of the task, which Yawn
-/// takes no notice of: only these answers leave this type.
+/// The small file in which Claude Code notes the state of a subagent. The subagent's messages are in another file, which Yawn
+/// doesn't open. This file also contains a title of the task, but Yawn only decodes the fields below.
 private struct SubagentNote: Decodable {
     var finished, stoppedByUser: Bool?
     var requestShape: String?
 
-    /// Whether Claude noted since then that it is over. It takes that back if the subagent goes on. Nil if there is no such note.
+    /// Whether Claude Code has noted that the subagent is over. Claude Code takes that back if the subagent goes on. Nil if there
+    /// is no readable note, or if it was last changed before `since`.
     static func isOver(_ id: String, in chat: String, since: TimeInterval = 0) -> Bool? {
         read(id, in: chat, since: since).map { $0.finished == true || $0.stoppedByUser == true }
     }
 
-    /// Whether whoever started it waits for it, instead of letting it work in the background.
+    /// Whether the subagent runs in the foreground, so the chat or subagent that started it waits for it.
     static func isInFront(_ id: String, in chat: String) -> Bool { read(id, in: chat, since: 0)?.requestShape == "foreground" }
 
     private static func read(_ id: String, in chat: String, since: TimeInterval) -> SubagentNote? {
         let chat = URL(filePath: chat)
-        // The user may keep Claude's folder elsewhere. Below that nothing is a link.
+        // Claude Code's folder may be a link to another place, so links in the path of the project's folder are followed. There
+        // should be none below that, so a file behind one isn't opened.
         guard let folder = realpath(chat.deletingLastPathComponent().path, nil) else { return nil }
         defer { free(folder) }
         let file = open("\(String(cString: folder))/\(chat.lastPathComponent)/subagents/agent-\(id).meta.json", O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)

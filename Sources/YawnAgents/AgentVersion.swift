@@ -19,17 +19,18 @@ struct AgentVersion: Comparable, Sendable {
 }
 
 extension AgentFinder {
-    /// Editors keep their extensions in folders of their own.
+    /// Editors keep their extensions in a folder inside these.
     private static let editors = ["~/.vscode", "~/.vscode-insiders", "~/.vscode-oss", "~/.cursor", "~/.windsurf"]
 
-    /// The oldest Claude Code here, as they all read the same settings: in Terminal, inside the Claude app and in editors.
-    /// Only looks at files, like the rest of this. Some don't show the version: scripts that people write themselves, and what pnpm,
-    /// Volta, mise and asdf put in the program's place. Then it is the one that was `used` in Terminal, or nil if that isn't known.
+    /// The oldest Claude Code on this Mac: in Terminal, inside the Claude app or in an editor. All of them read the same
+    /// settings. Some don't show their version in their files: scripts that users write themselves, and what pnpm, Volta, mise
+    /// and asdf put in the program's place. Then `used`, the version that was used in Terminal, counts as well. If that is
+    /// unknown too, the result is nil.
     func oldestClaudeCode(used: AgentVersion? = nil) -> AgentVersion? {
         let commands = Set(folders().map { $0.appending(path: "claude") }.filter(isProgram).map { $0.resolvingSymlinksInPath() }).map(version(of:))
-        // The app downloads its own, one folder for each version.
+        // The Claude app downloads its own Claude Code, with one folder for each version.
         let inApp = expand("~/Library/Application Support/Claude/claude-code/*").compactMap { AgentVersion($0.lastPathComponent) }
-        // An editor leaves the last version of an extension there for a while.
+        // An editor keeps the previous version of an extension for a while, so only the newest one in each editor counts.
         let inEditors = Self.editors.compactMap { expand("\($0)/extensions/*").compactMap { Self.named($0.lastPathComponent) }.max() }
         let known = commands.compactMap { $0 } + inApp + inEditors
         if commands.contains(nil) || known.isEmpty { return used.flatMap { (known + [$0]).min() } }
@@ -37,11 +38,12 @@ extension AgentFinder {
     }
 
     private func version(of program: URL) -> AgentVersion? {
-        // npm's says so in its package. Claude's older installer puts a script next to the package's folder.
+        // npm installs a package.json that contains the version. Claude Code's older installer puts a script next to the
+        // package's folder.
         var folder = program.deletingLastPathComponent(), package = version(in: folder.appending(path: "node_modules/@anthropic-ai/claude-code"))
         for _ in 0..<3 where package == nil { package = version(in: folder); folder.deleteLastPathComponent() }
         if let package { return package }
-        // Claude's installer makes claude/versions/2.1.335, Homebrew claude-code/2.1.335/claude.
+        // Claude Code's own installer makes claude/versions/2.1.335, and Homebrew makes claude-code/2.1.335/claude.
         let path = program.pathComponents
         return path.indices.dropFirst(2).lazy.compactMap { i in
             path[i - 1].hasPrefix("claude") || path[i - 1] == "versions" && path[i - 2] == "claude" ? AgentVersion(path[i]) : Self.named(path[i])
@@ -62,9 +64,11 @@ extension AgentFinder {
 }
 
 extension AgentFinder {
-    /// The one inside ChatGPT, or else the Terminal command. nvm keeps the Codex of each older Node, and Homebrew's and npm's can be
-    /// there together. All of them read the same settings, so one that is too old for Yawn is only asked if there is no other.
-    /// Adding Yawn takes several steps. `chosen` keeps the one that was new enough, so that the others don't run again for each.
+    /// The Codex that installs Yawn's plugin: the first one that is new enough, beginning with the one inside ChatGPT. If there
+    /// is none, the first one. There can be several, for example from Homebrew and npm, and nvm keeps one for each older Node.
+    /// All of them read the same settings.
+    /// Installing the plugin calls this several times. `chosen` keeps the one that was new enough, so the others aren't asked for
+    /// their version again.
     func codex(_ chosen: OSAllocatedUnfairLock<URL?> = .init(initialState: nil)) -> URL? {
         let programs = [app(of: .codex).flatMap(CodexPlugin.program(in:))].compactMap { $0 } + folders().map { $0.appending(path: "codex") }.filter(isProgram)
         var seen: Set<URL> = []
@@ -76,13 +80,15 @@ extension AgentFinder {
         return new ?? different.first
     }
 
-    /// When one of the Codex programs here was last put in place. Their versions would only be known by running them.
+    /// When a Codex on this Mac was last installed or updated. The files tell that without running each Codex to ask for its
+    /// version.
     func codexUpdated() -> Date? {
         let commands = folders().map { $0.appending(path: "codex") }.filter(isProgram)
         let programs = commands + commands.map { $0.resolvingSymlinksInPath() } + [app(of: .codex).flatMap(CodexPlugin.program(in:))].compactMap { $0 }
         return programs.compactMap { program in
-            var info = stat()       // of a link itself, which may be all that changes
-            // Unlike the date of its content, this one can't come from the download.
+            var info = stat()       // of the link itself, because an update may change nothing else
+            // The time of the last change to the file or its attributes. Unlike the modification date, it can't be an older date
+            // that came with the download.
             return lstat(program.path, &info) == 0 ? Date(timeIntervalSince1970: Double(info.st_ctimespec.tv_sec)) : nil
         }.max()
     }

@@ -1,10 +1,13 @@
 import Foundation
 import YawnCore
 
-/// Turns hook events and running processes into sessions. Ages here never count time the Mac was asleep.
+/// Works out what each session is doing, from hook events and running processes. The age of an event doesn't count time the Mac
+/// was asleep.
+/// "Grace period" in these comments is how long Yawn keeps the Mac awake after an agent stops, so the user can reply.
 struct SessionTracker {
-    /// Agents measured 0.00-0.11% of a CPU core when idle, and 0.25% or more while an answer streams in. But an open window of
-    /// Claude Code takes 0.35-0.60% once it wrote a file in a git folder or shows the list of chats, see `AgentProcess.drew`.
+    /// An agent that takes more of a CPU core than this counts as busy. Measured: 0.00-0.11% when idle, 0.25% or more while an
+    /// answer comes in. But an idle window of Claude Code takes 0.35-0.60% once it has written a file in a Git folder or shows
+    /// the list of chats, see `AgentProcess.drew`.
     var busyAgent = 0.0018
     /// Below this, a command that listens on a port is a server waiting around, not a build or a test run.
     var busyServer = 0.1
@@ -16,9 +19,9 @@ struct SessionTracker {
     var expected: [AgentKind: TimeInterval] = [:]
     /// Whether an agent without events may be at work, so the next look should come soon.
     private(set) var isUnsure = false
-    /// Agents that clearly work and never sent an event.
+    /// Agents with processes that clearly work without sending events.
     private(set) var unheard: Set<AgentKind> = []
-    /// The commands of each process without events, by when both started.
+    /// For processes that send no events: when their commands started, by when the process itself started.
     private var silentWork: [AgentKind: [TimeInterval: Set<TimeInterval>]] = [:]
 
     /// How hard a process works, averaged over about a minute, and since when it has been above or below a limit.
@@ -32,16 +35,17 @@ struct SessionTracker {
     /// Seconds awake at this look.
     private var now = 0.0
     private var lastBusy: [AgentKind: Moment] = [:]
-    /// The session each command belongs to, by its process id. `left` is one that a closed session left running.
+    /// The session that a command belongs to, by the command's process ID. `left` is true if the session that started it was
+    /// closed since.
     private typealias Owner = (started: TimeInterval, session: String, left: Bool)
     private var owners: [pid_t: Owner] = [:]
-    /// When each process with sessions last had news of one, and of which, also if that one has ended since.
+    /// For each process, by its start time: when its newest event came, and from which session, even if that has ended since.
     private var latest: [TimeInterval: (awake: TimeInterval, session: String)] = [:]
     /// The commands that counted at the last look, by session. One that was given up on is no longer in here.
     private var counted: [String: [AgentProcess.Command]] = [:]
-    /// When a session's last command ended, and how many did since its last event (`after`).
+    /// When a session's last command ended. `times` counts the looks that found an ended command since the event at `after`.
     private var ended: [String: (at: Moment, after: TimeInterval, times: Int)] = [:]
-    /// Since when a session's requests fail, if nothing has worked since.
+    /// Since when a session's requests to the model have been failing, if nothing has worked since.
     private var failing: [String: Moment] = [:]
 
     /// `hooked` are the agents whose hooks can be relied on. The events of others are ignored.
@@ -49,7 +53,8 @@ struct SessionTracker {
         measure(processes, clock)
         struct Live {
             var session: AgentSession, events: [AgentEvent], last: AgentEvent, state: State, process: AgentProcess?
-            /// The last event that comes before the commands it leads to. The others may come while one runs.
+            /// The time of the last event that commands can follow from. Events that may also come while a command runs don't
+            /// count, see `late`.
             var asked: TimeInterval
         }
         let late: Set = ["ModelRequestDone", "ReviewRequestDone", "CompactionDone", "SubagentStop", "RequestReminder", "OpenQuestion"]
@@ -64,12 +69,14 @@ struct SessionTracker {
                 if last.awake > latest[process.started]?.awake ?? 0 { latest[process.started] = (last.awake, id) }
             }
             var state = Self.replay(sorted)
-            // The user may have taken that message back. Claude draws every second while it works.
+            // This turn should have begun with a message that the user sent ahead, but the user may have taken the message back.
+            // Claude Code draws every second while it works, so after 15 seconds without that there is no turn.
             if state?.unannounced == true, let drew = process?.drew, clock.now.time - drew >= 15, state.map({ clock.age(of: $0.since) >= 15 }) == true {
                 state?.working = false; state?.over = true
             }
-            // Its program or chat has ended. A script may start the next one in a moment, so the usual wait goes on. Not if
-            // it crashed in the middle of a turn. An hour is longer than anyone's wait.
+            // The agent's program or the chat is gone. A script may start the next one in a moment, so the grace period goes on,
+            // except if the program crashed in the middle of a turn or the user ended the chat. An hour is longer than every
+            // grace period in Settings.
             guard let state, process != nil || last.pid == nil else {
                 if let left = state.map({ $0.over ? $0.since : nil }) ?? last.leftSince, clock.age(of: left) < 3600 {
                     finished.append(AgentSession(id: id, agent: last.agent, state: .waitingForUser, since: clock.date(of: left), hasEnded: true))
@@ -78,9 +85,9 @@ struct SessionTracker {
                 }
                 continue
             }
-            // Without internet, Codex tries again every minute and never gives up, and Claude's `/loop` begins one turn after
-            // another. The wait must not start again each time.
-            failing[id] = failing[id] ?? sorted.last { ["ModelRequestFailed", "StopFailure"].contains($0.event) }?.moment      // the next try may be there already
+            // Without internet, Codex tries again every minute and never gives up, and Claude Code's `/loop` begins one turn
+            // after another. The grace period must not start again each time, so it counts from the first failure.
+            failing[id] = failing[id] ?? sorted.last { ["ModelRequestFailed", "StopFailure"].contains($0.event) }?.moment      // the next try may have begun already
             let worked = sorted.last { !Self.isAnotherTry($0, sorted) }?.awake ?? 0
             if failing[id].map({ $0.awake < worked }) ?? true { failing[id] = ["ModelRequestFailed", "StopFailure"].contains(last.event) ? last.moment : nil }
             let since = state.working ? state.since : failing[id] ?? state.since
@@ -90,8 +97,9 @@ struct SessionTracker {
                              asked: (sorted.last { !late.contains($0.event) } ?? last).awake))
         }
 
-        // What Claude left running goes on after `/clear`, `/resume` and `/branch`. The new chat sends nothing before its first prompt,
-        // and what a subagent that was stopped since did there is no news, see `withoutStopped`.
+        // What Claude Code left running goes on after `/clear`, `/resume` and `/branch`. It counts here until the process sends
+        // another event, and the new chat sends none before its first prompt. Events of subagents that the user has stopped since
+        // are already gone, see `withoutStopped`.
         for (session, last, process) in left where !usable.contains(where: { $0.awake > last.awake && $0.isFrom(process) }) {
             var session = session
             let silent = clock.age(of: last.moment)
@@ -104,12 +112,14 @@ struct SessionTracker {
         for (pid, together) in Dictionary(grouping: live.filter { $0.process != nil }, by: { $0.process!.pid }) {
             newest[pid] = together.max { $0.last.awake < $1.last.awake }!.session.id
             for command in together[0].process!.commands {
-                /// The one that was active last most likely started it, but only one in the middle of a turn can. One that
-                /// asks comes second: a question that goes away unanswered is worse than one that stays a little longer.
+                /// How likely it is that this session started the command. Sessions in the middle of a turn come first, and among
+                /// them those that aren't asking the user something: a question that disappears unanswered is worse than one that
+                /// stays a little longer. After that, the newest event decides.
                 func sign(_ item: Live) -> (Int, TimeInterval) {
                     let before = item.events.filter { $0.awake < command.started }
                     guard let last = before.last, let state = Self.replay(before), !state.over else { return (0, item.last.awake) }
-                    // A newer event of the same kind may already have replaced the one that answered a question.
+                    // Only the newest event of each kind is saved, so the one that answered a question may be gone. That is why
+                    // the question must still be open now.
                     return (state.question == nil || item.state.question == nil ? 2 : 1, last.awake)
                 }
                 let known = owners[command.pid].flatMap { $0.started == command.started ? $0 : nil }
@@ -139,37 +149,40 @@ struct SessionTracker {
         for item in live {
             var session = item.session, silent = clock.age(of: item.last.moment), last = item.last.moment
             var running: Int?
-            // The user's own hooks for the end of a turn start just before Yawn's. One may run all the tests for minutes.
+            // The user's own Stop hooks start just before Yawn's, and one may run all the tests for minutes. So commands from the
+            // last second before the reply count as started after it.
             let afterReply = (item.state.reply ?? 1) - 1
             if let process = item.process {
-                // The turn that waits for it may also be one of the others here.
+                // If several sessions share the process, the turn that waits for a command may be one of another session.
                 let others = live.filter { $0.process?.pid == process.pid }, since = others.filter { !$0.state.over }.map(\.asked).min()
                 let commands = worthwhile(process, silent: silent, unfinishedSince: since, shared: others.count > 1)
                 running = commands.count
                 counting[session.id] = item.state.shells == 0 ? commands.filter { $0.started > afterReply } : commands
                 noteEnds(of: process, session.id, item.state, item.asked, clock)
             }
-            if let shells = item.state.shells {     // Claude knows if a child isn't a command
-                // But not what comes later: another Stop hook, or `/goal`, can send it back to work without a new prompt.
+            if let shells = item.state.shells {     // Claude Code knows which child processes are commands
+                // But it counted them when a turn or a subagent ended. Another Stop hook, or `/goal`, can send the chat back to
+                // work after a reply without a new prompt, so commands that started since the reply are added.
                 let later = item.process?.commands.count { $0.started > afterReply } ?? 0
-                // If its process is unknown, nothing shows whether they still do anything.
+                // Without a known process, nothing shows whether they still do anything. Then they count for 3 hours.
                 running = min(shells + later, running ?? (silent < 3 * 3600 ? shells : 0))
             }
             let approved = item.process?.commands.contains(where: item.state.isApproved) ?? false
-            // A subagent in the background that waits for an answer is one of them, but does nothing.
+            // The tasks include background subagents that wait for an answer, but those do nothing.
             let asking = approved ? 0 : item.state.open(clock).keys.count { !["", "?"].contains($0) && !item.state.tools.contains($0) }
             session.runningCommands = (running ?? 0) + max(0, (item.state.tasks ?? 0) - asking)
-            // No answer takes this long, so its end got lost.
+            // No answer of the model takes half an hour, so the event for its end got lost.
             session.runningCommands += item.state.thinking.values.count { clock.age(of: $0) < 1800 }
             if item.state.open(clock).isEmpty, !item.state.questions.isEmpty, !approved { session.state = .working }
-            // On a network that swallows everything a turn fails so late that the loop's next one begins at once, faster than any user
-            // could write. After two such turns only one that gets through counts. Without a loop it is the user, who tries again at
-            // once or wrote this one while the last was still running.
+            // If a network swallows everything, a turn of `/loop` fails so late that the next one begins at once, faster than the
+            // user could write. After two such turns the session counts as waiting, until a request gets through. Without a loop
+            // it was the user, who tried again at once or wrote the message while the last turn was still running.
             if item.last.event == "UserPromptSubmit", let first = failing[session.id], item.events.contains(where: { $0.event == "Stop" && $0.goesOn == true }),
                item.events.contains(where: { $0.event == "StopFailure" && $0.awake > first.awake && item.last.awake - $0.awake < 2 }) {
                 session.state = .waitingForUser; session.since = clock.date(of: first)
             }
-            // The wait may be over by the time a second long answer breaks off, and Codex asks again a few seconds later.
+            // If a second long answer breaks off, the grace period since the first failure may be over already. Codex tries again
+            // a few seconds later, so the session still counts as working for 5 seconds.
             if item.last.event == "ModelRequestFailed", silent < 5, let first = failing[session.id], first.awake < item.last.awake { session.state = .working }
             if let asked = item.state.open(clock).values.min(by: { $0.awake < $1.awake }), !approved {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
@@ -178,11 +191,11 @@ struct SessionTracker {
                 session.question = AgentQuestion(session: session.id, agent: session.agent, asked: asked.awake, pid: item.last.pid, started: item.last.started)
             }
             if running ?? 0 == 0, let ended = ended[session.id] {
-                if item.state.over {        // Claude goes on by itself then, or the user looks at the result
+                if item.state.over {        // Claude Code goes on by itself when a command ends, or the user looks at the result
                     if ended.at.awake > item.state.since.awake { session.since = clock.date(of: ended.at); silent = min(silent, clock.age(of: ended.at)) }
                 } else if ended.after == item.asked, ended.times <= 30 {
                     if clock.age(of: ended.at) < 10 {
-                        // The agent waited for it or hears of it, and its next event is about to come.
+                        // The agent waited for the command or is told that it ended, so its next event is about to come.
                         session.state = .working; session.since = clock.date(of: ended.at)
                         sessions.append(session)
                         continue
@@ -190,17 +203,20 @@ struct SessionTracker {
                     last = ended.at
                 }
             }
-            // Some requests never end, and an agent that shows it is busy uses enough of a CPU to look like it for good.
+            // Some requests to the model never end. An agent that shows that it is busy takes enough CPU to look like work
+            // forever, so Yawn gives the session up after 3 hours without news.
             if running ?? 0 == 0, session.state == .working, session.question == nil, min(silent, clock.age(of: last)) > 3 * 3600 { continue }
-            let patience = item.state.reviewed || item.state.shortens || item.state.unannounced ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
-            // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
-            // That one may have been closed, which doesn't make it the work of another. A session's own news can be gone, see `withoutStopped`.
+            let patience = item.state.reviewed || item.state.shortens || item.state.unannounced ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool may be running, and the agent is quiet meanwhile
+            // In a shared process, CPU use only counts for the session with the newest event, even if that one has been closed.
+            // Otherwise it would keep a forgotten turn of another session. The session is compared too, because its own newest
+            // event may have been taken out, see `withoutStopped`.
             if running ?? 0 == 0, item.process.map({ process in
                 latest[process.started].map { $0.session != session.id && item.last.awake < $0.awake } ?? false || quietTime(process.pid, busyAgent) > patience }) ?? true {
-                // A question stays, or its answer would be noticed late and the closed Mac might be asleep by then. A day is enough, and only while its agent runs.
+                // A question is kept for a day while its agent runs. Otherwise Yawn would notice the answer late, and a closed
+                // Mac might be asleep by then.
                 if min(silent, clock.age(of: last)) > (session.question == nil || item.process == nil ? 2 : 24) * 3600,
                    session.runs.isEmpty || item.process == nil { continue }     // a planned run may be days away
-                // No event ever came to say the turn ended: Claude has none for some cases, and hooks can fail.
+                // No event said that the turn ended. In some cases Claude Code has none, and hooks can fail.
                 if silent > patience {
                     session.runningCommands = 0
                     if session.state == .working { session.state = .waitingForUser; session.since = clock.date(of: last) }
@@ -210,11 +226,11 @@ struct SessionTracker {
         }
         isUnsure = false
         for agent in AgentKind.allCases {
-            // Also when hooks are installed: they may be blocked, or the agent may use another settings folder.
-            // A doorman is never at work, and asking for news every 2 seconds is enough to look like it.
+            // These count even if the hooks are installed, because hooks may be blocked and the agent may use another settings
+            // folder. A `doorman` never works itself, but asking for news every 2 seconds is enough to look like it.
             let unknown = processes.filter { $0.agent == agent && $0.role != .doorman && !covered.contains($0.pid) && !covered.contains($0.parent) }
-            // If Codex's server tells what it does, its windows are only busy with drawing that and what the user types. Not one
-            // from before Yawn was connected, whose chat may tell nothing.
+            // If events come from Codex's server, its windows are only busy with drawing and with what the user types. A window
+            // from before Yawn was connected still counts, because its chat may send no events.
             let told = processes.contains { $0.agent == agent && $0.role == .server && covered.contains($0.pid) }
             let drawing = unknown.filter { told && $0.role == .window && $0.started > expected[agent] ?? .infinity }.map(\.pid)
             if let guess = guess(agent, unknown, drawing: Set(drawing), clock) { sessions.append(guess) }
@@ -228,13 +244,13 @@ struct SessionTracker {
         var working = true, over = false
         var since: Moment
         var tasks: Int? = nil, shells: Int? = nil
-        /// Whether subagents were among them. `tasks` no longer counts those that are over by now, see `withoutStopped`.
+        /// Whether subagents were among the tasks. `tasks` itself doesn't count those that are over by now, see `withoutStopped`.
         var hadSubagents = false
         /// When the chat itself last said that its turn is over. It may go on without a new prompt.
         var reply: TimeInterval?
-        /// Open questions by who asks: a subagent's id, or "" for the chat itself.
+        /// Open questions by who asks: a subagent's ID, "" for the chat itself, or "?" if a reminder didn't say who.
         var questions: [String: Moment] = [:]
-        /// A question that Codex doesn't wait for. Only a prompt answers it.
+        /// A question for which Codex doesn't stop working. It stays open until the next prompt, Esc or the end of the session.
         var later: Moment?
         /// Who asked for an MCP tool. Nothing says when one is approved, so it may well be running.
         var tools: Set<String> = []
@@ -242,22 +258,25 @@ struct SessionTracker {
         var unsure: Set<String> = []
         /// Codex's reviewer got an answer, which may have been its last. If not, a command follows, or the next request.
         var reviewed = false
-        /// Nothing but the end of the turn before says that this one began.
+        /// No event said that this turn began. Yawn only knows it from the end of the turn before, see `AgentEvent.begins`.
         var unannounced = false
-        /// The user asked Claude to make the chat shorter. Nothing says when that fails or is stopped.
+        /// The user asked Claude Code to shorten the chat (`/compact`). No event says if that fails or is stopped.
         var shortens = false
-        /// Since when each of Codex's subagents waits for the model. They go on when the chat's turn is over, and Codex sends no list.
+        /// Since when each of Codex's subagents waits for the model. They outlast the chat's turn, and Codex sends no list of
+        /// them.
         var thinking: [String: Moment] = [:]
-        /// When each subagent that is still there started or last finished a step, and when the chat itself did.
+        /// When each subagent that is still there started or last finished a step, by its ID ("" for the chat itself).
         var steps: [String: TimeInterval] = [:]
 
-        /// The questions somebody has to answer. Codex's own answer takes a few seconds.
+        /// The questions that the user has to answer. If Codex answers one itself, that takes a few seconds, so those in `unsure`
+        /// only count after 20 seconds.
         func open(_ clock: Clock) -> [String: Moment] { questions.filter { !unsure.contains($0.key) || clock.age(of: $0.value) >= 20 } }
 
         var question: (by: String, asked: Moment)? { questions.min { $0.value.awake < $1.value.awake }.map { ($0.key, $0.value) } }
 
-        /// Nothing says when a command is approved, but then it starts. So may one of a subagent, but that is gone at the
-        /// subagent's next step. The chat itself only counts if it goes on while a subagent asks.
+        /// No event says when the user approves a command, but then it starts. So a command that started after the question
+        /// counts as approved, unless another subagent may have started it. One that has finished a step since the command
+        /// started didn't. The chat itself only counts if it went on after the question.
         func isApproved(by command: AgentProcess.Command) -> Bool {
             guard let (by, asked) = question, command.started > asked.awake else { return false }
             return steps.allSatisfy { $0.key == by || $0.value > command.started || $0.key == "" && $0.value < asked.awake }
@@ -269,8 +288,9 @@ struct SessionTracker {
         switch event.event {
         case "PreModelRequest", "ModelRequestFailed", "StopFailure", "IdleReminder": return true
         case "UserPromptSubmit" where event.agent == .claude:
-            // Claude doesn't say who wrote it. It was the user if nothing else could begin a turn when the last one ended, and
-            // none was begun since that could have changed that. After half an hour no wait is left that could start again.
+            // Claude Code doesn't say whether the user wrote a prompt. It was the user if nothing else could begin a turn when
+            // the last one ended, and no tool was used since that could have changed that. More than half an hour after the last
+            // failure the grace period is over anyway, so then any prompt counts as a new start.
             let isByUser = events.contains { stop in
                 stop.event == "Stop" && stop.goesOn == false && (stop.pid, stop.started) == (event.pid, event.started)
                     && !events.contains { $0.event == "PostToolBatch" && $0.awake > stop.awake }
@@ -280,21 +300,24 @@ struct SessionTracker {
         }
     }
 
-    /// What was planned when a session's last turn ended, and the end of a used-up limit that it waits for. Not if its agent is
-    /// another one by now or that is long over.
+    /// When a session will go on by itself: the runs that were planned when its last turn ended or failed, and the end of a
+    /// used-up limit if that is less than a day away. Leaves out what an earlier process of the agent planned, and times more
+    /// than an hour ago.
     static func runs(in events: [AgentEvent], _ clock: Clock) -> [TimeInterval] {
         guard let last = events.max(by: { $0.awake < $1.awake }) else { return [] }
         func latest(_ name: String) -> AgentEvent? {
             events.last { $0.event == name && $0.by == nil && ($0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started)) }
         }
         let stop = latest("Stop"), failure = latest("StopFailure")
-        // A turn that ended well since then shows that the limit is gone, and one that the user stopped that nothing waits.
+        // If a turn has ended normally since the failure, the limit is over. If the user has stopped one since, nothing waits for
+        // the limit.
         let over = max(stop?.awake ?? 0, latest("Interrupt")?.awake ?? 0), waits = failure.map { $0.awake > over } ?? false
         var runs = stop?.runs ?? []
         if waits, let end = failure?.limitEnds, end < clock.now.time + 86_400 { runs.append(end) }
         if waits { runs += failure?.runs ?? [] }
-        // A workflow waits for the end of the limit too. It is only in the chat's list as long as it is there, and an agent of it that goes on
-        // says so. After another subagent that failed, the chat hears of it, and its next answer comes without one in the list.
+        // The subagents of a workflow wait for the end of a limit too, until they send another event. Nothing waits any more
+        // after Esc, or once a turn of the chat ended without any tasks: then the workflow is gone, or another kind of subagent
+        // had failed.
         let left = max(latest("Interrupt")?.awake ?? 0, stop.map { $0.tasks == 0 ? $0.awake : 0 } ?? 0)
         runs += Set(events.compactMap { e in
             guard e.event == "StopFailure", let by = e.by, let end = e.limitEnds, end < clock.now.time + 86_400, e.awake > left, (e.pid, e.started) == (last.pid, last.started),
@@ -306,12 +329,15 @@ struct SessionTracker {
 
     static func turnIsOpen(_ events: [AgentEvent]) -> Bool { replay(events.sorted { $0.awake < $1.awake }).map { !$0.over } ?? false }
 
-    /// What a session's events add up to. Nil when it has ended.
+    /// What a session's events add up to. Nil if the session has ended, or if nothing says what it does.
     private static func replay(_ all: [AgentEvent]) -> State? {
-        // An agent that was killed left its events behind, and the chat may go on in a new process. Not every event has one.
+        // If an agent was killed, its events are still there, and the chat may go on in a new process. So events of an earlier
+        // process don't count. Not every event names its process.
         let last = all.last!, events = all.filter { $0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started) }
         var working: Bool?, turnOver = false, now = State(since: events[0].moment)
-        // Whether the chat's own turn goes on, which ends by itself, which one the user started, and which ended last. Only for Codex.
+        // `isAnswering`: the model has answered in the chat's current turn. `prompted` and `ended`: the IDs of the turns that the
+        // user's last prompt began and that ended last. `begun`: the event of the last prompt. All but `begun` only matter for
+        // Codex.
         var isAnswering = false, hasEnded = false, prompted: String?, ended: String?, begun: AgentEvent?
         func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells; now.hadSubagents = e.subagents != nil }
         for e in events {
@@ -319,24 +345,28 @@ struct SessionTracker {
             if e.by == nil { now.unannounced = false }
             let thought = now.thinking[by] != nil
             if e.by != nil { now.thinking[by] = e.event == "PreModelRequest" ? e.moment : nil }
-            /// Whoever goes on got its answer. Nobody knows whose question a reminder alone was about ("?").
+            /// Whoever goes on has got an answer. A reminder doesn't say whose question it is about ("?"), so that one is
+            /// answered as soon as anyone goes on.
             func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by); now.unsure.remove(by) }
             switch e.event {
             case "UserPromptSubmit" where e.by == nil:
                 set(true, e); turnOver = false; answered(); prompted = e.turn; begun = e; now.later = nil
-            // The news that a subagent is done begins a turn in the same moment in which Esc ends the one before. Either may come first.
+            // The news that a subagent is done can begin a turn in the same moment in which Esc ends the one before, and either
+            // event may come first. So an Interrupt for another turn doesn't end one that has just begun.
             case "Interrupt" where e.agent == .claude && e.turn != nil && e.turn != begun?.turn && begun.map { e.awake - $0.awake < 0.5 } ?? false: break
             case "OpenQuestion":
                 now.later = e.moment; if working == nil { set(true, e) }
             case "PostToolBatch", "PreModelRequest", "UserPromptSubmit", "SubagentStart":
-                // With `/goal`, Codex starts the next turn itself, without a prompt.
+                // With `/goal`, Codex begins the next turn itself, without a prompt. Only the new turn ID shows that.
                 if e.by == nil, let turn = e.turn, let ended, turn != ended { turnOver = false }
                 if working == true { now.tasks = nil; now.shells = nil } else { set(true, e) }
                 if e.by == nil, e.event == "PostToolBatch" { turnOver = false }     // it was sent back to work, see `reply`
                 answered()
-                // It still counts as work, in case it goes on. But no command is its own until it takes another step.
+                // A subagent that has handed over its report still counts as work, in case it goes on. But a command that starts
+                // now isn't taken for its own until it takes another step.
                 now.steps[by] = e.handedOver == true ? nil : e.awake
-            // `/compact` has no prompt, and SubagentStop says when it is done. In a turn, Claude does the same by itself and goes on.
+            // `/compact` has no prompt event, and SubagentStop says when it is done. In the middle of a turn, Claude Code
+            // shortens the chat by itself and goes on, so nothing changes.
             case "PreCompact" where working != true:
                 set(true, e); turnOver = true; answered()
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
@@ -344,10 +374,11 @@ struct SessionTracker {
                 if e.event == "Interrupt" { now.later = nil }
                 if e.begins == true { working = true; turnOver = false; now.unannounced = true }
                 if e.tasks ?? (e.event == "Interrupt" ? 0 : 1) == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
-            // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
+            // Yawn only gets PreToolUse for the tools with which Codex asks the user something.
             case "PermissionRequest", "PreToolUse":
                 answered(); set(!now.tools.isEmpty, e); now.questions[by] = e.moment
                 if e.agent == .codex, e.event == "PermissionRequest" { now.unsure.insert(by) }
+            // The turn isn't over, because Codex may try the request again.
             case "ModelRequestFailed":
                 set(false, e); answered()
                 if e.by == nil { isAnswering = false }
@@ -359,23 +390,28 @@ struct SessionTracker {
                 guard working != false else { break }
                 set(false, e); answered()
                 if e.event != "IdleReminder" { now.questions[e.event == "RequestReminder" ? "?" : by] = e.moment }
-            // 3 minutes after the user looked away, Claude writes a short summary of the chat. That ends like a subagent, but none is left.
+            // 3 minutes after the user looked away, Claude Code writes a short summary of the chat. That also ends with
+            // SubagentStop, although there was no subagent. It is no news if nothing was running.
             case "SubagentStop" where working == false && turnOver && now.tasks == 0 && !now.hadSubagents: break
             case "SubagentStop", "Stop", "StopFailure":
                 if e.by != nil, working != nil {
-                    // It worked until now, but its own events are gone. What is left may be an old reminder of its question.
+                    // The subagent worked until now, but YawnHook has deleted its other events. What is left may be an old
+                    // reminder of its question.
                     let waits = working == false && now.questions.isEmpty
                     answered(); now.steps[by] = nil
                     if waits { set(false, e) } else { working = true }
                 }
-                // It may have been the last one to work while a question is open or after the turn.
+                // The subagent may have been the last one to work after the turn, or while a question is open. Then the wait for
+                // the user begins now.
                 if working == true, turnOver { set(false, e) }
-                else if working == true, !now.questions.isEmpty, now.tools.isEmpty { set(false, e); now.shells = nil }   // an approved command isn't among them
-            // In a turn, Codex goes on at once after it shortened the chat. Without one, the user asked for just that.
+                else if working == true, !now.questions.isEmpty, now.tools.isEmpty { set(false, e); now.shells = nil }   // an approved command isn't in `shells`
+            // If Codex shortens the chat during a turn, it goes on right after that. Otherwise the user asked for it with
+            // `/compact`, and it is done now.
             case "CompactionDone" where e.by == nil && !isAnswering && e.turn != prompted:
-                set(false, e); turnOver = true; ended = ""      // whatever comes next is new
+                set(false, e); turnOver = true; ended = ""      // so any turn that comes next is a new one
             case "ModelRequestDone", "ReviewRequestDone", "CompactionDone":   // mostly matters for work that went on after the turn
-                // Codex was at work when Yawn was approved, and the start of this answer got lost. If it was the last one, Stop comes at once.
+                // No event said that this answer began, for example because the user approved Yawn's hooks while Codex was at
+                // work. If it was the last answer of the turn, Stop comes at once.
                 if working == nil, !hasEnded, e.event != "CompactionDone" { set(true, e) }
                 if e.by == nil, e.event == "ModelRequestDone" { isAnswering = true }
                 if turnOver, working == true || thought { set(false, e) }
@@ -408,9 +444,10 @@ struct SessionTracker {
                             since: working ? Date(timeIntervalSince1970: processes[0].started) : clock.date(of: last), runningCommands: commands)
     }
 
-    /// Only an agent in the middle of a turn runs commands while it is busy itself, and each turn begins with an event. Three
-    /// commands in each of two agents are enough. One could be in a project whose settings turn hooks off. All of Codex's
-    /// chats are often in one process, so there many commands over half an hour are enough too.
+    /// Finds agents that work although their events don't arrive. An agent that is busy itself and runs commands is in the middle
+    /// of a turn, and each turn begins with an event. Two processes with three commands each are enough. A single one could be in
+    /// a project whose settings turn hooks off. Codex often has all its chats in one process, so there 20 commands over half an
+    /// hour are enough too.
     private mutating func lookForSilentWork(_ agent: AgentKind, _ processes: [AgentProcess]) {
         guard let expected = expected[agent] else { silentWork[agent] = nil; unheard.remove(agent); return }
         for process in processes where !process.hasOwnSettings && process.started > expected + 60 && loads[Limit(pid: process.pid, share: busyAgent)]?.above != nil {
@@ -421,26 +458,30 @@ struct SessionTracker {
         if isEnough { unheard.insert(agent) } else { unheard.remove(agent) }
     }
 
-    /// Commands worth staying awake for. `silent` is how long ago the session's last event was, and
-    /// `unfinishedSince` when that was if its turn isn't over. If the process is `shared`, nobody knows whose they are.
+    /// The commands worth staying awake for. `silent` is how long ago the session's last event was. If a turn isn't over,
+    /// `unfinishedSince` is when it had its last event that commands can follow from. If several sessions share the process
+    /// (`shared`), nobody knows for sure whose command it is.
     private func worthwhile(_ process: AgentProcess, silent: TimeInterval, unfinishedSince: TimeInterval?, shared: Bool) -> [AgentProcess.Command] {
         process.commands.filter { command in
             let lastOutput = outputs[command.pid].map { now - $0.seen } ?? 0
             let quiet = min(quietTime(command.pid, busyCommand), lastOutput)
-            // Started after the last event of such a turn, so the agent is waiting for it. Only one that hangs is this quiet.
+            // The command started after that event, so the agent is waiting for it. One that is quiet for 3 hours hangs.
             if let unfinishedSince, command.started > unfinishedSince, !(shared && command.listens) { return quiet < 3 * 3600 }
-            // Left running in the background: a server nobody uses, or something like `tail -f`.
+            // The others were most likely left running in the background. A server that takes little CPU for 5 minutes is one
+            // that nobody uses.
             if command.listens, quietTime(command.pid, busyServer) >= 300 { return false }
-            // Or a watcher that looks for changed files all day, which takes more than `busyCommand`.
-            // What Codex's commands print goes into a pipe, where nobody sees it, so there one that only prints counts as still too.
-            // Without events nobody knows whether the agent waits for it.
+            // They count until both the command and the session have been quiet for an hour. A command may be something like
+            // `tail -f`, which does nothing, or a program that watches for changed files all day and takes more CPU than
+            // `busyCommand`. So one that takes less than `busyServer` is quiet too, if it has no connection and reads, writes and
+            // prints nothing. Codex's commands print into a pipe, which Yawn can't see, so there one that only prints counts as
+            // quiet. Without events, nobody knows whether the agent waits for the command, so this second rule isn't used.
             let still = silent == .infinity || command.isConnected ? 0 : steps[command.pid].map { now - $0.seen } ?? 0
             return min(silent, max(quiet, min(quietTime(command.pid, busyServer), lastOutput, still))) < 3600
         }
     }
 
-    /// After a reply, only what was started before it makes Yawn wait again, or what ran for a minute. Other things that an
-    /// idle agent starts now and then would otherwise keep the Mac awake forever.
+    /// The grace period begins again when a command ends. After a reply, that only goes for one that started before the reply or
+    /// ran for a minute. Otherwise the things that an idle agent starts now and then would keep the Mac awake forever.
     private mutating func noteEnds(of process: AgentProcess, _ session: String, _ state: State, _ asked: TimeInterval, _ clock: Clock) {
         let gone = counted[session, default: []].filter { old in !process.commands.contains { $0.pid == old.pid && $0.started == old.started } }
         guard gone.contains(where: { !state.over || $0.started <= state.since.awake || now - $0.started > 60 }) else { return }
