@@ -1754,6 +1754,23 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.sleep) == 1)
     }
 
+    /// After a tap the Mac waits 15 minutes, but only 5 without internet. The run comes 30 s later, too late to set a wake for it.
+    @Test func aNearRunIsNotMissedWithoutInternet() async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        w.phone.input.yield(.connected(true))
+        await w.lid(closed: true)
+        await w.pressWake()
+        await w.loop(5.5)
+        w.phone.input.yield(.connected(false))
+        await w.wait(325)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.count(.sleep) == 0)
+        await w.wait(400)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.count(.sleep) == 0, "it may start 7 minutes late")
+        await w.wait(60)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone) && w.blocker.count(.sleep) == 1, "it never started")
+    }
+
     @Test func aPhoneThatWasNeverSetUpKeepsTheFullGrace() async {
         let w = await World()
         w.change { $0.onBattery = true }

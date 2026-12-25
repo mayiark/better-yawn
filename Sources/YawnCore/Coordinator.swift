@@ -556,7 +556,8 @@ public struct SystemClock: TimeKeeping {
 
             if [.hold(.phoneInUse), .hold(.waitingForYou), .hold(.agentEnded)].contains(decision), mac.lidClosedSince != nil, mac.onBattery,
                let offlineSince, steady - max(offlineSince, waitingSince(now)) >= Self.longestOffline {
-                decision = .allowSleep(settings.enabled ? .agentsDone : .turnedOff)
+                // Only the wait for the user ends early, not the one for a planned run.
+                decision = plans.needMac(at: now) ? .hold(.plannedRun) : .allowSleep(settings.enabled ? .agentsDone : .turnedOff)
             }
 
             if mac.lidClosedSince != nil {
