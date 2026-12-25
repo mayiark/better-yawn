@@ -115,6 +115,9 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentS
         for version in ["2.1.90", "2.1.339"] { try place.add("home/.cursor/extensions/anthropic.claude-code-\(version)-darwin-arm64/package.json") }
         try place.add("home/.local/share/claude/versions/2.1.80")
         #expect(place.oldest == AgentVersion(2, 1, 339))
+        // Extensions of others that only have it in their name.
+        for other in ["someone.switcher-for-claude-code-0.5.0", "someone.claude-code-usage-1.0.3"] { try place.add("home/.vscode/extensions/\(other)/package.json") }
+        #expect(place.oldest == AgentVersion(2, 1, 339))
         try place.add("home/bin/claude", "#!/bin/sh\nexec claude-from-elsewhere")
         #expect(place.oldest == nil, "nobody knows what this one runs")
     }

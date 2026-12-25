@@ -31,7 +31,10 @@ extension AgentFinder {
         // The Claude app downloads its own Claude Code, with one folder for each version.
         let inApp = expand("~/Library/Application Support/Claude/claude-code/*").compactMap { AgentVersion($0.lastPathComponent) }
         // An editor keeps the previous version of an extension for a while, so only the newest one in each editor counts.
-        let inEditors = Self.editors.compactMap { expand("\($0)/extensions/*").compactMap { Self.named($0.lastPathComponent) }.max() }
+        // The names of other extensions can contain a version in the same way, such as "someone.switcher-for-claude-code-0.5.0".
+        let inEditors = Self.editors.compactMap { editor in
+            expand("\(editor)/extensions/*").map(\.lastPathComponent).filter { $0.lowercased().hasPrefix("anthropic.claude-code-") }.compactMap(Self.named).max()
+        }
         let known = commands.compactMap { $0 } + inApp + inEditors
         if commands.contains(nil) || known.isEmpty { return used.flatMap { (known + [$0]).min() } }
         return known.min()
