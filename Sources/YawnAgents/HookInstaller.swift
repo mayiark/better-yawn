@@ -269,11 +269,16 @@ public struct HookInstaller: HookInstalling {
     /// Call now and then: Claude Code may have been updated and know more, or an older one may have been added.
     public func followClaudeCode() { lock.withLock { ([self] + others).forEach { $0.followHere() } } }
 
-    /// Call now and then with what a Claude Code in Terminal says about itself.
-    func note(_ version: AgentVersion) {
+    /// Call now and then with what a Claude Code in Terminal says about itself, nil if it doesn't say its version. An older one counts
+    /// at once, a newer one only after a week without the older: before 2.1.101, one ignores all settings if it doesn't know an event.
+    func note(_ version: AgentVersion?) {
         lock.withLock {
-            guard Self.used(paths) != version, ([self] + others).contains(where: \.isKnown),
-                  (try? write(Data(version.text.utf8), to: paths.claudeVersion, mode: 0o600)) != nil else { return }
+            if let noted = (try? FileManager.default.attributesOfItem(atPath: paths.claudeVersion.path))?[.modificationDate] as? Date {
+                let used = Self.used(paths), age = Date.now.timeIntervalSince(noted), none = AgentVersion(0, 0, 0)
+                if used == version ? (0..<3600).contains(age) : used ?? none < version ?? none && (0..<7 * 86_400).contains(age) { return }
+            }
+            guard ([self] + others).contains(where: \.isKnown),
+                  (try? write(Data((version?.text ?? "unknown").utf8), to: paths.claudeVersion, mode: 0o600)) != nil else { return }
             followClaudeCode()
         }
     }

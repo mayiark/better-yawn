@@ -81,9 +81,10 @@ func findAgent() -> (pid: pid_t, started: Double, file: String)? {
 
 /// Which version a Claude Code in Terminal is, by its own word: "claude-code_2-1-355_harness". The commands of a chat get another
 /// ending, so an old Claude Code that one of them starts doesn't pass for the new one. Those in apps and editors don't count here.
+/// "unknown" for one that doesn't say it, which is an older one.
 func claudeVersion(_ file: String?) -> String? {
-    guard let said = getenv("AI_AGENT").map({ String(cString: $0) }), said.wholeMatch(of: /claude-code_\d{1,6}-\d{1,6}-\d{1,6}_harness/) != nil,
-          !["/Application Support/Claude/", "/extensions/", "/Xcode/"].contains(where: { file?.contains($0) ?? false }) else { return nil }
+    if ["/Application Support/Claude/", "/extensions/", "/Xcode/"].contains(where: { file?.contains($0) ?? false }) { return nil }
+    guard let said = getenv("AI_AGENT").map({ String(cString: $0) }), said.wholeMatch(of: /claude-code_\d{1,6}-\d{1,6}-\d{1,6}_harness/) != nil else { return "unknown" }
     return String(said.split(separator: "_")[1]).replacing("-", with: ".")
 }
 

@@ -184,6 +184,22 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentS
         #expect(place.events == all)
         try event("c", "2.1.334"); await look()
         #expect(place.events == all.subtracting(["Interrupt"]), "a window from before the update is still open")
+        try event("d", "unknown"); await look()
+        #expect(place.events == always.union(["PostToolUse"]), "an old one that doesn't say its version")
+
+        // The old one may be used again tomorrow, so its last word counts for a week.
+        func pass(_ days: Double) throws {
+            try FileManager.default.setAttributes([.modificationDate: Date.now - days * 86_400], ofItemAtPath: paths.claudeVersion.path)
+        }
+        for session in ["c", "d"] { try FileManager.default.removeItem(at: paths.events.appending(path: "claude_\(session)_Stop.json")) }
+        try pass(6); await look()
+        #expect(place.events == always.union(["PostToolUse"]))
+        try event("d", "unknown"); await look()
+        try FileManager.default.removeItem(at: paths.events.appending(path: "claude_d_Stop.json"))
+        let noted = try FileManager.default.attributesOfItem(atPath: paths.claudeVersion.path)[.modificationDate] as? Date
+        #expect(try Date.now.timeIntervalSince(#require(noted)) < 3600, "heard again, so the week starts again")
+        try pass(8); await look()
+        #expect(place.events == all)
 
         try hooks.uninstall(for: .claude)
         await look()
@@ -191,8 +207,8 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentS
         #expect(!place.settings.contains("yawn-hook"))
     }
 
-    @Test(arguments: [("claude-code_2-1-355_harness", "2.1.355"), ("claude-code_2-1-355_agent", nil), ("claude-code_2-1-355", nil), ("mine", nil), ("", nil), (nil, nil),
-                      ("claude-code_2-1-355_harness SECRET", nil), ("claude-code_../../1_harness", nil)] as [(String?, String?)])
+    @Test(arguments: [("claude-code_2-1-355_harness", "2.1.355"), ("claude-code_2-1-355_agent", "unknown"), ("claude-code_2-1-355", "unknown"), ("mine", "unknown"), ("", "unknown"), (nil, "unknown"),
+                      ("claude-code_2-1-355_harness SECRET", "unknown"), ("claude-code_../../1_harness", "unknown")] as [(String?, String?)])
     func yawnHookNotesWhatClaudeCodeSaysItIs(said: String?, version: String?) throws {
         let place = Place(); defer { place.remove() }
         try place.add("app"); try place.add("yawn/app", place.root.appending(path: "app").path)

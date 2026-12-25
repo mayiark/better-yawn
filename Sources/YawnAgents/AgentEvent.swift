@@ -41,7 +41,7 @@ struct AgentEvent: Codable, Equatable {
     /// The agent's process. Missing if YawnHook didn't recognise it.
     var pid: pid_t?
     var started: TimeInterval?
-    /// Only of a Claude Code in Terminal, and only if it says so itself.
+    /// Only of a Claude Code in Terminal, by its own word. "unknown" if it doesn't say it.
     var version: String?
     /// The subagent it came from, or nil for the chat itself. Both have the chat's session.
     var by: String?
