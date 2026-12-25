@@ -87,7 +87,7 @@ export class RelayCore {
     for (const w of this.p.waiting()) if (w.lane === lane) this.p.send(lane, w.message);
   }
 
-  // Returns false when the sender is flooding and should be cut off.
+  // Returns "answer" if a press waited for this, and false when the sender is flooding and should be cut off.
   async fromMac(lane, text) {
     const now = this.p.now();
     this.fromMacTimes = this.fromMacTimes.filter((at) => now - at < 60_000);
@@ -101,6 +101,7 @@ export class RelayCore {
       w.answer({ ok: true, reply: { nonce: m.nonce, body: m.body, proof: m.proof }, t: { ...w.t, replied: now } });
       const last = await this.p.get("missed");
       if (last?.lane === lane && !last.answered) await this.p.put("missed", { ...last, answered: true });
+      return "answer";
     }
     if (m?.t === "ack" && this.p.testMode) {
       const replied = this.p.now();
@@ -109,6 +110,7 @@ export class RelayCore {
       if (round) {
         round.replied = replied;
         await this.p.put("rounds", rounds);
+        return "answer";
       }
     }
     return true;

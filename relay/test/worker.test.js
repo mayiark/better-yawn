@@ -26,12 +26,12 @@ const running = [];
 let mf, url, count = 0;
 
 // The worker with one of the two settings. `vars` is what a deploy adds with --var.
-async function start(which, { vars = {}, spy = "", wait = "20_000", soon = "10 * 60_000" } = {}) {
+async function start(which, { vars = {}, spy = "", wait = "20_000", soon = "10 * 60_000", minute = "60_000" } = {}) {
   const { ratelimits, vars: own } = config(which);
   const module = (path, contents) => ({ type: "ESModule", path: src + path, contents });
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: "relay", host: "127.0.0.1", cf: false, compatibilityDate: "2026-12-01", modulesRoot: src,
-    modules: [...(spy ? [module("spy.js", spy)] : []), ...["worker.js", "core.js", "protocol.js"].map((name) => module(name, fs.readFileSync(src + name, "utf8").replace("REPLY_WAIT = 20_000", `REPLY_WAIT = ${wait}`).replace("SOON = 10 * 60_000", `SOON = ${soon}`)))],
+    modules: [...(spy ? [module("spy.js", spy)] : []), ...["worker.js", "core.js", "protocol.js"].map((name) => module(name, fs.readFileSync(src + name, "utf8").replace("REPLY_WAIT = 20_000", `REPLY_WAIT = ${wait}`).replace("SOON = 10 * 60_000", `SOON = ${soon}`).replaceAll(" 60_000", ` ${minute}`)))],
     durableObjects: { MAC: { className: "MacObject", useSQLite: true } },
     ratelimits: Object.fromEntries(ratelimits.map(({ name, ...rest }) => [name, rest])),
     bindings: { ...own, ...vars },
@@ -55,9 +55,10 @@ function pair() {
     // A plain socket that answers nothing by itself, not even a goodbye, like a connection that has died.
     connect: () => new Promise((done) => {
       const socket = net.connect(url.port, "127.0.0.1");
-      const c = { got: [], closed: [], pongs: 0, end: () => socket.destroy(), say: (text) => socket.write(frame(1, text, true)), answer: (m, body) => socket.write(frame(1, JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" }), true)) };
+      const c = { got: [], closed: [], pongs: 0, ended: false, end: () => socket.destroy(), say: (text) => socket.write(frame(1, text, true)), answer: (m, body) => socket.write(frame(1, JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" }), true)) };
       let buffer = Buffer.alloc(0), open = false;
       socket.on("error", () => {});
+      socket.on("close", () => { c.ended = true; });
       socket.on("data", (chunk) => {
         buffer = Buffer.concat([buffer, chunk]);
         if (!open) {
@@ -279,6 +280,29 @@ test("while the server changes, a press is only told to try again", async () => 
     assert.deepEqual([answer.status, (await answer.json()).error], [503, "unavailable"], `another ${which}`);
   }
 });
+// Connections stay open when the server gets new code. The ones that the first public version accepted have no count.
+test("a Mac that connected before an update of the server can still answer", async () => {
+  const usual = [mf, url];
+  const spy = `import worker, { MacObject as Real } from "./worker.js"; export default worker;
+    export class MacObject extends Real { async fetch(r) {
+      const answer = await super.fetch(r);
+      if (new URL(r.url).pathname === "/mac") for (const s of this.ctx.getWebSockets("main")) s.serializeAttachment(null);
+      return answer;
+    } }`;
+  ({ mf, url } = await start("public", { spy, wait: "500" }));
+  try {
+    const mac = pair(), line = await mac.connect();
+    await mac.hibernate();
+    for (let i = 0; i < 2; i++) {
+      const answer = mac.press();
+      await until(() => line.got.length === i + 1);
+      line.answer(line.got[i], "here");
+      assert.equal((await answer).ok, true);
+    }
+    for (let i = 0; i < 100; i++) line.say("junk");
+    await until(() => line.ended);
+  } finally { [mf, url] = usual; }
+});
 test("the public server is a worker of its own, without test settings or a workers.dev address", () => {
   const [open, own] = [config("public"), config()];
   assert.notEqual(open.name, own.name);
@@ -419,6 +443,33 @@ test("who ignores being cut off is hung up on, also after the object slept", asy
   slow.say(20);
   await until(() => slow.gone);
   assert.ok(await got() < before + 80);
+});
+// A Mac only answers presses. A line that stays just under the limit costs something every minute, and many can be opened.
+test("a line that says a little forever, but answers nothing, is hung up on too", async () => {
+  const usual = [mf, url];
+  ({ mf, url } = await start("public", { minute: "200" }));
+  try {
+    const line = await pair().connect();
+    for (let i = 0; i < 8 && !line.ended; i++) {
+      for (let j = 0; j < 15; j++) line.say("junk");
+      await new Promise((done) => setTimeout(done, 300));
+    }
+    assert.ok(line.ended, "it stayed for 120 useless messages");
+    assert.deepEqual(line.closed, [], "it was never told to go: this is under the limit for a minute");
+
+    // A real one can stay for as long as it likes.
+    const mac = pair(), real = await mac.connect();
+    for (let i = 0; i < 5; i++) {
+      for (let j = 0; j < 15; j++) real.say("late");
+      const answer = mac.press();
+      await until(() => real.got.length === i + 1);
+      real.answer(real.got[i], "here");
+      assert.equal((await answer).ok, true);
+      if (i === 2) await mac.hibernate();
+      await new Promise((done) => setTimeout(done, 300));
+    }
+    assert.equal(real.ended, false);
+  } finally { [mf, url] = usual; }
 });
 test("the object learns nothing about the sender", async () => {
   const spy = `import worker from "./worker.js"; export default worker;

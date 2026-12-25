@@ -18,7 +18,7 @@ It's running. In Yawn's Settings on your Mac, click "Use your own server" and pa
 const PRESS = "/press";
 // A path that only this worker calls on the object. It isn't in ROUTES, so nobody can reach it from outside.
 const MISSED = "/missed";
-// This many messages in a minute on one line, or in all once it was told to go, only come from somebody who ignores that.
+// After this many messages on one connection that answer no wake request, the sender can't be a Mac.
 const CUT_OFF_AFTER = 3 * FROM_MAC_PER_MINUTE;
 // The public server never takes test settings, not even from a deploy that asks for them.
 const testMode = (env) => env.TEST_MODE === "1" && !env.PUBLIC;
@@ -143,7 +143,7 @@ export class MacObject extends DurableObject {
       for (const old of this.ctx.getWebSockets(lane)) old.close(4000, "replaced");
       const [client, server] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(server, [lane]);
-      server.serializeAttachment({ from: Date.now(), since: Date.now(), count: 0 });
+      server.serializeAttachment({ from: Date.now(), count: 0 });
       this.core.macConnected(lane);
       await this.core.note("open", lane);
       return new Response(null, { status: 101, webSocket: client });
@@ -165,15 +165,18 @@ export class MacObject extends DurableObject {
 
   alarm() { return this.core.alarm(); }
   // `close` only asks the other side to hang up. Cloudflare charges for each message that still comes, and its spending
-  // limit doesn't stop messages on an open connection. `abort` really ends every connection of this Mac. The count is
-  // kept with the connection, because the object forgets everything when it sleeps.
+  // limit doesn't stop messages on an open connection. `abort` really ends every connection of this Mac. A Mac only
+  // sends answers to wake requests, so all other messages are counted, no matter how slowly they come, until an answer
+  // sets the count back to 0. Otherwise a stranger could keep many connections open and send a little on each. The
+  // count is kept with the connection, because the object forgets everything when it sleeps.
   async webSocketMessage(socket, text) {
-    const now = Date.now(), last = socket.deserializeAttachment();
-    const line = last && (last.told || now - last.since < 60_000) ? last : { from: last?.from, since: now, count: 0 };
+    // Connections stay open when the server gets new code. Those from before this count have nothing saved.
+    const line = socket.deserializeAttachment() ?? { count: 0 };
     if (++line.count > CUT_OFF_AFTER) return this.ctx.abort("too many messages");
-    line.told ||= line.count > FROM_MAC_PER_MINUTE;
     socket.serializeAttachment(line);
-    if (line.told || !(await this.core.fromMac(this.ctx.getTags(socket)[0], text))) socket.close(4008, "too many messages");
+    const heard = await this.core.fromMac(this.ctx.getTags(socket)[0], text);
+    if (heard === "answer") socket.serializeAttachment({ ...line, count: 0 });
+    if (!heard) socket.close(4008, "too many messages");
   }
   webSocketClose(socket, code) { return this.ended("close", socket, code); }
   webSocketError(socket) { return this.ended("error", socket); }
