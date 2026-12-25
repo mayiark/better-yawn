@@ -26,12 +26,12 @@ const running = [];
 let mf, url, count = 0;
 
 // The worker with one of the two settings. `vars` is what a deploy adds with --var.
-async function start(which, { vars = {}, spy = "", wait = "20_000" } = {}) {
+async function start(which, { vars = {}, spy = "", wait = "20_000", soon = "10 * 60_000" } = {}) {
   const { ratelimits, vars: own } = config(which);
   const module = (path, contents) => ({ type: "ESModule", path: src + path, contents });
   const mf = new Miniflare(convertV4MiniflareOptions({
     name: "relay", host: "127.0.0.1", cf: false, compatibilityDate: "2026-12-01", modulesRoot: src,
-    modules: [...(spy ? [module("spy.js", spy)] : []), ...["worker.js", "core.js", "protocol.js"].map((name) => module(name, fs.readFileSync(src + name, "utf8").replace("REPLY_WAIT = 20_000", `REPLY_WAIT = ${wait}`)))],
+    modules: [...(spy ? [module("spy.js", spy)] : []), ...["worker.js", "core.js", "protocol.js"].map((name) => module(name, fs.readFileSync(src + name, "utf8").replace("REPLY_WAIT = 20_000", `REPLY_WAIT = ${wait}`).replace("SOON = 10 * 60_000", `SOON = ${soon}`)))],
     durableObjects: { MAC: { className: "MacObject", useSQLite: true } },
     ratelimits: Object.fromEntries(ratelimits.map(({ name, ...rest }) => [name, rest])),
     bindings: { ...own, ...vars },
@@ -55,7 +55,7 @@ function pair() {
     // A plain socket that answers nothing by itself, not even a goodbye, like a connection that has died.
     connect: () => new Promise((done) => {
       const socket = net.connect(url.port, "127.0.0.1");
-      const c = { got: [], closed: [], pongs: 0, say: (text) => socket.write(frame(1, text, true)), answer: (m, body) => socket.write(frame(1, JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" }), true)) };
+      const c = { got: [], closed: [], pongs: 0, end: () => socket.destroy(), say: (text) => socket.write(frame(1, text, true)), answer: (m, body) => socket.write(frame(1, JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" }), true)) };
       let buffer = Buffer.alloc(0), open = false;
       socket.on("error", () => {});
       socket.on("data", (chunk) => {
@@ -231,6 +231,35 @@ test("the server remembers that the iPhone was told, also after it slept, until 
     assert.deepEqual(await wait(), ["mac_timeout", true]);
     const outside = await fetch(new URL("/missed", url), { method: "POST", headers: { authorization: pass(count) }, body: "{}" });
     assert.equal(outside.status, 404, "only the worker itself may ask");
+  } finally { [mf, url] = usual; }
+});
+test("a Mac that was back for a while is news when it's away again, a short visit isn't", async () => {
+  const usual = [mf, url];
+  ({ mf, url } = await start("public", { wait: "100", soon: "500" }));
+  try {
+    const mac = pair(), pause = (ms) => new Promise((done) => setTimeout(done, ms));
+    const press = async () => { const { error, again } = await mac.press(); return again ? error + " again" : error; };
+    assert.equal(await press(), "mac_not_connected");
+    const short = await mac.connect();
+    short.say("junk");              // counting what a Mac says must not change since when it is there
+    await pause(600);               // it is gone at once, but the server can't know
+    assert.equal(await press(), "mac_timeout again");
+
+    const visit = async () => {
+      const line = await mac.connect();
+      await pause(600);
+      line.say("yawn-ping");
+      await until(() => line.pongs);
+      await mac.hibernate();
+      return line;
+    };
+    await visit();
+    assert.equal(await press(), "mac_timeout");
+    assert.equal(await press(), "mac_timeout again");
+    (await visit()).end();
+    await pause(100);
+    assert.equal(await press(), "mac_not_connected");
+    assert.equal(await press(), "mac_not_connected again");
   } finally { [mf, url] = usual; }
 });
 // After a deploy, a worker and an object can have different code for a moment. "bad_request" would tell people to delete Wake Mac.

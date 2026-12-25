@@ -1,7 +1,8 @@
 // What the relay does for one Mac, with no Cloudflare code in it so it can be tested anywhere.
 // platform: { get(key), put(key, value), clear(), setAlarm(ms), connected(lane), send(lane, text) -> boolean, now(), testMode,
 //   hold({ nonce, lane, message, t }) -> whatever stands for the request that waits for the Mac's answer,
-//   waiting() -> [{ nonce, lane, message, t, answer(body) }], those that still wait }
+//   waiting() -> [{ nonce, lane, message, t, answer(body) }], those that still wait,
+//   lines(lane) -> [{ from, to }], the Mac's connections: since when, and when it last said something }
 import { LANE, WINDOW, parseRequest } from "./protocol.js";
 
 const PER_MINUTE = 6;
@@ -14,6 +15,8 @@ const DAY = 24 * HOUR;
 const WEEK = 7 * DAY;
 // On bad Wi-Fi the Mac may come and go every minute. Losing it again this soon is nothing new.
 const SOON = 10 * 60_000;
+// Whether the Mac was there for a while on this line since the iPhone was told. A short connection says nothing.
+const wasBack = (last, { from, to }) => to - Math.max(from, last.told) >= SOON;
 
 export class RelayCore {
   constructor(platform) {
@@ -54,10 +57,11 @@ export class RelayCore {
   }
 
   // The refusal when the Mac can't be reached. Neither the shortcut nor the Mac can remember that the iPhone was already told, so
-  // this does: `again` says so until the Mac has answered a press. Only one lane is remembered, so made-up ones can't pile up.
+  // this does: `again` says so until the Mac has answered a press or was back for a while. Only one lane is remembered, so made-up
+  // ones can't pile up.
   async missed(lane, error, t) {
     const now = this.p.now(), last = await this.p.get("missed");
-    const again = last?.lane === lane && (!last.answered || now - last.told < SOON);
+    const again = last?.lane === lane && !this.p.lines(lane).some((line) => wasBack(last, line)) && (!last.answered || now - last.told < SOON);
     if (!again) {
       await this.p.put("missed", { lane, told: now, asked: now });
       // With a recent wake, the clean-up is planned already. Without one, nobody has to look before the week is over: anybody can
@@ -65,6 +69,12 @@ export class RelayCore {
       if (this.p.testMode) await this.schedule(); else if (!(await this.p.get("guard"))) await this.p.setAlarm(now + WEEK);
     } else if (now - last.asked > DAY) await this.p.put("missed", { ...last, asked: now });     // still in use, see `forget`
     return { ok: false, error, ...(again && { again }), t };
+  }
+
+  // A line of the Mac's has ended. If it was back for a while, the next time it's away is news, also if nobody pressed meanwhile.
+  async left(lane, line) {
+    const last = await this.p.get("missed");
+    if (last?.lane === lane && !last.answered && wasBack(last, line)) await this.p.put("missed", { ...last, answered: true });
   }
 
   // The Mac has a new connection. The old one may have died without anyone noticing, so whatever is still waiting

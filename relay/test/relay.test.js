@@ -13,13 +13,14 @@ async function message(over = {}, now = 1_800_000_000_000) {
 }
 function relay({ connected = true, answer = true, testMode = true, wait = 30 } = {}) {
   const store = new Map();
-  const r = { store, clock: 1_800_000_000_000, sent: [], alarms: [], puts: 0, is: { connected, answer } };
+  const r = { store, clock: 1_800_000_000_000, sent: [], alarms: [], puts: 0, is: { connected, answer }, lines: [] };
   r.core = new RelayCore({
     ...waitingRoom(wait),
     get: async (k) => structuredClone(store.get(k)),
     put: async (k, v) => { r.puts++; store.set(k, structuredClone(v)); },
     clear: async () => store.clear(),
     connected: () => r.is.connected,
+    lines: () => r.lines,
     setAlarm: async (ms) => void r.alarms.push(ms),
     now: () => r.clock,
     testMode,
@@ -183,6 +184,22 @@ test("connecting alone is no answer", async () => {
   r.core.macConnected("main");
   await r.core.fromMac("main", JSON.stringify({ t: "reply", nonce: "0".repeat(32), body: "{}", proof: "p" }));
   assert.equal(await opens(r, "off", HOUR), "quiet");
+});
+// Somebody who takes the Mac along: no network on the way, and at the desk nobody opens Claude on the iPhone.
+test("a Mac that was back for a while and is away again is news, also if nobody pressed meanwhile", async () => {
+  const r = relay({ testMode: false });
+  assert.equal(await opens(r, "off"), "says so");
+  for (let day = 0; day < 5; day++) {
+    for (const minutes of [2, 9]) {                         // the Mac wakes in the bag and finds a network for a moment
+      await r.core.left("main", { from: r.clock, to: r.clock + minutes * MINUTE });
+      assert.equal(await opens(r, "off", minutes * MINUTE), "quiet");
+    }
+    const from = r.clock, to = from + 8 * HOUR;             // at the desk
+    if (day % 2) await r.core.left("main", { from, to }); else r.lines = [{ from, to }];     // the server may not know yet that it's gone
+    assert.equal(await opens(r, day % 2 ? "off" : "silent", 9 * HOUR), "says so");
+    assert.equal(await opens(r, "off", MINUTE), "quiet");
+    r.lines = [];
+  }
 });
 test("an old or refused press doesn't count as told", async () => {
   const r = relay({ connected: false });

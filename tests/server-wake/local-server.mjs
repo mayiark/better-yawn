@@ -17,6 +17,7 @@ export async function startLocal() {
         put: async (k, v) => void store.set(k, structuredClone(v)),
         clear: async () => store.clear(),
         connected: (lane) => m.sockets.has(lane),
+        lines: () => [],
         setAlarm: async (ms) => { clearTimeout(m.alarm); m.alarm = setTimeout(() => m.core.alarm(), Math.max(0, ms - Date.now())).unref(); },
         now: () => Date.now(),
         testMode: true,

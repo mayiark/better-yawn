@@ -107,6 +107,7 @@ export class MacObject extends DurableObject {
       put: (key, value) => ctx.storage.put(key, value),
       clear: () => ctx.storage.deleteAll(),
       connected: (lane) => !!open(lane),
+      lines: (lane) => ctx.getWebSockets(lane).map((s) => this.line(s)),
       setAlarm: (ms) => ctx.storage.setAlarm(ms),
       now: () => Date.now(),
       testMode: testMode(env),
@@ -138,6 +139,7 @@ export class MacObject extends DurableObject {
       for (const old of this.ctx.getWebSockets(lane)) old.close(4000, "replaced");
       const [client, server] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(server, [lane]);
+      server.serializeAttachment({ from: Date.now(), since: Date.now(), count: 0 });
       this.core.macConnected(lane);
       await this.core.note("open", lane);
       return new Response(null, { status: 101, webSocket: client });
@@ -163,16 +165,24 @@ export class MacObject extends DurableObject {
   // object forgets everything when it sleeps.
   async webSocketMessage(socket, text) {
     const now = Date.now(), last = socket.deserializeAttachment();
-    const line = last && (last.told || now - last.since < 60_000) ? last : { since: now, count: 0 };
+    const line = last && (last.told || now - last.since < 60_000) ? last : { from: last?.from, since: now, count: 0 };
     if (++line.count > CUT_OFF_AFTER) return this.ctx.abort("too many messages");
     line.told ||= line.count > FROM_MAC_PER_MINUTE;
     socket.serializeAttachment(line);
     if (line.told || !(await this.core.fromMac(this.ctx.getTags(socket)[0], text))) socket.close(4008, "too many messages");
   }
-  webSocketClose(socket, code) { return this.note("close", socket, code); }
-  webSocketError(socket) { return this.note("error", socket); }
-  note(event, socket, code) {
+  webSocketClose(socket, code) { return this.ended("close", socket, code); }
+  webSocketError(socket) { return this.ended("error", socket); }
+  async ended(event, socket, code) {
     const [lane] = this.ctx.getTags(socket);
-    if (lane !== PRESS) return this.core.note(event, lane, code);
+    if (lane === PRESS) return;
+    await this.core.left(lane, this.line(socket));
+    await this.core.note(event, lane, code);
+  }
+  // Since when a line of the Mac's is there, and when the Mac last asked whether it works. Yawn does that every two minutes and
+  // after each sleep. A line can look open long after the Mac is gone.
+  line(socket) {
+    const from = socket.deserializeAttachment()?.from ?? Infinity;
+    return { from, to: this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? from };
   }
 }
