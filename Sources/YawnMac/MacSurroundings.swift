@@ -169,6 +169,8 @@ struct ProcessTable {
                 fallback = app
             }
             top = pid; pid = entry.parent
+            // iTerm2 keeps its shells in a program of its own, which macOS counts as nobody's once iTerm2 was updated or crashed.
+            if pid <= 1, entry.name.hasPrefix("iTermServer") { pid = entries.first { $0.value.name == "iTerm2" }?.key ?? pid }
         }
         return (fallback, top)
     }

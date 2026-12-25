@@ -59,6 +59,18 @@ private func find(_ apps: [pid_t: (HostApp, Bool)]) -> (pid_t) -> (app: HostApp,
     #expect(table(processes, outside: [20, 30]).app(of: 30, started: 5, find: apps) == nil, "no window shows it")
 }
 
+/// iTerm2 lets a program of its own keep the shells, so that they outlive an update or a crash of iTerm2. After that macOS counts
+/// it as nobody's, and iTerm2 goes on using it, also for new windows.
+@Test func chatsInITermAfterItWasOpenedAgain() {
+    var processes: [pid_t: (pid_t, String)] = [10: (1, "iTerm2"), 11: (1, "iTermServer-3.6."), 12: (11, "login"), 13: (12, "zsh"), 14: (13, "claude"),
+                                               15: (13, "tmux"), 20: (1, "tmux"), 21: (20, "claude")]
+    let apps = find([10: (app(10, "iTerm2"), true)])
+    #expect(table(processes).app(of: 14, started: 5, find: apps)?.name == "iTerm2")
+    #expect(table(processes, outside: [20]).app(of: 21, started: 5, find: apps)?.name == "iTerm2", "and in tmux")
+    processes[10] = nil
+    #expect(table(processes).app(of: 14, started: 5, find: apps) == nil, "iTerm2 isn't open")
+}
+
 @Test func sessionsWithoutAnApp() {
     #expect(table([50: (1, "sshd"), 51: (50, "zsh"), 52: (51, "claude")]).app(of: 52, started: 5, find: { _ in nil }) == nil)
     #expect(table([60: (61, "a"), 61: (60, "b")]).app(of: 60, started: 5, find: { _ in nil }) == nil, "a loop ends")
