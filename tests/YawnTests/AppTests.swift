@@ -1547,6 +1547,25 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// The second one has no window in Shortcuts yet, but the first one's may still be open.
+    @Test func leavingWhileAnotherIsMadeKeepsTheKeyToo() async {
+        let (w, phone, own) = await withOwn()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        run.cancel(); await run.value
+        own.isSlow = true
+        let again = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.app.phoneShortcut == .making })
+        again.cancel(); await again.value
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(phone.isPaired && phone.unpaired == 0)
+        own.isAdded = true
+        #expect(await w.until { w.app.phoneShortcut == .added })
+        phone.press()
+        #expect(await w.until { w.app.cameToFront(); return w.app.steps[.phone] == .done && w.app.phoneIsPaired })
+        await w.end()
+    }
+
     /// Yawn can't notice that the new one took the old one's place, or was added right before a crash.
     @Test(arguments: [true, false]) func whileThereIsAWakeMacTheKeyStays(crashed: Bool) async {
         let (w, phone, own) = await withOwn()

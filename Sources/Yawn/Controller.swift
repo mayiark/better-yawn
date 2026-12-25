@@ -251,6 +251,9 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var removed = false
     /// The user agreed, for the next try only.
     @ObservationIgnored private var mayReplacePhone = false
+    /// Wake Mac was opened in Shortcuts with the key that counts now. Its window there may still be open, also after a later try
+    /// that ended before it opened another one.
+    @ObservationIgnored private var mayStillBeAdded = false
     /// For the next try only: the user asked for the code.
     @ObservationIgnored private var usesPhoneCode = false
     /// For the next try only: Wake Mac opens in Shortcuts, also if there seems to be one.
@@ -704,10 +707,8 @@ struct NoPhone: PhoneLinking {
     private func forgetUnusedKeys() {
         guard coordinator.madePhoneKeys, !coordinator.heardFromPhone, forgetting == nil, let link = pieces.phone?.link, removal == .no,
               running[.phone, default: 0] == 0, !phoneStepIsOpen else { return }
-        var wasOpened = false
-        if case .open = phoneShortcut { wasOpened = true }
         forgetting = Task {
-            await forget(link, wasOpened: wasOpened)
+            await forget(link, wasOpened: mayStillBeAdded)
             forgetting = nil
             readPairing()
         }
@@ -717,7 +718,7 @@ struct NoPhone: PhoneLinking {
         // Its window in Shortcuts stays open when the user leaves the page here, and they may still add it for ten minutes.
         for look in 0...20 {
             if await pieces.ownShortcut?.isThere() == true {
-                if wasOpened, await pieces.ownShortcut?.wasAdded() == true { sawShortcut = true; shortcutWasAdded() }
+                if wasOpened, await pieces.ownShortcut?.wasAdded() == true { sawShortcut = true; keepAddedShortcut() }
                 return
             }
             guard wasOpened, look < 20 else { break }
@@ -727,6 +728,7 @@ struct NoPhone: PhoneLinking {
         guard !Task.isCancelled, (try? await link.unpairIfUnused()) == true else { return }
         coordinator.madePhoneKeys = false
         phoneShortcut = nil
+        mayStillBeAdded = false
     }
 
     private func phoneHas(_ new: PhoneTrouble?) {
@@ -918,6 +920,7 @@ struct NoPhone: PhoneLinking {
         /// Only presses with these keys count. A new Mac may have got the old one's settings, with a press in them.
         func hasKeys(areNew: Bool) {
             if areNew { coordinator.forgetPhone(); coordinator.madePhoneKeys = !replacing }
+            if areNew || newKey { mayStillBeAdded = false }
             if phoneStepIsOpen { since = pieces.clock.now }
             phoneIsTaken = false
             keyIsMissing = false
@@ -938,6 +941,7 @@ struct NoPhone: PhoneLinking {
                 if !isAdded {
                     sawShortcut = false
                     phoneShortcut = .open(mayReplace: try await own.add())
+                    mayStillBeAdded = true
                     if sendsAutomation { coordinator.madeWakeMac() }       // otherwise the iPhone's list would be empty
                 }
             } catch {
@@ -1005,6 +1009,10 @@ struct NoPhone: PhoneLinking {
     /// It has its key inside, so that key has to stay, also if the user presses it another day.
     func shortcutWasAdded() {
         guard case .open = phoneShortcut else { return }
+        keepAddedShortcut()
+    }
+
+    private func keepAddedShortcut() {
         phoneShortcut = .added
         coordinator.madePhoneKeys = false
         pieces.ownShortcut?.clean()
