@@ -312,7 +312,10 @@ struct SessionTracker {
         // If a turn has ended normally since the failure, the limit is over. If the user has stopped one since, nothing waits for
         // the limit.
         let over = max(stop?.awake ?? 0, latest("Interrupt")?.awake ?? 0), waits = failure.map { $0.awake > over } ?? false
-        var runs = stop?.runs ?? []
+        // A planned run that has begun isn't planned any more. The list is from the end of the turn before, so it still has that
+        // run while Claude Code asks something in it, and after the user stopped it with Esc.
+        let begun = latest("UserPromptSubmit")?.time ?? 0
+        var runs = (stop?.runs ?? []).filter { $0 > begun }
         if waits, let end = failure?.limitEnds, end < clock.now.time + 86_400 { runs.append(end) }
         if waits { runs += failure?.runs ?? [] }
         // The subagents of a workflow wait for the end of a limit too, until they send another event. Nothing waits any more

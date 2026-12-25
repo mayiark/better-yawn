@@ -31,6 +31,19 @@ private let later = 1_800_000_000 + 40 * 3600.0
         #expect(look(turn + [event("SubagentStop", 25, by: "x"), event("Interrupt", 40)], at: 50).first?.runs.count == 1)
     }
 
+    /// Claude Code only lists its plans when a turn ends normally. Without this, Yawn would wait for a run that is over already.
+    @Test func aRunThatHasBegunIsNoPlanAnyMore() {
+        let run = 1_800_000_000 + 300.0, next = run + 1800
+        let turns = [event("Stop", 20, runs: [run, next]), event("UserPromptSubmit", 300.4)]
+        #expect(look([turns[0]], at: 310).map(\.runs.count) == [2], "it is only late")
+        for last in ["PermissionRequest", "Interrupt"] {
+            let session = look(turns + [event(last, 310)], at: 320).first
+            #expect(session?.runs == [Date(timeIntervalSince1970: next)] && session?.state == .waitingForUser)
+        }
+        // The user wrote something before the time of the run, so that still comes.
+        #expect(look([turns[0], event("UserPromptSubmit", 200), event("Interrupt", 210)], at: 220).map(\.runs.count) == [2])
+    }
+
     /// `/compact` between two runs is work of its own, and says nothing about what is planned.
     @Test func shorteningTheChatKeepsThePlan() {
         var events = [event("UserPromptSubmit", 10), event("Stop", 20, runs: [later]), event("PreCompact", 1000)]
@@ -117,14 +130,14 @@ private let later = 1_800_000_000 + 40 * 3600.0
 /// Without internet, Codex fails all the time, and Claude goes on in 40 minutes.
 @Suite struct PlannedRunOfflineTests {
     /// Keeps one event of each kind, as the events folder does. The seconds in which a closed Mac would sleep.
-    private func asleep(until end: Double, _ events: [AgentEvent]) -> Set<Double> {
+    private func asleep(until end: Double, run: Double, _ events: [AgentEvent]) -> Set<Double> {
         var tracker = SessionTracker(), asleep: Set<Double> = []
         for now in stride(from: 22.0, through: end, by: 2) {
             var latest: [String: AgentEvent] = [:]
             for event in events where event.awake <= 5000 + now { latest["\(event.agent) \(event.event)"] = event }
             let sessions = tracker.sessions(events: Array(latest.values), processes: [claude, AgentProcess(agent: .codex, pid: 8, started: 8)],
                                             hooked: [.claude, .codex], clock: clock(now))
-            #expect(sessions.first { $0.agent == .claude }?.runs.count == 1, "it stays planned")
+            #expect(sessions.first { $0.agent == .claude }?.runs.count == (now < run ? 1 : 0), "it stays planned until it begins")
             if case .allowSleep = decide(sessions: sessions, phoneSeen: nil, mac: MacState(), settings: YawnSettings(), now: Date(timeIntervalSince1970: clock(now).now.time)) { asleep.insert(now) }
         }
         return asleep
@@ -137,7 +150,7 @@ private let later = 1_800_000_000 + 40 * 3600.0
         }
         let claude = [event("UserPromptSubmit", 10), event("Stop", 20, runs: [1_800_000_000 + run]),
                       event("UserPromptSubmit", run), event("StopFailure", run + 190), event("IdleReminder", run + 250)]
-        let times = asleep(until: 4000, codex + claude)
+        let times = asleep(until: 4000, run: run, codex + claude)
         #expect(times.min().map { (343...350).contains($0) } ?? false, "5 minutes after Codex's first failure")
         #expect(times.isDisjoint(with: stride(from: run, to: run + 490, by: 2)), "Claude's turn, and the wait after it")
         #expect(times.contains { $0 >= run + 490 && $0 < run + 500 }, "Codex adds nothing to it")
