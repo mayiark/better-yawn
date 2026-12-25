@@ -48,6 +48,17 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
     }
     deinit { try? FileManager.default.removeItem(at: folder) }
 
+    /// Codex lets the commands of any project write in macOS's temporary folder. They could put another shortcut in its place.
+    @Test func itIsNeverInTheTemporaryFolder() async throws {
+        #expect(OwnShortcut.usualParent == URL.applicationSupportDirectory.appending(path: "Yawn"))
+        let missing = folder.appending(path: "support/Yawn")
+        let own = OwnShortcut(link, template: folder.appending(path: "template.xml"), parent: missing,
+                              run: { [mac] in await mac.run($0, $1) }, open: { [mac] in await mac.open($0) })
+        try await link.makeKeys()
+        #expect(try await own.file().path.hasPrefix(missing.path + "/"))
+        #expect(try FileManager.default.attributesOfItem(atPath: missing.path)[.posixPermissions] as? Int == 0o700)
+    }
+
     @Test func itSignsOnThisMacAndOpensIt() async throws {
         try await link.makeKeys()
         let secrets = try #require(store.saved)

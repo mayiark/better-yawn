@@ -7,6 +7,8 @@ import os
 ///
 /// The key is never an argument of a program, because every program on this Mac can read those. The files with it are in a
 /// folder only this user can open, and don't stay: the unsigned one goes right after signing, the signed one with `clean`.
+/// Not in macOS's temporary folder: Codex lets the commands of every project write there, and one of them could put another
+/// shortcut in place of this one before the user adds it.
 public final class OwnShortcut: Sendable {
     /// Runs macOS's `shortcuts` with these arguments. Answers what it printed, or nil if it failed or took longer than `seconds`.
     typealias Run = @Sendable (_ arguments: [String], _ seconds: Double) async -> Data?
@@ -15,6 +17,7 @@ public final class OwnShortcut: Sendable {
 
     static let name = "Wake Mac"
     static let prefix = "yawn-wake-mac."
+    static let usualParent = URL.applicationSupportDirectory.appending(path: "Yawn")
 
     private let link: PhoneLink, template: URL, parent: URL, run: Run
     private let open: @Sendable (URL) async -> Bool
@@ -23,7 +26,7 @@ public final class OwnShortcut: Sendable {
 
     /// `open` opens a file in Shortcuts and answers whether that worked.
     public convenience init(_ link: PhoneLink, template: URL, open: @escaping @Sendable (URL) async -> Bool) {
-        self.init(link, template: template, parent: FileManager.default.temporaryDirectory, run: Self.program("/usr/bin/shortcuts"), open: open)
+        self.init(link, template: template, parent: Self.usualParent, run: Self.program("/usr/bin/shortcuts"), open: open)
     }
 
     init(_ link: PhoneLink, template: URL, parent: URL, run: @escaping Run, open: @escaping @Sendable (URL) async -> Bool) {
@@ -87,6 +90,7 @@ public final class OwnShortcut: Sendable {
     }
 
     private func newFolder() throws -> URL {
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var path = Array(parent.appending(path: Self.prefix + "XXXXXXXX").path.utf8CString)
         guard mkdtemp(&path) != nil else { throw Problem.signing }       // 700
         return URL(filePath: String(decoding: path.dropLast().map(UInt8.init(bitPattern:)), as: UTF8.self), directoryHint: .isDirectory)
