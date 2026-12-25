@@ -2401,6 +2401,22 @@ private extension World {
         #expect(!w.holds && w.blocker.calls.suffix(2) == [.release, .sleep])
     }
 
+    /// An update may open Yawn again a minute after the click, and Claude Code still has the same plan.
+    @Test func whatTheUserSkippedStaysSkippedAfterAnUpdate() async {
+        let w = await World()
+        await w.loop(40)
+        w.yawn.skipPlannedRuns()
+        await w.settle()
+        await w.yawn.stop()
+        let again = await World(file: w.file, clock: w.clock)
+        await again.loop(40)
+        await again.wait(310)
+        #expect(again.yawn.status.nextRun == nil && again.blocker.wake == nil)
+        await again.loop(50)
+        await again.wait(310)
+        #expect(again.yawn.status.nextRun != nil && again.blocker.wake != nil, "something new was planned")
+    }
+
     /// With a display connected people work with the lid closed.
     @Test func aMacThatWasAwakeAnywayIsNotPutToSleep() async throws {
         let w = await World()

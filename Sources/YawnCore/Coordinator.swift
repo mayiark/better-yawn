@@ -176,8 +176,6 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var quitting = false
     /// What Claude Code has planned, as far as the Mac should be awake for it.
     @ObservationIgnored private var plans = Plans()
-    /// What the user doesn't want the Mac awake for.
-    @ObservationIgnored private var skipped: Set<Date> = []
     @ObservationIgnored private lazy var timedWake = TimedWakeKeeper(blocker: blocker, clock: clock)
     @ObservationIgnored private var mayAskForSleep = true
 
@@ -282,7 +280,7 @@ public struct SystemClock: TimeKeeping {
 
     /// Whatever is planned later counts again.
     public func skipPlannedRuns() {
-        skipped = Set(sessions.flatMap(\.runs))
+        saved.skipped = Set(sessions.flatMap(\.runs))
         act()
     }
 
@@ -463,7 +461,7 @@ public struct SystemClock: TimeKeeping {
             // If the clock was set, the dates move with it. Otherwise a wait would end early or start again.
             let moved = clockIs - clockThen
             if abs(moved) > 1 { for i in sessions.indices { sessions[i].since += moved }; clockThen += moved }
-            plans = settings.enabled ? Plans(sessions.flatMap(\.runs).filter { !skipped.contains($0) }) : Plans()
+            plans = settings.enabled ? Plans(sessions.flatMap(\.runs).filter { !saved.skipped.contains($0) }) : Plans()
             if let slept = sleptAnyway, let screenOn, screenOn > slept { sleptAnyway = nil }
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
@@ -838,6 +836,8 @@ public struct SystemClock: TimeKeeping {
         var saidNoStay = false
         /// When the iPhone was last used.
         var pressed: Date?
+        /// What the user doesn't want the Mac awake for. An update may restart Yawn before that time comes.
+        var skipped: Set<Date> = []
         var loginItemWasSet = false
         var loginItemMac: String?
         var setupWasBegun = false
@@ -862,6 +862,7 @@ public struct SystemClock: TimeKeeping {
             awaitsFirstPress = (try? saved.decode(Bool.self, forKey: .awaitsFirstPress)) ?? false
             saidNoStay = (try? saved.decode(Bool.self, forKey: .saidNoStay)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
+            skipped = (try? saved.decode(Set<Date>.self, forKey: .skipped)) ?? []
             setupWasBegun = (try? saved.decode(Bool.self, forKey: .setupWasBegun)) ?? false
             if saved.contains(.lastCounted) { lastCounted = (try? saved.decode(Int.self, forKey: .lastCounted)) ?? Self.unknownDay }
             setupWasFinished = (try? saved.decode(Bool.self, forKey: .setupWasFinished)) ?? false
