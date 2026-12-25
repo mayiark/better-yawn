@@ -1145,6 +1145,36 @@ extension SessionTracker {
         }
     }
 
+    /// After `/clear` a subagent's steps belong to the new chat, and Claude notes only there that the user stopped it. What else the old chat
+    /// left running goes on: a command, another subagent. Seen with 2.1.355.
+    @Test func stoppingASubagentAfterClearKeepsTheRest() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func note(_ chat: String, _ id: String, _ text: String) throws {
+            let folder = box.root.appending(path: "chats/\(chat)/subagents")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: folder.appending(path: "agent-\(id).meta.json"))
+        }
+        func send(_ chat: String, _ event: String, _ more: String) throws {
+            try fire(box, #"{"session_id":"\#(chat)","hook_event_name":"\#(event)","transcript_path":"\#(box.root.path)/chats/\#(chat).jsonl"\#(more)}"#)
+        }
+        var tracker = SessionTracker()
+        func left(_ commands: [AgentProcess.Command] = []) -> Int {
+            let events = AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map { var e = $0.event; e.pid = 7; e.started = 1; return e })
+            return tracker.sessions(events: events, processes: [process(.claude, pid: 7, started: 1, commands: commands)], hooked: [.claude], clock: Clock.read())
+                .reduce(0) { $0 + $1.runningCommands + ($1.state == .working ? 1 : 0) }
+        }
+        try note("old", "one", "{}"); try note("old", "two", "{}")
+        try send("old", "Stop", #","background_tasks":[{"id":"one","type":"subagent"},{"id":"two","type":"subagent"}]"#)
+        try send("old", "SessionEnd", #","reason":"clear""#)
+        #expect(left() == 2)
+        try note("new", "one", "{}"); try send("new", "PostToolBatch", #","agent_id":"one""#)
+        #expect(left() > 0)
+        try note("new", "one", #"{"stoppedByUser":true}"#)
+        #expect(left() == 1, "the other one")
+        #expect(left([command(started: Clock.read().now.awake - 60)]) == 2, "and a command")
+    }
+
     /// It had already taken a step after the turn or after Esc, which said that work goes on.
     @Test func aStoppedSubagentThatTookAStepIsNoWork() throws {
         let box = try Sandbox(); defer { box.remove() }

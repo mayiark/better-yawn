@@ -81,23 +81,26 @@ struct AgentEvent: Codable, Equatable {
     /// the app, Claude sends no event. If nobody knows for sure, they still count.
     static func withoutStopped(_ events: [AgentEvent]) -> [AgentEvent] {
         // What such a subagent did last is over too, or it would count as work for up to an hour.
-        events.filter { event in
+        let left = events.filter { event in
             guard let by = event.by, event.event != "SubagentStop", let chat = event.chat else { return true }
             return SubagentNote.isOver(by, in: chat, since: event.time) != true
-        }.map { event in
+        }
+        // After `/clear`, Claude only notes that in the new chat's folder, and the closed chat still lists it.
+        let over = Set(events.compactMap(\.by)).subtracting(left.compactMap(\.by))
+        return left.map { event in
             // No list came with it, so only those count of which Claude noted that they aren't over.
             if event.tasks == nil, let begun = event.subagents, let chat = event.chat {
                 var now = event
-                now.tasks = begun.count { SubagentNote.isOver($0, in: chat) == false }
+                now.tasks = begun.count { !over.contains($0) && SubagentNote.isOver($0, in: chat) == false }
                 return now
             }
             guard let subagents = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
-            let since = (event.listed ?? event.time) - 5, ended = subagents.count { SubagentNote.isOver($0, in: chat, since: since) == true }
+            let since = (event.listed ?? event.time) - 5, ended = subagents.count { over.contains($0) || SubagentNote.isOver($0, in: chat, since: since) == true }
             guard ended > 0 else { return event }
             // One of them may have started another at that moment, too late for the list. The other events tell.
             let others = events.filter { $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake - 5 }
                 .flatMap { ($0.subagents ?? []) + ($0.event == "SubagentStop" ? [] : [$0.by].compactMap { $0 }) }
-            let late = Set(others + (event.begun ?? [])).subtracting(subagents).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
+            let late = Set(others + (event.begun ?? [])).subtracting(over.union(subagents)).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
             var now = event
             now.tasks = tasks - max(0, ended - late)
             return now

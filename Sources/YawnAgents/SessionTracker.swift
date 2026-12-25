@@ -90,8 +90,9 @@ struct SessionTracker {
                              asked: (sorted.last { !late.contains($0.event) } ?? last).awake))
         }
 
-        // What Claude left running goes on after `/clear`, `/resume` and `/branch`. The new chat sends nothing before its first prompt.
-        for (session, last, process) in left where last.awake == latest[process.started]?.awake {
+        // What Claude left running goes on after `/clear`, `/resume` and `/branch`. The new chat sends nothing before its first prompt,
+        // and what a subagent that was stopped since did there is no news, see `withoutStopped`.
+        for (session, last, process) in left where !usable.contains(where: { $0.awake > last.awake && $0.isFrom(process) }) {
             var session = session
             let silent = clock.age(of: last.moment)
             session.runningCommands = worthwhile(process, silent: silent, unfinishedSince: nil, shared: false).count + (silent < 3600 ? last.tasks ?? 0 : 0)
