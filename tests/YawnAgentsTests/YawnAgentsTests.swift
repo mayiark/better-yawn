@@ -1358,6 +1358,10 @@ extension SessionTracker {
         #expect(try look() == .working, "written during a turn that began without an event itself")
         try send((event, 11))
         #expect(try look() == .waitingForUser)
+        try send(("UserPromptSubmit", 12), ("UserPromptSubmit", 12), (event, 12))
+        try fire(box, #"{"session_id":"s","hook_event_name":"Notification","notification_type":"idle_prompt"}"#)
+        try send(("UserPromptSubmit", 13), (event, 13))
+        #expect(try look() == .waitingForUser, "it was taken back, and Claude rested")
     }
 
     /// A subagent was done during a turn, and the user presses Esc: the next turn begins in the same thousandth of a second.
