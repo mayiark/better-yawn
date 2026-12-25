@@ -241,6 +241,12 @@ extension YawnStatus {
         }
     }
 
+    /// The time counts from the iPhone, and not from when somebody looks here.
+    private func phone(_ settings: YawnSettings) -> String {
+        let way = phoneWay ?? .tap
+        return "\(minutes(settings.minutes(after: way))) after you \(way == .tap ? "tap Wake Mac" : "open Claude or ChatGPT")"
+    }
+
     private func words(_ settings: YawnSettings) -> MenuWords {
         let early = MenuWords.early, awake = "Your Mac is staying awake"
         switch decision {
@@ -254,7 +260,7 @@ extension YawnStatus {
         case .hold(.agentEnded):
             return questions.isEmpty ? .init(title: awake, text: "For up to \(minutes(wait ?? settings.graceMinutes)) after an agent stops.") : .init(title: waiting, text: "\(awake).")
         case .hold(.phoneInUse):
-            return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
+            return questions.isEmpty ? .init(title: awake, text: "For up to \(phone(settings)) on your iPhone.") : .init(title: waiting, text: "\(awake).")
         case .hold(.plannedRun):
             // In one line it would touch the pillow.
             return .init(title: questions.isEmpty ? awake : waiting, text: "Claude Code continues\n\(nextRun.map { Self.when($0) } ?? "soon").")

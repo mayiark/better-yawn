@@ -255,7 +255,7 @@ private struct Desk: Surroundings {
         menu(text.contains("needs an update"), helperIs == .old, "it doesn't")
         menu(text.contains("when you close the lid"), state.lidIsOpen, "it's closed")
         menu(text.hasPrefix("Your Mac stays awake for up to"), isHeld, "it isn't held")
-        menu(text.hasPrefix("Your iPhone is using it"), time.steady - pressed < 900, "it isn't")
+        menu(text.hasSuffix("minutes after you tap Wake Mac on your iPhone."), time.steady - pressed < 900, "it isn't")
         menu(text.contains("while agents work is off"), !app.settings.enabled, "it's on")
         if case .yawn(.password)? = app.popUps?.popUp, answers { lies.append("the pop-up asks for the password, but the helper works") }
 
