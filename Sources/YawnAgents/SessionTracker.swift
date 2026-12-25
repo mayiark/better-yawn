@@ -432,6 +432,7 @@ struct SessionTracker {
             // Left running in the background: a server nobody uses, or something like `tail -f`.
             if command.listens, quietTime(command.pid, busyServer) >= 300 { return false }
             // Or a watcher that looks for changed files all day, which takes more than `busyCommand`.
+            // What Codex's commands print goes into a pipe, where nobody sees it, so there one that only prints counts as still too.
             // Without events nobody knows whether the agent waits for it.
             let still = silent == .infinity || command.isConnected ? 0 : steps[command.pid].map { now - $0.seen } ?? 0
             return min(silent, max(quiet, min(quietTime(command.pid, busyServer), lastOutput, still))) < 3600
