@@ -919,6 +919,50 @@ extension SessionTracker {
         #expect(try clear().tasks == nil)
     }
 
+    /// What the user stopped a while before `/clear` doesn't count again after it.
+    @Test func clearKeepsWhatTheUserStoppedBefore() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents"), files = FileManager.default
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        func note(_ id: String, at seconds: TimeInterval) throws {
+            let file = folder.appending(path: "agent-\(id).meta.json")
+            try Data(#"{"stoppedByUser":true}"#.utf8).write(to: file)
+            try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: seconds)], ofItemAtPath: file.path)
+        }
+        try fire(box, #"{"session_id":"s","hook_event_name":"Stop","transcript_path":"\#(chat.path).jsonl","background_tasks":[{"id":"a","type":"subagent"},{"id":"b","type":"subagent"},{"id":"c","type":"subagent"}]}"#)
+        // The turn ended ten minutes ago. One was stopped since, one before that and it goes on.
+        let stop = box.paths.events.appending(path: "claude_s_Stop.json")
+        var old = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: stop)) as? [String: Any])
+        for key in ["time", "awake", "total"] { old[key] = try #require(old[key] as? Double) - 600 }
+        try JSONSerialization.data(withJSONObject: old).write(to: stop)
+        try note("a", at: -300); try note("b", at: -900)
+        func left() -> [Int?] { AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map(\.event)).map(\.tasks) }
+        #expect(left() == [2])
+        try fire(box, #"{"session_id":"s","hook_event_name":"SessionEnd","reason":"clear"}"#)
+        #expect(left() == [2])
+        try note("c", at: 0)
+        #expect(left() == [1])
+    }
+
+    /// A subagent that started another one and waits for it is noted as finished. The chat's list names only the first. After `/clear` the second still works.
+    @Test func clearKeepsTheSubagentOfASubagent() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func note(_ id: String, _ text: String) throws { try Data(text.utf8).write(to: folder.appending(path: "agent-\(id).meta.json")) }
+        func send(_ event: String, _ more: String) throws { try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","transcript_path":"\#(chat.path).jsonl"\#(more)}"#) }
+        try send("SubagentStart", #","agent_id":"two""#); try note("two", "{}")
+        try send("SubagentStop", #","agent_id":"one","background_tasks":[{"id":"one","type":"subagent"},{"id":"two","type":"subagent"}]"#)
+        try note("one", #"{"finished":true}"#)
+        try send("Stop", #","background_tasks":[{"id":"one","type":"subagent"}]"#); try send("SessionEnd", #","reason":"clear""#)
+        func left() -> [Int?] { AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map(\.event)).map(\.tasks) }
+        #expect(left() == [1])
+        try note("two", #"{"stoppedByUser":true}"#)
+        #expect(left() == [0])
+    }
+
     /// Claude Code sends no event when the user stops subagents with Ctrl-C, in the app, or by going back to an older message.
     /// Its notes about each are what 2.1.355 writes.
     @Test func subagentsTheUserStoppedAreNoWork() throws {

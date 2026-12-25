@@ -54,6 +54,9 @@ struct AgentEvent: Codable, Equatable {
     /// Which of those tasks are subagents, and the folder where Claude keeps what belongs to the chat. A subagent's own events have it too.
     var subagents: [String]?
     var chat: String?
+    /// When that was so, if the list is older than the event, and all subagents that had begun and sent no end.
+    var listed: TimeInterval?
+    var begun: [String]?
     /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
     var goesOn: Bool?
     /// When it goes on by itself, as planned when a turn ended or failed. Only Claude says. Seconds since 1970, by the clock as it is set.
@@ -88,13 +91,13 @@ struct AgentEvent: Codable, Equatable {
                 now.tasks = begun.count { SubagentNote.isOver($0, in: chat) == false }
                 return now
             }
-            guard let listed = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
-            let ended = listed.count { SubagentNote.isOver($0, in: chat, since: event.time - 5) == true }
+            guard let subagents = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
+            let since = (event.listed ?? event.time) - 5, ended = subagents.count { SubagentNote.isOver($0, in: chat, since: since) == true }
             guard ended > 0 else { return event }
             // One of them may have started another at that moment, too late for the list. The other events tell.
             let others = events.filter { $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake - 5 }
                 .flatMap { ($0.subagents ?? []) + ($0.event == "SubagentStop" ? [] : [$0.by].compactMap { $0 }) }
-            let late = Set(others).subtracting(listed).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
+            let late = Set(others + (event.begun ?? [])).subtracting(subagents).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
             var now = event
             now.tasks = tasks - max(0, ended - late)
             return now
