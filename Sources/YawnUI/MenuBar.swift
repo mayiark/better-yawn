@@ -164,6 +164,19 @@ extension PopUpKeeper {
     /// What closes the menu from outside, while it is open.
     private var monitors: [Any] = []
     private var closedAt = 0.0
+    /// When the icon opened the menu. Nil if it opened by itself.
+    private var openedAt: Double?
+    /// Keeps the menu open while late news comes in.
+    private var holding: Task<Void, Never>?
+    enum Keyboard { case menu, window, elsewhere }
+    /// Who has the keyboard: the menu, another window of Yawn, or another app. Tests have their own.
+    lazy var keyboard: () -> Keyboard = { [weak self] in
+        if self?.panel?.isKeyWindow == true { return .menu }
+        return NSApp.windows.contains { $0.isKeyWindow } ? .window : .elsewhere
+    }
+    lazy var takeKeyboard: () -> Void = { [weak self] in self?.panel?.makeKeyAndOrderFront(nil) }
+    var pressed: (Double) -> Bool = { Pressed.since($0) }
+    var now = { ProcessInfo.processInfo.systemUptime }, pause: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     private var voiceOver: NSKeyValueObservation?
 
     override init() {
@@ -260,10 +273,10 @@ extension PopUpKeeper {
         if stage.isMenu { return closeMenu() }
         // The click that took the keyboard away has already closed it. It must not open it again.
         if isClick, let event, event.timestamp <= closedAt, ProcessInfo.processInfo.systemUptime - closedAt < 0.3 { return }
-        openMenu(on: isClick ? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } : nil)
+        openMenu(on: isClick ? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } : nil, fromIcon: true)
     }
 
-    func openMenu(on screen: NSScreen? = nil, byItself: Bool = false) {
+    func openMenu(on screen: NSScreen? = nil, byItself: Bool = false, fromIcon: Bool = false) {
         guard let controller, !stage.isMenu, !isAsking else { return }
         // A pop-up on this screen turns into the menu. One on another screen can't.
         if let panel, let screen, panel.screen != screen { drop() }
@@ -272,7 +285,8 @@ extension PopUpKeeper {
         stage.show(.menu(card(controller)))
         keeper?.close()
         panel.isMenu = true
-        if YawnPopUp.takesKeyboard(byItself: byItself, yawnIsActive: NSApp.isActive, voiceOver: stage.staysOpen) { panel.makeKeyAndOrderFront(nil) }
+        if YawnPopUp.takesKeyboard(byItself: byItself, yawnIsActive: NSApp.isActive, voiceOver: stage.staysOpen) { takeKeyboard() }
+        openedAt = fromIcon ? now() : nil
         if !staysHidden { watchOutside() }
     }
 
@@ -290,6 +304,8 @@ extension PopUpKeeper {
             for name in Self.reasonsToClose { center.removeObserver(self, name: name, object: nil) }
         }
         closedAt = ProcessInfo.processInfo.systemUptime
+        holding?.cancel()
+        holding = nil
         guard let panel else { return }
         panel.isMenu = false
         // Only a window that goes away gives the keyboard back. It comes right back without it, to leave with its motion.
@@ -321,7 +337,32 @@ extension PopUpKeeper {
         }
     }
 
-    @objc private func outsideChanged() { closeMenu() }
+    static let moment = 1.0
+
+    /// Another app may come to the front because of a click just before the one on the icon, and macOS may only say so once the menu
+    /// is open. That must not close it. Whoever really goes somewhere else has clicked or pressed a key like Command since.
+    @objc func outsideChanged(_ news: Notification) {
+        guard [NSWorkspace.didActivateApplicationNotification, NSWindow.didResignKeyNotification].contains(news.name),
+              let openedAt, now() - openedAt < Self.moment, !pressed(openedAt) else { return closeMenu() }
+        holding?.cancel()
+        holding = Task { [weak self] in await self?.hold(since: openedAt) }
+    }
+
+    /// Takes the keyboard back if the other app got it. If that doesn't work, the menu closes after all.
+    private func hold(since openedAt: Double) async {
+        while !Task.isCancelled, stage.isMenu {
+            let isOver = now() - openedAt >= Self.moment
+            switch keyboard() {
+            case .menu: break
+            case .window: return closeMenu()
+            case .elsewhere:
+                if isOver || pressed(openedAt) { return closeMenu() }
+                takeKeyboard()
+            }
+            if isOver { return }
+            await pause(0.1)
+        }
+    }
 
     /// True if the key meant something to the menu.
     private func pressed(_ event: NSEvent) -> Bool {
