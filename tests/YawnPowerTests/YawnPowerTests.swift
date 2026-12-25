@@ -1576,6 +1576,15 @@ private final class FakeApp: @unchecked Sendable {
         #expect(read(left.near, &byte, 1) == 0 && !half.belongs(to: getpid(), serverPort: left.farPort))
     }
 
+    /// Without a pretend check, so this is the one the installed helper has.
+    @Test func theHelperOnlyKeepsWhatTheAskingProcessHasOpen() async {
+        let asked = Counter(), keeper = ConnectionKeeper(request: { _, _, _ in _ = asked.next(); return {} })
+        let ends = ConnectionEnds(mac: 0xC0A8_0114, macPort: 50_123, server: 0x6812_0001), me = NSObject()
+        #expect(ends.isOrdinary)
+        let kept = await withCheckedContinuation { done in keeper.keep(ends, for: ObjectIdentifier(me), process: getpid()) { done.resume(returning: $0) } }
+        #expect(!kept && asked.next() == 1, "macOS was never asked")
+    }
+
     @Test func oddAddressesAreNeverOrdinary() {
         func ordinary(_ mac: UInt32, _ port: UInt16, _ server: UInt32) -> Bool { ConnectionEnds(mac: mac, macPort: port, server: server).isOrdinary }
         #expect(ordinary(0xC0A8_0114, 50_000, 0x6812_0001))
