@@ -121,6 +121,40 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: files.toolsFolder).isEmpty)
     }
 
+    /// The file in Yawn.app may change between any two lines of the script. What gets installed must be the one that was
+    /// checked.
+    @Test(arguments: [("right", "evil"), ("evil", "right"), ("right", "link"), ("link", "right")])
+    func aHelperExchangedBetweenAnyTwoStepsNeverGetsIn(before: String, after: String) throws {
+        defer { clean() }
+        try tool("exchange", """
+            rm -f "\(script.helperInApp)"
+            case $1 in
+              right) printf 'pretend helper' > "\(script.helperInApp)" ;;
+              evil) printf 'evil' > "\(script.helperInApp)" ;;
+              link) ln -s /etc/hosts "\(script.helperInApp)" ;;
+            esac
+            """)
+        let lines = try #require(script.install(hash: hash)).components(separatedBy: "\n")
+        let first = try #require(lines.firstIndex { $0.hasPrefix("[ -f ") }), last = try #require(lines.firstIndex { $0.contains("bootstrap system") && $0.contains("exit 0") })
+        var results: [Int32] = []
+        for step in first...last where !lines[step].hasPrefix("<") && !lines[step].hasPrefix("\t") {      // not inside the launchd file's text
+            #expect(try run("'\(top)/fake/exchange' \(before)") == 0)
+            var changed = lines
+            changed.insert("\(top)/fake/exchange \(after)", at: step)
+            let result = try run(changed.joined(separator: "\n"))
+            results.append(result)
+            if result == 0 {
+                #expect(try String(contentsOfFile: files.helper, encoding: .utf8) == "pretend helper", "exchanged before: \(lines[step])")
+                #expect(files.areIntact())
+                #expect(try run(script.remove()) == 0)
+            } else {
+                #expect(result == 11 && !isPresent(files.helper) && !isPresent(files.plist), "exchanged before: \(lines[step])")
+            }
+            #expect(try !isPresent(files.toolsFolder) || FileManager.default.contentsOfDirectory(atPath: files.toolsFolder).isEmpty, "nothing is left over")
+        }
+        #expect(results.count > 10 && Set(results) == [0, 11], "both have to happen, or this tests nothing: \(results)")
+    }
+
     @Test(arguments: ["link", "writable", "access list", "owner"], ["/Library/PrivilegedHelperTools", "/Library/LaunchDaemons", "/Library"])
     func unsafeFoldersAreRefused(how: String, folder: String) throws {
         defer { clean() }
