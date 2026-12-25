@@ -1116,6 +1116,43 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// From one network to the next, the reason changes for a few seconds.
+    @Test func theMenuDoesNotFlickerBetweenReasons() async {
+        let w = World(), phone = Phone(), clock = StoppedClock()
+        (w.phone, w.clock) = (phone, clock)
+        phone.isPaired = true
+        await w.app.start()
+        func waits(_ times: Int) async { for _ in 0..<times { #expect(await w.until { clock.waiting(15) == 1 }); clock.end(15, asleep: 0) } }
+        func says(_ trouble: PhoneTrouble?, settings: PhoneTrouble?) async -> Bool {
+            await w.until { w.app.phoneTrouble == settings && w.app.steadyPhoneTrouble == trouble }
+        }
+        w.phoneNews.continuation.yield(.vpnOrCable)
+        await waits(2)
+        #expect(w.app.steadyPhoneTrouble == nil)
+        await waits(1)
+        #expect(await says(.vpnOrCable, settings: .vpnOrCable))
+        for passing in [PhoneTrouble.noServer, .network] {
+            w.phoneNews.continuation.yield(passing)
+            await waits(2)
+            #expect(await says(.vpnOrCable, settings: passing))
+            w.phoneNews.continuation.yield(.vpnOrCable)
+            #expect(await says(.vpnOrCable, settings: .vpnOrCable))
+            #expect(await w.until { clock.waiting(15) == 0 })
+        }
+        w.phoneNews.continuation.yield(.network)
+        await waits(3)
+        #expect(await says(.network, settings: .network))
+        w.phoneNews.continuation.yield(.noServer)
+        await waits(1)
+        w.app.settings.wakesFromPhone = false
+        #expect(w.app.steadyPhoneTrouble == nil)
+        w.app.settings.wakesFromPhone = true
+        w.phoneNews.continuation.yield(nil)
+        #expect(await says(nil, settings: nil), "it works, so gone at once")
+        #expect(await w.until { clock.waiting(15) == 0 })
+        await w.end()
+    }
+
     @Test func settingsSayWhenAnIPhoneCannotWakeThisMac() async {
         let w = World(), phone = Phone(), clock = StoppedClock()
         (w.phone, w.clock) = (phone, clock)

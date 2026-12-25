@@ -54,6 +54,17 @@ enum Wait: CaseIterable {
 }
 
 extension PhoneTrouble {
+    /// For the menu. Nil for what mostly goes away by itself, and for a key that the iPhone may still have.
+    var short: String? {
+        switch self {
+        case .network: "It doesn’t work on this network."
+        case .vpnOrCable: "It’s on a VPN or network cable."
+        case .helper: "Yawn’s helper isn’t running."
+        case .macOS: "macOS doesn’t keep Yawn’s connection during sleep."
+        case .noServer, .noKey: nil
+        }
+    }
+
     /// Shown above the button "Set up again", which asks for the password if the helper is missing.
     var text: String {
         switch self {

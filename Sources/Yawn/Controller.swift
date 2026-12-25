@@ -147,6 +147,8 @@ struct NoPhone: PhoneLinking {
     private(set) var phoneIsTaken = false
     var phoneTrouble: PhoneTrouble? { hasPhoneKeys && !phoneIsTaken && settings.wakesFromPhone ? lastingTrouble ?? (keyIsMissing ? .noKey : nil) : nil }
     private var lastingTrouble: PhoneTrouble?
+    var steadyPhoneTrouble: PhoneTrouble? { phoneTrouble == nil ? nil : steadyTrouble }
+    private var steadyTrouble: PhoneTrouble?
     var status: YawnStatus { coordinator.status }
     var settings: YawnSettings {
         get { coordinator.settings }
@@ -721,14 +723,23 @@ struct NoPhone: PhoneLinking {
     private func phoneHas(_ new: PhoneTrouble?) {
         let old = trouble
         trouble = new
-        if lastingTrouble != nil, new != nil { lastingTrouble = new } else if (old == nil) != (new == nil) { waitForPhone() }
+        if lastingTrouble != nil, new != nil {
+            guard new != lastingTrouble else { return }
+            lastingTrouble = new
+            troubleLasts?.cancel()
+            if new != steadyTrouble { waitUntilItLasts() }
+        } else if (old == nil) != (new == nil) { waitForPhone() }
     }
 
     /// Wi-Fi drops now and then, and after a wake it's gone for a moment. So a trouble only counts after 45 s awake.
     private func waitForPhone() {
         troubleLasts?.cancel()
         if lastingTrouble != nil { lastingTrouble = nil }
-        guard trouble != nil else { return }
+        if steadyTrouble != nil { steadyTrouble = nil }
+        if trouble != nil { waitUntilItLasts() }
+    }
+
+    private func waitUntilItLasts() {
         troubleLasts = Task { [clock = pieces.clock] in
             var waits = 0
             while waits < 3 {
@@ -736,7 +747,7 @@ struct NoPhone: PhoneLinking {
                 do { try await clock.sleep(15) } catch { return }
                 waits = clock.timeAsleep - asleep > 1 ? 0 : waits + 1
             }
-            if !Task.isCancelled { lastingTrouble = trouble }
+            if !Task.isCancelled { (lastingTrouble, steadyTrouble) = (trouble, trouble) }
         }
     }
 

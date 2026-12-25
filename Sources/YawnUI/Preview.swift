@@ -44,6 +44,7 @@ import YawnCore
     }
     var phoneIsPaired = false
     var phoneTrouble: PhoneTrouble?
+    var steadyPhoneTrouble: PhoneTrouble? { phoneTrouble }
     var phoneIsTaken = false
     var phoneIsLost = false
     var codexIsInTerminal = false
