@@ -75,7 +75,8 @@ import YawnCore
         try await until("connected") { events.withLock { $0.last } == .connected(true) }
         let old = try #require(store.saved)
         press(old)
-        try await until("a press") { presses == 1 }
+        // The answer too: Yawn doesn't send it any more once there are new keys.
+        try await until("an answer") { relay.answers == 1 }
 
         events.withLock { $0 = [] }
         try await link.makeKeys(replacing: true)
