@@ -74,6 +74,15 @@ private let later = 1_800_000_000 + 40 * 3600.0
         #expect(look([event("StopFailure", 20, limitEnds: 1e300)], at: 30).map(\.runs) == [[]])
     }
 
+    /// With `/goal`, Claude Code tries again by itself after an error.
+    @Test func theNextTryOfAGoalIsPlannedToo() {
+        let next = 1_800_000_000 + 400.0, failed = [event("UserPromptSubmit", 90), event("StopFailure", 100, runs: [next])]
+        #expect(look(failed, at: 110).map(\.runs) == [[Date(timeIntervalSince1970: next)]] && look(failed, at: 110).map(\.state) == [.waitingForUser])
+        #expect(look(failed + [event("Stop", 500, runs: [])], at: 510).map(\.runs) == [[]], "it worked")
+        #expect(look(failed + [event("UserPromptSubmit", 200), event("Interrupt", 210)], at: 220).map(\.runs) == [[]], "the user stopped it")
+        #expect(look(failed, [], at: 110).flatMap(\.runs).isEmpty, "Claude Code is gone")
+    }
+
     @Test(arguments: [true, false]) func itsFilesStayAsLongAsClaudeCodeRuns(runs: Bool) throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-runs-\(UUID())")
         defer { try? FileManager.default.removeItem(at: folder) }

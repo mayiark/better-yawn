@@ -278,6 +278,7 @@ struct SessionTracker {
         let over = max(stop?.awake ?? 0, latest("Interrupt")?.awake ?? 0), waits = failure.map { $0.awake > over } ?? false
         var runs = stop?.runs ?? []
         if waits, let end = failure?.limitEnds, end < clock.now.time + 86_400 { runs.append(end) }
+        if waits { runs += failure?.runs ?? [] }
         return runs.filter { $0 > clock.now.time - 3600 }
     }
 

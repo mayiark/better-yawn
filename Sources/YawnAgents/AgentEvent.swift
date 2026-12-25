@@ -54,7 +54,7 @@ struct AgentEvent: Codable, Equatable {
     var chat: String?
     /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
     var goesOn: Bool?
-    /// When it goes on by itself, as planned when a turn ended. Only Claude says. Seconds since 1970, by the clock as it is set.
+    /// When it goes on by itself, as planned when a turn ended or failed. Only Claude says. Seconds since 1970, by the clock as it is set.
     var runs: [TimeInterval]?
     /// The end of a used-up limit that ended the turn. Claude Code goes on after it.
     var limitEnds: TimeInterval?

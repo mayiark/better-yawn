@@ -191,6 +191,17 @@ if event == "UserPromptSubmit", (hook["prompt"] as? String)?.hasPrefix("<task-no
    failed["boot"] as? String == bootID(), let end = failed["limitEnds"] as? Double, end > time,
    failed["awake"] as? Double ?? 0 > last("UserPromptSubmit", "Stop", "Interrupt") { exit(0) }
 
+// With `/goal`, Claude Code tries again by itself after such an error: a minute later, then 5 and 15 minutes after that. The first
+// comes within the usual wait, and its prompt is the only thing that tells of the rest.
+if event == "UserPromptSubmit", (hook["prompt"] as? String)?.contains("<summary>Goal check-in: continuing after the last turn ended early<") == true {
+    saved["tries"] = (last("StopFailure") > last("Stop", "Interrupt") ? before("UserPromptSubmit")?["tries"] as? Int ?? 0 : 0) + 1
+}
+if event == "StopFailure", subagent == nil, ["server_error", "overloaded", "unknown"].contains(hook["error"] as? String),
+   let prompt = before("UserPromptSubmit"), prompt["boot"] as? String == bootID(), prompt["awake"] as? Double ?? 0 > last("Stop", "StopFailure", "Interrupt"),
+   let tries = prompt["tries"] as? Int, let wait = [1: 300.0, 2: 900][tries] {
+    saved["runs"] = [time + wait]
+}
+
 if event == "SessionEnd" {
     // Claude says "other" when a script's run is over. Codex always does.
     saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)

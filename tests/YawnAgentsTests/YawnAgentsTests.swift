@@ -569,6 +569,33 @@ extension SessionTracker {
         #expect(bySubagent != nil && bySubagent?["limitEnds"] == nil, "only the chat waits")
     }
 
+    /// The texts are those of Claude Code 2.1.355. With `/goal` it tries again 1, 5 and 15 minutes after an error, and then gives up.
+    @Test func aGoalThatTriesAgainAfterAnErrorIsPlanned() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func send(_ event: String, _ more: String = "") throws { try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)"\#(more)}"#) }
+        func again() throws {
+            try send("UserPromptSubmit", #","prompt":"<task-notification>\n<summary>Goal check-in: continuing after the last turn ended early</summary>\n</task-notification>\nGoal check-in: SECRET""#)
+        }
+        /// In how many minutes it goes on, as far as Yawn knows.
+        func fails(_ error: String = "server_error") throws -> [Double]? {
+            try send("StopFailure", #","error":"\#(error)","last_assistant_message":"API Error: SECRET""#)
+            for (file, _) in AgentEvent.read(from: box.paths.events) { #expect(try !String(contentsOf: file, encoding: .utf8).contains("SECRET")) }
+            let now = Date().timeIntervalSince1970
+            return try (saved(box, "claude_s_StopFailure")?["runs"] as? [Double])?.map { (($0 - now) / 60).rounded() }
+        }
+        try send("UserPromptSubmit", #","prompt":"/goal SECRET""#)
+        #expect(try fails() == nil, "after a minute, and nothing says so")
+        try again(); #expect(try fails() == [5])
+        try again(); try send("PostToolBatch", #","tool_calls":[]"#); #expect(try fails() == [15], "a step in between changes nothing")
+        try again(); #expect(try fails() == nil, "that was the last one")
+        // The user writes, and it begins to count again.
+        try send("UserPromptSubmit", #","prompt":"go on""#); #expect(try fails() == nil)
+        try again(); #expect(try fails("rate_limit") == nil, "it waits for the user then")
+        try send("UserPromptSubmit", #","prompt":"go on""#); #expect(try fails() == nil)
+        try again(); try send("Stop"); #expect(try fails() == nil)
+    }
+
     private func inTwoHours() -> String {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "UTC")!
         let end = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSinceNow: 7200)), hour = end.hour!
