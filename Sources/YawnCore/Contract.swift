@@ -129,8 +129,9 @@ public struct MacState: Equatable, Sendable {
     public var onBattery: Bool
     public var batteryPercent: Int
     public var heat: Heat
-    /// When the screen last turned on, which means that someone is at the Mac. If macOS wakes the Mac in the
-    /// background, the screen stays off. Nil if it hasn't turned on since Yawn was opened.
+    /// When the screen last turned on. With the lid open, that means that someone is at the Mac: if macOS wakes the Mac
+    /// for a moment in the background, the screen stays off. On the charger, a planned wake turns it on even under a
+    /// closed lid. Nil if it hasn't turned on since Yawn was opened.
     public var screenOnSince: Date?
     public init(lidClosedSince: Date? = nil, lidIsOpen: Bool = true, onBattery: Bool = false, batteryPercent: Int = 100, heat: Heat = .normal,
                 screenOnSince: Date? = nil) {

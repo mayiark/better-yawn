@@ -78,7 +78,8 @@ private final class Watcher: @unchecked Sendable {
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil
         ) { [weak self] _ in self?.checkSoon() }
 
-        // Not sent when the Mac wakes by itself in the background, because the screen stays off then.
+        // Not sent when macOS wakes the Mac for a moment in the background, because the screen stays off then. A planned
+        // wake on the charger does turn it on, even under a closed lid.
         screenNotice = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: nil
         ) { [weak self] _ in
