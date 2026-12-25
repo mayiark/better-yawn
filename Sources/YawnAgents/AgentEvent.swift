@@ -89,7 +89,10 @@ struct AgentEvent: Codable, Equatable {
             return SubagentNote.isOver(by, in: chat, since: event.time) != true
         }
         // After `/clear`, Claude only notes that in the new chat's folder, and the closed chat still lists it.
-        let over = Set(events.compactMap(\.by)).subtracting(left.compactMap(\.by))
+        let over = Set(events.compactMap(\.by)).subtracting(left.compactMap(\.by)).union(events.filter { $0.event == "SessionEnd" }.flatMap { closed in
+            let later = Set(events.filter { $0.awake > closed.awake && $0.pid == closed.pid && $0.started == closed.started }.compactMap(\.chat))
+            return ((closed.subagents ?? []) + (closed.begun ?? [])).filter { id in later.contains { SubagentNote.isOver(id, in: $0) == true } }
+        })
         return left.map { event in
             // No list came with it, so only those count of which Claude noted that they aren't over.
             if event.tasks == nil, let begun = event.subagents, let chat = event.chat {

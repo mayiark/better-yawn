@@ -1173,6 +1173,8 @@ extension SessionTracker {
         try note("new", "one", #"{"stoppedByUser":true}"#)
         #expect(left() == 1, "the other one")
         #expect(left([command(started: Clock.read().now.awake - 60)]) == 2, "and a command")
+        try note("new", "two", #"{"stoppedByUser":true}"#)
+        #expect(left() == 0, "the other one was stopped too, before it took a step")
     }
 
     /// It had already taken a step after the turn or after Esc, which said that work goes on.
