@@ -447,6 +447,33 @@ private struct FakeSensors: MacSensing {
         withExtendedLifetime(w) {}
     }
 
+    /// The file of a version that had one time for every use of the iPhone. It says neither how the iPhone was used last nor
+    /// whether its Wake Mac tells a tap apart. So every use counts as a tap, until a wake request says that it was one.
+    @Test func anUpdateKeepsWhatTheOlderVersionSaved() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json"), clock = FakeClock()
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let run = clock.now + 40 * 60
+        let old = #"{"settings":{"enabled":true,"wakesFromPhone":true,"phoneMinutes":5,"graceMinutes":10,"batteryFloor":35},"heardFromPhone":true,"setupWasFinished":true,"#
+            + #""asleep":0,"pressed":\#((clock.now - 180).timeIntervalSinceReferenceDate),"skipped":[\#(run.timeIntervalSinceReferenceDate)]}"#
+        try Data(old.utf8).write(to: file)
+        let w = await World(file: file, clock: clock)
+        #expect(w.yawn.settings.graceMinutes == 10 && w.yawn.settings.batteryFloor == 35 && w.yawn.heardFromPhone && w.yawn.setupWasFinished)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse) && w.yawn.status.phoneWay == .tap)
+        await w.wait(11 * 60)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        await w.wait(70)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone), "15 minutes after the tap, not after the update")
+        w.agents.input.yield([AgentSession(id: "loop", agent: .claude, state: .waitingForUser, since: clock.now - 3600, runs: [run])])
+        await w.settle()
+        #expect(w.yawn.status.nextRun == nil && w.blocker.wake == nil, "the user skipped it")
+        await w.wakes(byHand: false)
+        #expect(w.yawn.status.phoneWay == .tap)
+        await w.wakes(byHand: true)
+        clock.nap(3600)
+        await w.wakes(byHand: false)
+        #expect(w.yawn.status.phoneWay == .open)
+    }
+
     /// Before macOS 27 Wake Mac comes without its automation, so nothing but a tap runs it.
     @Test func onAnOlderMacEverythingIsATap() async {
         let w = await World()
