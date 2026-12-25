@@ -49,7 +49,7 @@ struct AgentEvent: Codable, Equatable {
     var turn: String?
     /// Background work when a turn ended: shell commands, and everything else. Only Claude says.
     var shells, tasks: Int?
-    /// Which of those tasks are subagents, and the folder where Claude keeps what belongs to the chat.
+    /// Which of those tasks are subagents, and the folder where Claude keeps what belongs to the chat. A subagent's own events have it too.
     var subagents: [String]?
     var chat: String?
     /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
@@ -75,7 +75,11 @@ struct AgentEvent: Codable, Equatable {
     /// Leaves out the subagents that are over by now. When the user stops them, with Ctrl-C, by going back to an older message or in
     /// the app, Claude sends no event. If nobody knows for sure, they still count.
     static func withoutStopped(_ events: [AgentEvent]) -> [AgentEvent] {
-        events.map { event in
+        // What such a subagent did last is over too, or it would count as work for up to an hour.
+        events.filter { event in
+            guard let by = event.by, event.event != "SubagentStop", let chat = event.chat else { return true }
+            return !SubagentNote.isOver(by, in: chat, since: event.time)
+        }.map { event in
             guard let listed = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
             let ended = listed.count { SubagentNote.isOver($0, in: chat, since: event.time - 5) }
             guard ended > 0 else { return event }

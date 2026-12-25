@@ -960,6 +960,36 @@ extension SessionTracker {
         }
     }
 
+    /// It had already taken a step after the turn or after Esc, which said that work goes on.
+    @Test func aStoppedSubagentThatTookAStepIsNoWork() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func note(_ id: String, _ text: String) throws { try Data(text.utf8).write(to: folder.appending(path: "agent-\(id).meta.json")) }
+        func tell(_ event: String, by: String = "", _ more: String = "") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"\#(by)","transcript_path":"\#(chat.path).jsonl"\#(more)}"#)
+        }
+        func left() -> [AgentEvent] { AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map(\.event)) }
+        let stopped = #"{"stoppedByUser":true}"#
+        for end in ["Stop", "Interrupt"] {
+            try? FileManager.default.removeItem(at: box.paths.events)
+            try note("one", "{}"); try note("two", "{}")
+            try tell("UserPromptSubmit"); try tell(end, end == "Stop" ? #","background_tasks":[{"id":"one","type":"subagent"},{"id":"two","type":"subagent"}]"# : "")
+            try tell("PostToolBatch", by: "one"); try tell("PostToolBatch", by: "two")
+            #expect(SessionTracker.turnIsOpen(left()), "both work")
+            try note("one", stopped)
+            #expect(left().compactMap(\.by) == ["two"], "the other one goes on")
+            #expect(SessionTracker.turnIsOpen(left()))
+            try note("two", stopped)
+            #expect(!SessionTracker.turnIsOpen(left()))
+            try note("two", "{}"); try tell("PostToolBatch", by: "two")
+            #expect(SessionTracker.turnIsOpen(left()), "it goes on since")
+            try tell("SubagentStop", by: "two"); try note("two", #"{"finished":true}"#)
+            #expect(left().contains { $0.event == "SubagentStop" }, "its end stays")
+        }
+    }
+
     /// It says that it is done while it waits for the one it started, and that one may be missing in the chat's own list.
     @Test func aSubagentOfASubagentStillCounts() throws {
         let box = try Sandbox(); defer { box.remove() }

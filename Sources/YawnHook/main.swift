@@ -174,9 +174,11 @@ if event == "StopFailure", hook["error"] as? String == "rate_limit" {
 }
 
 // Claude notes elsewhere when the user stops one of these, and tells nobody.
-if let tasks = hook["background_tasks"] as? [[String: Any]], let chat = hook["transcript_path"] as? String, chat.hasSuffix(".jsonl") {
+if agent == "claude", let chat = hook["transcript_path"] as? String, chat.hasSuffix(".jsonl") {
+    let tasks = hook["background_tasks"] as? [[String: Any]] ?? []
     let subagents = tasks.filter { $0["type"] as? String == "subagent" }.compactMap { clean($0["id"]) }.filter { event != "SubagentStop" || $0 != subagent }
-    if !subagents.isEmpty { saved["subagents"] = Array(subagents.prefix(50)); saved["chat"] = String(chat.dropLast(6)) }
+    if !subagents.isEmpty { saved["subagents"] = Array(subagents.prefix(50)) }
+    if !subagents.isEmpty || !own.isEmpty { saved["chat"] = String(chat.dropLast(6)) }      // `own`: what a subagent did itself
 }
 
 /// How the names of this chat's files begin.
