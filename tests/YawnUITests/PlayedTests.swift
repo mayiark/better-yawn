@@ -310,6 +310,7 @@ import YawnCore
         #expect(YawnWindows.isInTheWay(play.flow, phoneAgain: false))
         play.fake.steps[.claude] = .waiting
         #expect(play.flow.ending == .notConnected && !YawnWindows.isInTheWay(play.flow, phoneAgain: false))
+        #expect(YawnWindows.isInTheWay(play.flow, phoneAgain: true), "Set up beside the iPhone, in Settings")
         play.window.close()
     }
 

@@ -68,6 +68,25 @@ import YawnCore
         await link.stop()
     }
 
+    /// In setup Yawn runs already, so the first press only arrives if it connects as soon as there are keys. The same with new ones.
+    @Test func itConnectsAsSoonAsThereAreKeys() async throws {
+        await link.start { _ in PhoneReply(battery: 81, charging: true, agents: [], lastSleep: nil) }
+        try await link.makeKeys()
+        try await until("connected") { events.withLock { $0.last } == .connected(true) }
+        let old = try #require(store.saved)
+        press(old)
+        try await until("a press") { presses == 1 }
+
+        events.withLock { $0 = [] }
+        try await link.makeKeys(replacing: true)
+        try await until("connected again") { events.withLock { $0.last } == .connected(true) }
+        press(old)
+        press(try #require(store.saved))
+        try await until("an answer to the new key") { relay.answers == 2 }
+        #expect(presses == 2, "nothing for the old key")
+        await link.stop()
+    }
+
     /// Yawn quit in between, and hasn't connected again yet.
     @Test(arguments: [true, false]) func aPressBeforeYawnWasOpenedAgainKeepsThemToo(pressed: Bool) async throws {
         let secrets = try await pair()
