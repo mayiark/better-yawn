@@ -14,14 +14,15 @@ extension YawnStatus {
     }
 }
 
-/// How the icon moves while the pop-up comes out of it. It stands still the rest of the time.
+/// How the icon moves while the pop-up, the menu or only the pillow comes out of it or goes back in. It stands
+/// still the rest of the time.
 @MainActor @Observable final class IconMotion {
     static let shared = IconMotion()
     /// How open the winking eye is.
     private(set) var left = 0.0
     /// Taller and narrower above 0.
     private(set) var stretch = 0.0
-    /// Winks although nothing needs anyone, for the last screen of setup.
+    /// The icon winks at the end of setup, although nothing needs the user.
     var isShowingWink = false
 
     /// Every change makes macOS draw the icon again, so tiny ones are left out.

@@ -21,7 +21,7 @@ struct MenuCard: Equatable {
     @MainActor init(_ controller: any YawnControlling, enterPassword: @escaping () -> Void, openSetup: @escaping () -> Void, openSettings: @escaping () -> Void,
                     turnSleepOn: @escaping () -> Void = {},
                     setupIsOpen: Bool = false) {
-        let isLeaving = controller.removal != .no       // then only quitting is left
+        let isLeaving = controller.removal != .no       // then there is nothing left to set up
         let setup = (controller.needsSetup || setupIsOpen) && !isLeaving ? Choice(title: "Finish setup", press: openSetup) : nil
         (face, words) = controller.menuLook
         if controller.asksAboutSleep {
@@ -29,7 +29,7 @@ struct MenuCard: Equatable {
             later = .init(title: Self.leaveIt) { controller.knowsSleepIsOff = true }
         } else if controller.needsPassword {
             let problem = controller.passwordProblem
-            // From another folder nothing would work.
+            // If Yawn isn't in the Applications folder, the password wouldn't help.
             if problem?.contains("Applications folder") != true {
                 main = .init(title: problem == nil ? "Enter password" : "Try again", press: enterPassword)
                 later = setup
@@ -38,14 +38,16 @@ struct MenuCard: Equatable {
             main = .init(title: "Turn it on") { controller.settings.enabled = true }
             later = setup
         } else if !isLeaving, controller.status.nextRun != nil, controller.status.problem == nil,
-                  // Or neither button would be true. In the minutes after an agent stops, the Mac stays awake without the run too.
+                  // Otherwise neither button would be true. If something else turned sleep off, the Mac stays awake
+                  // anyway. In the minutes after an agent stops, it stays awake without the run too.
                   !controller.sleepIsOffElsewhere, controller.status.wait == nil {
             main = .init(title: controller.status.decision == .hold(.plannedRun) ? "Let it sleep" : "Don’t wake it", press: controller.skipPlannedRuns)
-            later = setup       // it may stay for good, and nothing else cancels a wake
+            later = setup       // not `main`: some users never finish setup, and they need the button that cancels the wake
         } else {
             main = setup
         }
-        // The user chose that, so it's only a quiet offer. Beside something else to do there is no room for it.
+        // Usually the user has chosen to leave sleep off, so this is only a quiet offer. Beside something else to
+        // do there is no room for it.
         if controller.sleepIsOffNow, main == nil { later = .init(title: Self.sleepOn, press: turnSleepOn) }
         others = [.init(title: "Settings", press: openSettings), .init(title: "Quit Yawn", press: controller.quit)]
         height = measured
@@ -61,7 +63,8 @@ struct MenuCard: Equatable {
     var pillow: Double { extra == .battery ? 168 : min(216, 200 + (height - 204) * 0.27) }
     /// From the middle of the pillow to the right side.
     var reach: Double { extra == .battery ? 96 : pillow * 0.46 + 14 }
-    /// From the middle of the pillow to the floor. What is drawn is in the middle of the height.
+    /// From the middle of the pillow to the lower edge. This way the pillow is in the middle of the height, together
+    /// with the battery if there is one.
     var seat: Double { height / 2 + (extra == .battery ? 13 : 0) }
     static let room = 238.0, side = 26.0, top = 24.0, bottom = 24.0
     static let title = (size: 24.0, line: 26.0), text = (size: 14.5, line: 19.0)
@@ -155,7 +158,8 @@ extension YawnControlling {
             || steps.contains { $0 != .phone && !($0 == .keepAwake && oldHelperWorks) && $1 != .done && $1 != .notNeeded }
     }
 
-    /// macOS never got the password, or the helper it was for is gone.
+    /// Whether the menu asks for the password, because the helper is missing, doesn't answer or needs an update. The
+    /// first two only count if there is a problem, or if the last try to install the helper failed or was cancelled.
     var needsPassword: Bool {
         guard removal == .no else { return false }
         if oldHelperWorks, status.decision == .allowSleep(.turnedOff) { return false }     // turning it on comes first
@@ -166,7 +170,8 @@ extension YawnControlling {
         }
     }
 
-    /// Only the update is missing. If something else is wrong that isn't about the helper, the password wouldn't change it.
+    /// The old helper still works, and only the update is missing. Other problems don't change that if they aren't
+    /// about the helper, because the password wouldn't solve them.
     var oldHelperWorks: Bool {
         guard helperIsOutdated, let problem = status.problem else { return helperIsOutdated }
         return ["your account is the one on screen", "because it got too hot", "because the battery got too low", "can't see your agents",
@@ -178,7 +183,8 @@ extension YawnControlling {
         if case .failed(let text) = steps[.keepAwake], !text.isEmpty { text } else { nil }
     }
 
-    /// Away from the Mac it would be too late to find out. Only in place of the words that say that nothing is going on.
+    /// Says that the iPhone can't wake this Mac, because away from the Mac it would be too late to find out. It only
+    /// replaces the words for when nothing is going on.
     private var wordsWithoutPhone: MenuWords? {
         guard phoneIsPaired, let why = steadyPhoneTrouble?.short, status.menuWords(settings) == YawnStatus(mac: status.mac).menuWords(settings) else { return nil }
         return .init(title: "Your iPhone can’t wake this Mac", text: why)
@@ -241,7 +247,7 @@ extension YawnStatus {
         }
     }
 
-    /// The time counts from the iPhone, and not from when somebody looks here.
+    /// The minutes count from when the iPhone was used, not from when the user looks at the menu.
     private func phone(_ settings: YawnSettings) -> String {
         let way = phoneWay ?? .tap
         return "\(minutes(settings.minutes(after: way))) after you \(way == .tap ? "tap Wake Mac" : "open Claude or ChatGPT")"
@@ -310,7 +316,8 @@ extension YawnStatus {
 }
 
 extension [AgentKind] {
-    /// One for each question. "Claude Code and Codex are waiting for you", or "Claude Code is waiting for 2 answers".
+    /// The list has one entry for each question. "Claude Code and Codex are waiting for you", or "Claude Code
+    /// is waiting for 2 answers".
     func waiting(for usual: String) -> String {
         let names = AgentKind.allCases.filter(contains).map(\.name)
         return "\(names.joined(separator: " and ")) \(names.count > 1 ? "are" : "is") waiting for \(count > names.count ? "\(count) answers" : usual)"

@@ -71,7 +71,8 @@ import YawnCore
         var drop = Spring(0, 135, 14.5), size = Spring(20, 130, 17), sag = Spring(0, 120, 9), squash = Spring(0, 210, 11)
         var left = Spring(1, 260, 24), shut = Spring(0, 320, 24), away = Spring(0, 150, 17)
         var words = Spring(0, 120, 17), icon = Spring(0, 240, 11)
-        /// The right eye. Where the pillow hangs, how far it is from the floor and from the right side. How far the battery is up.
+        /// `right`: the right eye. `home`: where the pillow hangs. `seat` and `reach`: how far it is from the lower edge
+        /// and from the right side. `battery`: how far the battery is up.
         var right = Spring(1, 260, 24), home = Spring(PopUpStage.home, 300, 27)
         var seat = Spring(PopUpStage.seat, 300, 27), reach = Spring(PopUpStage.reach, 300, 27), battery = Spring(0, 300, 27)
 
@@ -124,7 +125,8 @@ import YawnCore
 
     var isMenu: Bool { if isOpen, case .menu = content { true } else { false } }
 
-    /// Puts the window where the icon is on the screen, both in the screen's own points.
+    /// Works out where the icon and the edges of the screen are in this window. `icon` and `screen` are
+    /// in the screen's own points.
     func hang(at icon: Double, on screen: CGRect, besideMiddle: Bool) {
         // macOS's password window is in the middle, up to 280 wide, and must not cover the face.
         let middleShift = besideMiddle ? screen.midX + 205 - icon : 0
@@ -420,7 +422,7 @@ import YawnCore
 
     struct Shape { var frame: CGRect, x: Double, sag: Double }
 
-    /// The pink part, and where the pillow is in it.
+    /// The shape behind the words, and where the pillow is in it.
     var shape: Shape {
         let height = max(0, springs.height.x), width = max(44, springs.width.x)
         let x = mix(iconX, springs.home.x, clamp(springs.side.x, 0, 1.1)), right = x + min(springs.reach.x, width / 2)

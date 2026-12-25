@@ -17,9 +17,10 @@ struct SettingsView: View {
     @State var asking = false
     /// From the click on, so the pillow has looked away before macOS asks for the password.
     @State private var isRemoving = false
-    /// Asked for once, or the sentence would go away in the middle of it.
+    /// Looked up once, when the question opens. Otherwise the sentence about the password would
+    /// vanish during the removal.
     @State private var needsPassword = true
-    /// How many passwords there were before this one.
+    /// `PasswordAnswers.count` when the removal began.
     @State private var answersBefore = 0
     /// The tallest the window can be. Only a small screen or large text needs to scroll.
     var tallest = (NSScreen.main?.visibleFrame.height ?? 900) - 10
@@ -39,7 +40,7 @@ struct SettingsView: View {
     private static let picture = 344.0
     private var column: Double { 430 * u }
     private var on: Bool { controller.settings.enabled }
-    /// The limits count for a press on the iPhone too.
+    /// The limits also count while a wake request from the iPhone keeps the Mac awake.
     var limitsCount: Bool { on || phoneIsOurs && controller.settings.wakesFromPhone }
     private var phoneIsOurs: Bool { controller.phoneIsPaired && !controller.phoneIsTaken }
 
@@ -98,7 +99,8 @@ struct SettingsView: View {
         }
     }
 
-    /// It looks away until macOS has its answer. If macOS never asks, it does until Yawn is removed or isn't after all.
+    /// If the password is needed, the pillow looks away until macOS has its answer. If macOS never asks, it does so
+    /// until the removal has ended.
     static func moodWhileRemoving(_ needsPassword: Bool, _ answersBefore: Int) -> SettingsStage.Mood {
         needsPassword && PasswordAnswers.shared.count == answersBefore ? .asking : .crying
     }
@@ -112,7 +114,8 @@ struct SettingsView: View {
             wait(.agent)
                 .modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
-            // One that is lost can be given up here, or the menu would ask for good.
+            // If the iPhone can't wake this Mac any more, the user can give it up here. Otherwise the menu would
+            // never stop asking to finish setup.
             if phoneIsOurs || controller.phoneIsLost { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
             if phoneIsOurs, let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
             if phoneIsOurs {
@@ -171,7 +174,7 @@ struct SettingsView: View {
             guard !triesServer, $0 != newServer ?? server else { return }
             (newServer, serverProblem) = ($0 == server ? nil : $0, nil)
         }, submit: useServer)
-        // There from the start for someone who just asked, or the window would grow with the first letter.
+        // Without a server of the user's own, this is there from the start, or the window would grow with the first letter.
         if newServer != nil || server.isEmpty {
             HStack(spacing: 10) {
                 Lines(serverProblem?.text ?? (phoneIsOurs ? Self.addAgain : ""), 13, 600, line: 17, width: column - 152 * u)

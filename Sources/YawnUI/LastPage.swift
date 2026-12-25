@@ -12,7 +12,7 @@ enum LastPage {
     static let title = (size: 50.0, line: 49.0, most: 1.05, gap: 22.0)
     static let text = (size: 20.0, line: 23.2)
 
-    /// The first line needs two. The others are as tall as their pictures.
+    /// The text about the Mac has two lines. The other rows are as tall as their pictures.
     static func height(_ row: Row, _ textScale: Double) -> Double { row == .mac ? max(42, 2 * text.line * textScale) : 42 }
 
     /// The middle of each line, from the window's top.

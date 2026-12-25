@@ -1,8 +1,9 @@
 import SwiftUI
 import YawnCore
 
-/// The pillow in Settings. It shows what was just changed, watches the pointer, and is asleep while agents don't keep the Mac awake.
-/// It drops a tear now and then at the question before Yawn is removed, and cries while that happens.
+/// The pillow in Settings. It shows what was just changed, watches the pointer, and is asleep while the switch for
+/// keeping the Mac awake is off. It drops a tear now and then at the question before Yawn is removed, and cries
+/// during the removal and after it.
 struct SettingsScene: View {
     let stage: SettingsStage
     let mood: SettingsStage.Mood
@@ -62,7 +63,9 @@ struct SettingsScene: View {
 }
 
 @MainActor @Observable final class SettingsStage {
-    /// `asking` is while macOS asks for the password, or will in a moment. `crying` is what comes after it.
+    /// `off`: agents don't keep the Mac awake, because the user doesn't want that. `sad`: the question before
+    /// Yawn is removed. `asking`: macOS asks for the password for that, or will in a moment. `crying`: Yawn
+    /// is being removed or is gone.
     enum Mood { case awake, off, sad, crying, asking }
     /// What comes up to show a value.
     enum Prop: Hashable {
@@ -94,7 +97,7 @@ struct SettingsScene: View {
 
     @ObservationIgnored private var clock = Later()
     @ObservationIgnored private var last: Date?
-    /// Slower while it's asleep, and it goes on from where it is.
+    /// How far the breathing is. It adds up, so the pillow doesn't jump when it falls asleep and breathes more slowly.
     @ObservationIgnored private var breathing = 0.0
     @ObservationIgnored private var blink = Blink(every: 4.3, from: 1)
     @ObservationIgnored private var tears = Tears()
@@ -218,7 +221,7 @@ struct SettingsScene: View {
         aim()
     }
 
-    /// At what it shows, or else at the pointer.
+    /// Turns the eyes to what the pillow shows, or else to the pointer.
     private func aim() {
         let to: CGPoint = switch prop {
         case .battery: .init(x: 0, y: 1)

@@ -7,7 +7,8 @@ import AppKit
 
 /// What the user pressed lately, and whether that means they went somewhere else. Reading this needs no permission.
 enum Pressed {
-    /// Clicks, and keys like Command for switching apps.
+    /// Whether the user has clicked since `start`, or pressed or let go of a key like Command,
+    /// which is used to switch apps.
     static func since(_ start: Double) -> Bool {
         let ago = ProcessInfo.processInfo.systemUptime - start
         return [CGEventType.leftMouseDown, .rightMouseDown, .flagsChanged].contains {
@@ -45,15 +46,15 @@ enum Pressed {
         NSApp.activate()
         window.makeKey()        // without ordering, which could put it behind the active app's window
         settling = Task { [weak self] in
-            // Letting go of the Command key that opened this window with ⌘, isn't going somewhere else.
+            // If Command and a comma opened this window, letting go of Command isn't going somewhere else.
             var asked = 0, since = start, holds = self?.holdsKey() == true
             while let self, now() - start < Self.moment {
                 await pause(0.1)
                 guard !Task.isCancelled else { return }
                 if holds { (holds, since) = (holdsKey(), now()) }
                 if pressed(since) {
-                    // Yawn hears a little later than the click that another app is in front now, or that Yawn is. On a busy
-                    // Mac that takes longer. If the click was in Yawn, it stays where it is meanwhile.
+                    // macOS only tells Yawn a little after the click which app is in front now, and on a busy Mac that
+                    // takes longer. If the click was in Yawn, the window just stays where it is during this wait.
                     await pause(0.2)
                     let heard = now() + 0.8
                     while isActive(), now() < heard, !Task.isCancelled { await pause(0.1) }
@@ -92,7 +93,7 @@ enum Pressed {
         window.level = .normal
     }
 
-    /// After that, if nothing brings it to the front.
+    /// Call this once macOS has its answer. It gives the window its own level back.
     func goOn() { window.level = level }
 
     private func settle(_ start: Double) {
@@ -105,12 +106,12 @@ enum Pressed {
     }
 }
 
-/// The windows on the screen, the front one first. macOS only asks the user about screen recording when a program wants
-/// their titles or their pictures. This reads neither.
+/// A window on the screen, of any app. macOS only asks the user about screen recording when a program wants the titles
+/// or pictures of windows. This reads neither.
 struct ScreenWindow: Equatable {
     var number: Int, pid: pid_t, frame: CGRect, level: Int
 
-    /// What macOS says about each of them.
+    /// What macOS says about all windows on the screen, the front one first.
     static func list() -> [[String: Any]] {
         CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     }
@@ -158,7 +159,8 @@ struct ScreenWindow: Equatable {
     fileprivate(set) var count = 0
 }
 
-/// Around macOS's password window. Whatever of Yawn was in front before is in front again after it, however it ended.
+/// Around macOS's password window. Yawn's windows that were in front before are in front again after it, unless the user
+/// has gone to another app.
 @MainActor enum AroundPassword {
     /// Windows that were to come to the front meanwhile, for example because Yawn was opened again. Nil if macOS isn't asking.
     private static var late: [InFront]?
@@ -196,8 +198,9 @@ struct ScreenWindow: Equatable {
     private static func place(_ window: HostWindow, _ all: [ScreenWindow]) -> Int { all.firstIndex { $0.number == window.window.windowNumber } ?? .max }
 }
 
-/// Yawn only hears how it ended once its helper is installed, and the user may go on in another app before that. So this looks
-/// when the window went away, and whether there was a click after it. On a thread of its own, because Yawn may stand still.
+/// Watches when macOS's password window goes away, and whether the user clicked after that. Yawn itself only hears how it
+/// ended once its helper is installed, and by then the user may be in another app. On a thread of its own, because the
+/// main thread may stand still.
 final class PasswordWatch: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false, wasOpen = false
@@ -216,7 +219,7 @@ final class PasswordWatch: @unchecked Sendable {
         }
     }
 
-    /// False once nobody wants to know any more.
+    /// Looks once whether the password window is open. False after `stop`.
     func look() -> Bool {
         let open = isOpen()
         return lock.withLock {

@@ -14,7 +14,7 @@ import YawnCore
     var helperIsOutdated = false
     var phoneLink: URL?
     var phoneShortcut: PhoneShortcut?
-    /// What the iPhone step makes of it, one after another. The last one repeats.
+    /// What each run of the iPhone step sets `phoneShortcut` to, one after another. The last one repeats.
     var shortcuts: [PhoneShortcut] = [.open(mayReplace: false)]
     var lastPhoneAutomation: Date?
     var phoneShowsList = true
@@ -58,7 +58,7 @@ import YawnCore
     var knowsSleepIsOff = false { didSet { sleepTrouble = nil } }
     var sleepTrouble: SleepTrouble?
     private(set) var sleepTurnedOn = 0
-    /// Why it stays off.
+    /// Why sleep stays off after `turnSleepBackOn`. Nil if that works.
     var sleepEnds: SleepTrouble?
     func turnSleepBackOn() async {
         if steps[.keepAwake] != .done { await run(.keepAwake) }

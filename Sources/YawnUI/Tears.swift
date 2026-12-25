@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// The pillow's tears, drawn in its 512 box, but standing still. First they drop one by one. Then they come faster, until they are
-/// two streams into a puddle.
+/// The pillow's tears, drawn in a 512 box like the pillow's, but this one stands still. First they drop one by one.
+/// Then they come faster, until they are two streams into a puddle.
 struct Tears {
     enum Mood {
         /// One tear, a pause, and one from the other eye.
         case drip
         case pour
-        /// macOS asks for the password. For a moment nothing falls, in case the window stands still then. After that it goes on calmly.
+        /// macOS asks for the password. Tears in the air land quickly, and for a moment no new one falls, in case the
+        /// window stands still then. After that it goes on calmly.
         case hold
         case stop
     }
@@ -39,11 +40,12 @@ struct Tears {
     private static let floor = 459.0, gravity = 1500.0
     /// The streams begin this long after the tears came faster, and need as long again until they are wide.
     private static let streams = 1.7
-    /// A stream ends round, this long before its end.
+    /// The ends of a stream are round, over this part of its length.
     private static let round = 0.18
     /// Not in step, or it would look like a machine.
     private static let pauses = [1.3, 1.7, 1.1, 1.9, 1.4], sizes = [18.0, 16, 19, 17]
-    /// When they jump, how far out, how high, how big. The right side is a little later.
+    /// The drops that jump out of the puddle: when, how far out, how high and how big. On the right they come a
+    /// little later.
     private static let jumps = [(0.2, 120.0, 400.0, 13.0), (1.1, 80, 330, 10), (1.9, 130, 360, 11)], sobLength = 3.4
 
     var isDry: Bool { head == 0 && tears.isEmpty && drops.isEmpty && puddle.target == 0 && puddle.isDone(within: 0.01) }

@@ -51,21 +51,24 @@ public struct YawnKeys: Scene {
     /// Call this right before macOS asks for the password, and what it returns right after.
     public static func aroundPassword() -> () -> Void { AroundPassword.begin([setup, settings].compactMap { $0 }) }
 
-    /// Yawn has no icon in the Dock, and Command-Tab leaves it out. So if another window covers setup, the menu and opening
-    /// Yawn again bring it back. On its last page nothing is left to do.
+    /// Whether setup is open and something is left to do. On the last page, that is only so if the password is missing
+    /// or no agent is connected. Yawn has no icon in the Dock, and Command-Tab leaves it out. So if another window covers
+    /// setup, the menu and opening Yawn again bring it back.
     public static var setupIsOpen: Bool { setup != nil && flow.map(isUnfinished) ?? false }
     static func isUnfinished(_ flow: SetupFlow) -> Bool { flow.page != .finish || flow.ending != .ready }
 
-    /// `only` leaves the other agents as they are. `again` is for someone who was through setup before.
+    /// `only`: the agents to connect, while the others stay as they are. `again`: the user was through setup before
+    /// and doesn't need the welcome.
     public static func showSetup(_ controller: any YawnControlling, only: [AgentKind]? = nil, again: Bool = false) {
         showSetup(controller, phoneAgain: false, only: only, again: again)
     }
 
-    /// For the pretend version. Everybody else gets there through setup.
+    /// Only the demo uses this. Otherwise the user gets there through setup.
     public static func showLastPage(_ controller: any YawnControlling) { showSetup(controller, phoneAgain: false, lastPage: true) }
 
-    /// The last page may still be open when the user goes to Settings and sets up the iPhone there. And the iPhone's page when they
-    /// want to connect an agent again.
+    /// Whether the open setup window can't show what is wanted now, so that a new one has to replace it. The last page
+    /// is in the way if nothing is left to do there, or if the user wants to set up the iPhone from Settings. Any other
+    /// page is in the way if this setup doesn't come to the agents in `only` any more.
     static func isInTheWay(_ flow: SetupFlow?, phoneAgain: Bool, only: [AgentKind]? = nil) -> Bool {
         guard let flow else { return false }
         return flow.page == .finish ? phoneAgain || !isUnfinished(flow) : only.map { !flow.connects($0) } ?? false
@@ -102,7 +105,8 @@ public struct YawnKeys: Scene {
     /// The pillow goes to its place in the menu bar. The little pop-up comes down there and turns into the menu. With Reduce
     /// Motion only the menu opens. Without an icon to fly to, the window just closes.
     private static func flyOut(_ flow: SetupFlow, _ close: @escaping () -> Void) {
-        // On the screen setup is on: with two, macOS shows a window on only one of them, so the pillow would vanish on the way.
+        // The pillow stays on the screen that setup is on. With two screens, macOS shows a window on only one of them,
+        // so the pillow would vanish on its way to the other.
         let screen = setup?.window.screen, still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard let window = setup?.window, let icon = YawnPopUp.iconMiddle(on: screen) else { return close() }
         switch goodbye(flow.ending, still: still) {
@@ -125,7 +129,7 @@ public struct YawnKeys: Scene {
 
     static var settingsAreOpen: Bool { settings != nil }
 
-    /// Closing the last page is the same as Done.
+    /// After Yawn was removed, Settings shows a last page. Closing the window then quits Yawn, like the button "Done".
     static func settingsClosed(_ controller: any YawnControlling) { if controller.removal.isOver { controller.quit() } }
 
     public static func showSettings(_ controller: any YawnControlling) {
@@ -138,7 +142,8 @@ public struct YawnKeys: Scene {
     }
 }
 
-/// A window that is all screen, without a title bar of its own. It tells the screen when it can't be seen, so animations stop.
+/// A window that its content fills completely, also behind the title bar. It tells the content when it can't
+/// be seen, so animations stop.
 @MainActor final class HostWindow: NSObject, NSWindowDelegate {
     @MainActor @Observable final class Sight { var visible = false }
 
@@ -151,7 +156,7 @@ public struct YawnKeys: Scene {
     private let resizes: Bool
     static let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
 
-    /// A window that `resizes` only follows the size of what's inside when it opens. After that, someone else sets it.
+    /// With `resizes`, the window takes the size of its content only when it opens. After that, `BesideMover` sets it.
     init<Content: View>(title: String, resizes: Bool = false, window: NSWindow? = nil, @ViewBuilder content: (@escaping () -> Void) -> Content) {
         let window = window ?? NSWindow(contentRect: .zero, styleMask: Self.style, backing: .buffered, defer: true)
         self.window = window
@@ -177,7 +182,7 @@ public struct YawnKeys: Scene {
         }
         let host = NSHostingController(rootView: seen)
         host.sizingOptions = .preferredContentSize
-        // Once the window is up, room for the title bar would make it 28 taller than the screen inside.
+        // Once the window is up, room for the title bar would make it 28 taller than its content.
         host.safeAreaRegions = []
         window.contentViewController = host
         window.setContentSize(host.view.fittingSize)

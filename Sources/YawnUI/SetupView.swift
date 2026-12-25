@@ -83,7 +83,7 @@ struct SetupView: View {
         case .finish:
             switch flow.ending {
             case .notAllowed: return .notAllowed
-            // With only one, the page before it already shows its card without a plug.
+            // With only one agent, the picture is its card without a plug, like on the page about the agents.
             case .notConnected: return flow.present.count > 1 ? .notConnected : flow.present == [.claude] ? .agents(claude: false, codex: nil) : .agents(claude: nil, codex: false)
             case .ready: return .ready(phone: flow.phone.map { $0 == .works })
             }
@@ -263,7 +263,8 @@ struct SetupView: View {
         }
     }
 
-    /// Wake Mac had some time to get to the iPhone. Without its server, another one wouldn't help either.
+    /// Whether the button for a missing Wake Mac is the main one. At first it is a quiet one, because iCloud may just
+    /// need more time. If Yawn isn't connected to its server, it stays quiet, because another Wake Mac wouldn't help.
     private var sendsNow: Bool { flow.canSend && flow.isSlow && flow.help != PhoneTrouble.noServer.text }
 
     /// Only once a part takes long: what to press if it doesn't work.
@@ -291,7 +292,8 @@ struct SetupView: View {
         }
     }
 
-    /// The agents were skipped, or Codex still has to approve Yawn. Yawn may still notice that one works, but not always.
+    /// The user skipped the agents, or hasn't approved Yawn in Codex yet. Yawn may still notice that an agent works, but
+    /// not always.
     private var notConnected: some View {
         Screen {
             title("Yawn isn’t connected to \(flow.present.map(\.name).joined(separator: " or ")) yet")
@@ -433,7 +435,7 @@ enum PhoneWords {
         "Opening \(agents.map { RemoteStart.app($0) }.joined(separator: " or ")) will then wake your Mac too."
     }
     static let noSwitch = "No switch? It needs iOS 27. Wake Mac works without it."
-    /// The iPhone opened its list, so it has iOS 27. After another press this page shows the way there.
+    /// The iPhone opened its list, so it has iOS 27. After another tap this page shows the way there.
     static let pressAgain = "Can’t find the switch? Tap Wake Mac again."
     static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
 

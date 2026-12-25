@@ -8,7 +8,7 @@ enum Brand {
     static let blue = Color(red: 0x5c / 255.0, green: 0xc8 / 255.0, blue: 1)
 }
 
-/// Setup is a yellow day in light mode and a black night in dark mode.
+/// The colors of Yawn's windows: a yellow day in light mode and a black night in dark mode.
 struct Sky {
     let dark: Bool
     init(_ scheme: ColorScheme) { dark = scheme == .dark }
@@ -38,7 +38,7 @@ extension Font {
     static func fat(_ size: CGFloat, _ weight: Int = 900) -> Font { Font(NSFont.fat(size, weight)) }
 }
 
-/// How thick the black lines are. They lie outside their shape, except the pillow's and the pop-up's.
+/// How thick the black lines are. The pop-up draws its line twice as thick, because the fill covers the inner half.
 enum Line {
     static let box = 14.0                           // laptop, password box, agent cards
     static let phone = 13.0, plug = 12.0
@@ -75,7 +75,7 @@ private struct WithKeyboard<Style: ButtonStyle>: View {
     }
 }
 
-/// The one thing to press.
+/// A filled button, for the main choices. `QuietButton` is for the rest.
 struct FatButton: PrimitiveButtonStyle {
     var height = 50.0, side = 25.0, size = 18.0, weight = 850
     var fill: Color?, text: Color?
@@ -159,8 +159,9 @@ struct Lines: View {
     @Environment(\.textScale) private var textScale
     private let most: Double, keepsNames: Bool
 
-    /// `width` is all the room there is. `tracking` comes on top of the usual one, and `most` stops it from growing further.
-    /// `keepsNames` can make the longest line a little longer.
+    /// `width` is all the room there is. `tracking` comes on top of the usual one. `most` is how far the text may grow
+    /// with the text size in System Settings. `keepsNames` keeps names like "Claude Code" on one line if that needs no
+    /// extra line. The longest line can then get a little longer.
     init(_ text: String, _ size: Double, _ weight: Int, line: Double, tracking: Double = 0, width: Double,
          alignment: HorizontalAlignment = .leading, most: Double = 1.3, keepsNames: Bool = true) {
         self.text = text; self.size = size; self.weight = weight; self.line = line; self.tracking = tracking; self.width = width

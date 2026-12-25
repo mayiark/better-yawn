@@ -9,7 +9,7 @@ import YawnCore
     }
 }
 
-// Everything Yawn says. Short, plain, and never claiming more than has been checked.
+// Some of the texts on Yawn's screens. Short, plain, and never claiming more than has been checked.
 
 extension AgentKind {
     var name: String { self == .claude ? "Claude Code" : "Codex" }

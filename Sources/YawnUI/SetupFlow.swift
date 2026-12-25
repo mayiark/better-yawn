@@ -3,7 +3,7 @@ import Observation
 import YawnCore
 
 /// Walks through setup. It starts everything it can by itself, waits for the app's answer, and moves on when a page is
-/// done. Only the password waits for a button. Leaving a page cancels what it started.
+/// done. Some things wait for a button, for example the password. Leaving a page cancels what it started.
 @MainActor @Observable final class SetupFlow {
     enum Page: Hashable {
         case welcome, password
@@ -14,14 +14,14 @@ import YawnCore
 
     /// What the iPhone page asks for, one after the other.
     enum PhonePart: CaseIterable {
-        /// Only from Settings, if this Mac has its key already. Nothing begins before a button.
+        /// Only from Settings, if the iPhone is set up already. Nothing begins before the user presses a button.
         case again
         /// On this Mac, in Shortcuts.
         case add
         /// Instead of `add`, if macOS can't make or send Wake Mac.
         case code
         case press
-        /// If iCloud doesn't bring it to the iPhone. The user clicks it in macOS's AirDrop window.
+        /// If iCloud doesn't bring Wake Mac to the iPhone. The user clicks the iPhone in macOS's AirDrop window.
         case send
         /// Only if the iPhone doesn't open its list of automations by itself, or no longer shows it.
         case find
@@ -42,7 +42,7 @@ import YawnCore
         var patience = Duration.seconds(5)
         /// Someone who closed the window in Shortcuts, ChatGPT or Terminal can open it again after this.
         var reopen = Duration.seconds(10)
-        /// Without a press after this, the button that sends Wake Mac again gets bigger.
+        /// If no tap on Wake Mac has arrived after this, the button for a missing Wake Mac gets bigger.
         var offer = Duration.seconds(20)
         /// It can take a minute until Wake Mac is on the iPhone.
         var listen = Duration.seconds(60)
@@ -62,16 +62,16 @@ import YawnCore
     private(set) var usesCode = false
     /// How AirDrop ended in this visit, if the user needed it.
     private(set) var airDrop: PhoneSending?
-    /// The user has already opened it a second time.
+    /// The user has opened Wake Mac in Shortcuts a second time.
     private var openedAgain = false
-    /// Added again from the part after that.
+    /// The user has clicked "Add it again" at the part `press`.
     private var addedAgain = false
-    /// The iPhone opened its list of automations after the press on this page.
+    /// The iPhone opened its list of automations after the tap on this page.
     @ObservationIgnored private var showsList = false
     /// Progress stars that were earned.
     private(set) var stars: Set<Page> = []
-    /// Only the iPhone page, opened from Settings, and the password before it if that is missing. It shows the code again
-    /// and can make a new key, if there is one already.
+    /// `isPhoneAgain`: only the iPhone page, opened from Settings, and the password before it if that is missing.
+    /// `mayMakeNewKey`: the iPhone is set up already, so the page begins with the part `again` and can make a new key.
     let isPhoneAgain: Bool, mayMakeNewKey: Bool
     /// Yawn asks first. While it makes the key, the question stays.
     enum NewKey { case none, asking, wanted, made }
@@ -117,18 +117,19 @@ import YawnCore
     @ObservationIgnored private var closed = false
     /// The last problem or request that VoiceOver read out.
     @ObservationIgnored private var said: String?
-    /// The agents were already behind the user when they entered the password after all.
+    /// The user only entered the password on the last page, when the page about the agents was already over.
     @ObservationIgnored private var isLate = false
     @ObservationIgnored private var wasUpdate = false
-    /// The user went back to one page from the last one, so that comes next again.
+    /// The user went back to one page from the last one, so the last page comes next again.
     @ObservationIgnored private var cameFromEnd = false
     /// What comes after the page about sleep. Nil until that page came.
     private var afterSleep: Page?
-    /// What `controller` says about the shortcut is about this visit.
+    /// The iPhone step has begun in this visit. Before that, `controller.phoneShortcut` may be from an earlier one.
     @ObservationIgnored private var phoneBegan = false
-    /// What `controller` said about the automation before the page about it came.
+    /// `controller.lastPhoneAutomation` when the iPhone step or its part about the automation last began. If it is
+    /// different later, a new wake request came that didn't say it was a tap.
     @ObservationIgnored private var automationBefore: Date?
-    /// `controller` waits for a new press, although the iPhone step was done before.
+    /// `controller` waits for a new wake request, although the iPhone step was done before.
     @ObservationIgnored private var phoneIsOpen = false
 
     init(controller: any YawnControlling, pace: Pace = Pace(), page: Page = .welcome, phoneAgain: Bool = false, only: [AgentKind]? = nil) {
@@ -165,8 +166,8 @@ import YawnCore
     /// The old helper works, and the password is only for the new one. Once it was entered, the words stay.
     var isUpdate: Bool { looksAway || isDone(.keepAwake) ? wasUpdate : controller.oldHelperWorks }
 
-    /// `later` means it is set up, but something is in the way that Yawn can't change and that may pass.
-    /// `unsure` means its key can't be found.
+    /// `later`: the iPhone is set up but can't wake the Mac right now. `unsure`: this Mac can't find the iPhone's key
+    /// in iCloud Drive.
     enum PhoneState { case works, later, unsure, notYet }
     /// Nil if this Yawn has no iPhone step.
     var phone: PhoneState? {
@@ -205,8 +206,8 @@ import YawnCore
         return nil
     }
 
-    /// What could help, once a part takes long. Without its server, the iPhone isn't to blame for a press that didn't arrive.
-    /// The other troubles only count during sleep.
+    /// What could help, once a part takes long. If Yawn isn't connected to its server, it isn't the iPhone's fault that
+    /// no tap arrived. The other troubles only matter during sleep.
     var help: String? {
         guard isSlow, !movesOn else { return nil }
         return switch phonePart {
@@ -400,7 +401,7 @@ import YawnCore
         if part != .send { sending?.cancel() }
         phonePart = part
         if part != .add, part != .send { sentTo = nil }
-        isSlow = part == .press && airDrop == .closed       // the iPhone wasn't there, so this says why at once
+        isSlow = part == .press && airDrop == .closed       // the iPhone may not have been there, so say at once what it needs
         // VoiceOver goes to the new title by itself, and would read it twice.
         let words = [news, PhoneWords.all(part, phoneApp, present), help].compactMap { $0 }.joined(separator: ". ")
         if words != PhoneWords.long(part, phoneApp) { announce(words) }
@@ -444,7 +445,8 @@ import YawnCore
         sentTo = place
         isSlow = false
         listening?.cancel()
-        // Whoever has to sign in there first never sees the settings, and a window is closed quickly.
+        // After a while, the small window offers to open that place again. The user may have closed it, or had to sign
+        // in there first and never saw the settings.
         listening = Task { [weak self, pace] in
             try? await Task.sleep(for: pace.reopen)
             guard let self, !Task.isCancelled, sentTo == place else { return }
@@ -480,7 +482,7 @@ import YawnCore
         go(to: page)
     }
 
-    /// The window's red button too. If Yawn already does something, that is an end like any other.
+    /// Also for the window's red button. If the helper and an agent are set up by then, setup counts as finished.
     func close() {
         closed = true
         if !isPhoneAgain, page != .finish, ending == .ready { controller.finishSetup() }
@@ -495,7 +497,7 @@ import YawnCore
 
     // MARK: - Moving on
 
-    /// The helper wakes the Mac for an iPhone and turns sleep back on, so those pages only come after the password.
+    /// Waking from the iPhone and turning sleep back on need the helper, so those pages only come after the password.
     private func isNeeded(_ page: Page) -> Bool { isMissing(page) && (![.phone, .sleep].contains(page) || isDone(.keepAwake)) && !canWait(page) }
 
     private func canWait(_ page: Page) -> Bool {
@@ -533,7 +535,8 @@ import YawnCore
         goOn(to: next(after: isLate && page == .password ? .agents : page))
     }
 
-    /// The page about sleep comes first. Another app may turn it off again a little later, and then it comes once more.
+    /// If sleep is turned off, the page about that comes before `page`. Another app may turn sleep off again a little
+    /// later, and then the page about it comes once more.
     private func goOn(to page: Page) {
         guard isNeeded(.sleep) else { return go(to: page) }
         afterSleep = page
@@ -548,7 +551,7 @@ import YawnCore
         if page == .finish { controller.finishSetup() }
         if page == .phone {
             (usesCode, phoneBegan, openedAgain, addedAgain, showsList, airDrop) = (false, false, false, false, false, nil)
-            // Added in an earlier visit, only the press is missing.
+            // Added in an earlier visit, only the first tap is missing.
             if mayMakeNewKey { phonePart = .again } else { show(controller.phoneShortcut == .added && !isDone(.phone) ? .press : .add) }
         }
         run()
@@ -651,7 +654,7 @@ import YawnCore
         if controller.removal.isOver { return end() }     // Yawn was removed from Settings, and has its last page there
         guard !movesOn, asking == nil else { return }
         if page == .agents, !begun.isEmpty { connect() }       // one may turn up while another waits for its approval
-        if page == .agents, searches, request != nil {      // it is there and needs approval, but the user is still where they got it
+        if page == .agents, searches, request != nil {      // an agent is installed now and needs approval, and the user may still be in the browser
             searches = false
             sentTo = nil
             cameBack()
@@ -664,7 +667,7 @@ import YawnCore
         case .agents where agentsAreDone: finish("Connected.", after: pace.look)
         case .phone where controller.steps[.phone] == .notNeeded: leave()
         case .phone where phonePart == .find || phonePart == .automate:
-            if controller.lastPhoneAutomation != automationBefore { finish(PhoneWords.works) }     // pressing the button again isn't enough
+            if controller.lastPhoneAutomation != automationBefore { finish(PhoneWords.works) }     // another tap only counts if Wake Mac came with the code
             else if showsList, !controller.phoneShowsList { showsList = false; show(.find) }       // there is a pop-up now instead of the list
         case .phone where isDone(.phone) && phonePart != .again && controller.phoneShowsList && !saidNothing: showSwitch()
         case .phone where isDone(.phone) && (phonePart != .again || newKey == .wanted): finish(works)
@@ -693,11 +696,12 @@ import YawnCore
 
     private var isOpenInShortcuts: Bool { if case .open = controller.phoneShortcut { true } else { false } }
 
-    /// The first press on this page didn't say that it was one. Unless it is the Wake Mac that comes with the code, that means
-    /// that the iPhone is older than iOS 27 and has no such automation, or that the automation is on already.
+    /// The first wake request on this page didn't say that it was a tap. The Wake Mac that comes with the code never
+    /// says so. With the one that Yawn makes, the iPhone is older than iOS 27 and has no such automation, or the
+    /// automation is on already.
     private var saidNothing: Bool { controller.lastPhoneAutomation != automationBefore }
 
-    /// The star is the answer to the press, and what to do on the iPhone comes at the same moment.
+    /// The star is the answer to the tap, and what to do on the iPhone comes at the same moment.
     private func showSwitch() {
         stars.insert(.phone)
         cameBack()

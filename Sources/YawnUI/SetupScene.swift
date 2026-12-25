@@ -17,7 +17,7 @@ enum SetupPicture: Hashable {
     case addShortcut
     /// What to tap on the iPhone.
     case press, send, find, automation, automated
-    /// The iPhone button belongs to another Mac.
+    /// Wake Mac on the iPhone belongs to another Mac, or to an earlier setup of this one.
     case phoneTaken
     /// Yawn may keep the Mac awake, but no agent is connected.
     case notConnected
@@ -27,7 +27,7 @@ enum SetupPicture: Hashable {
     var isReady: Bool { if case .ready = self { true } else { false } }
     /// The iPhone has just reached the Mac.
     var isAnswer: Bool { self == .phoneDone || self == .automated }
-    /// There is an iPhone in it that can be pressed.
+    /// There is an iPhone in the picture, and a star can fly from it to the Mac.
     fileprivate var hasPhone: Bool { self == .phone || bigPhone != nil }
     fileprivate var bigPhone: BigPhone.Screen? {
         switch self {
@@ -180,7 +180,7 @@ struct SetupScene: View {
     @ObservationIgnored private let usual: [Spring]
     @ObservationIgnored private var clock = Later()
     @ObservationIgnored private var last: Date?
-    /// Slower while it's asleep, and it goes on from where it is.
+    /// How far the breathing is. It adds up, so the pillow doesn't jump when it falls asleep and breathes more slowly.
     @ObservationIgnored private var breathing = 0.0
     @ObservationIgnored private var blink = Blink(every: 4.3, from: 1)
     /// When things last happened.
@@ -478,7 +478,7 @@ struct SetupScene: View {
             pillow.starTurn += since * 72
         }
         pillow.draw(in: c)
-        // Yawn looks over it.
+        // The laptop is drawn over the pillow, so Yawn looks over its lid.
         if self[.laptop] < 770 {
             Laptop(x: self[.laptopX], y: self[.laptop], open: self[.lid]).draw(in: c, code: link == nil && scene == .phone ? nil : code, codeScale: self[.code])
             if self[.shortcut] > 0.02 { AddSheet.draw(in: c.at(self[.laptopX], self[.laptop] - 143, scale: self[.shortcut])) }
@@ -674,14 +674,14 @@ struct BigPhone {
     var screen: Screen, old: Screen
     /// 0 while the old screen is still there, 1 once the new one is.
     var arrived = 1.0
-    /// How big the star is while it's being pressed, or the switch when a star leaves it.
+    /// How big the Wake Mac tile or the switch is, usually 1. It shrinks for a moment when a star leaves it.
     var pressed = 1.0
     /// The switch of the automation, from 0 to 1.
     var isOn = 1.0
 
     static let x = 632.0, turn = 3.0
 
-    /// Where the thing that wakes the Mac is on it, in the window.
+    /// Where a star leaves this screen, as a place in the window.
     static func star(on screen: Screen) -> CGPoint {
         switch screen {
         case .press: .init(x: x + 5, y: 144)
@@ -779,7 +779,7 @@ private extension GraphicsContext {
         fill(Path(roundedRect: .init(x: -width / 2, y: y - 17, width: width, height: 34), cornerRadius: 14), with: .color(.black.opacity(0.12)))
     }
 
-    /// What comes first, second and third.
+    /// Shows which tap comes first and which second.
     func badge(_ number: Int, _ x: Double, _ y: Double) {
         let c = at(x, y)
         c.fill(.circle(0, 0, 17), with: .color(.white))

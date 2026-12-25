@@ -76,7 +76,8 @@ enum Beside {
     private var last = 0.0
     private var springs: [Spring] = []
     private var before: NSWindow.CollectionBehavior = []
-    /// For tests, where nothing is on the screen and so no clock ticks.
+    /// With Reduce Motion, the window jumps to its place. In tests too, because their window isn't on the screen and so
+    /// no clock ticks for it.
     var isCalm = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(_ host: HostWindow, _ flow: SetupFlow) {
@@ -204,7 +205,7 @@ enum Beside {
             if let put { host.window.setFrame(put, display: true) }
             return
         }
-        // Its size may swing too, but never below the smaller one.
+        // Its size may swing too, but never below that of the small window.
         let size = CGSize(width: max(springs[2].x, min(put.width, self.size.width)), height: max(springs[3].x, min(put.height, self.size.height)))
         host.window.setFrame(.init(origin: .init(x: springs[0].x, y: springs[1].x), size: size), display: true)
     }
@@ -296,7 +297,7 @@ struct SmallSetup: View {
         }
     }
 
-    /// The right half of setup's own picture. The words need the room more if there are many.
+    /// The right half of setup's own picture. Nil for steps with more words, because those need the room.
     private var picture: (SetupPicture, part: CGRect)? {
         switch flow.sentTo {
         case .shortcuts, nil: (.addShortcut, .init(x: 352, y: 0, width: 388, height: 506))        // room between the laptop and the button
@@ -320,7 +321,7 @@ struct SmallSetup: View {
     }
 }
 
-/// The names to look for stand out by their weight.
+/// What the user has to look for in the settings of an agent's app. The names there are in heavier type.
 struct FindSetting: View {
     let setting: RemoteStart.Setting, width: Double
 

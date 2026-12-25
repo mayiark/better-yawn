@@ -45,7 +45,8 @@ struct Blink {
     let every: Double
     /// The first 0.2 seconds of each round shut and open the eyes.
     private var time: Double
-    /// It was awake when this one began. None begins in the middle.
+    /// Whether this round has a blink. It has none if the pillow was asleep when the round began,
+    /// so no blink starts halfway.
     private var isOn = false
 
     init(every: Double, from time: Double = 0) { self.every = every; self.time = time }

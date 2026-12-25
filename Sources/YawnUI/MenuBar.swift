@@ -27,7 +27,7 @@ import YawnCore
         return .init(x: place.x, y: place.y + frame.height / 2)
     }
 
-    /// At the end of setup, nobody clicked the icon.
+    /// For the end of setup, where the menu opens without a click on the icon.
     static func openMenu() { hanger.openMenu(byItself: true) }
 
     /// Someone who is already typing in another app must not lose the next letters to a menu that opens by itself. A click
@@ -95,8 +95,10 @@ extension NSScreen {
 }
 
 extension PopUpKeeper {
-    /// Shows the pop-up or takes it away, or says why it can't be there now. While macOS asks for the password, `isAsking`.
-    /// `menu` is the title of the open menu, and `waiting` the one it has if an agent waits. `show` is false if there is no screen.
+    /// Shows the pop-up or takes it away. If it can't be shown now, this may put it off, or close it because the
+    /// open menu says the same. `isAsking`: macOS asks for the password, is about to, or has just done so. `menu`:
+    /// the title of the open menu, or nil. `waiting`: the title the menu has while an agent waits. `show` returns
+    /// false if there is no screen.
     func follow(isAsking: Bool, menu: String?, waiting: String?, show: (PopUp) -> Bool, hide: () -> Void) {
         if isAsking {
             if case .yawn = popUp { putOff() }      // macOS's window may stay open for long
@@ -166,7 +168,8 @@ extension PopUpKeeper {
     private var closedAt = 0.0
     /// When the icon opened the menu. Nil if it opened by itself.
     private var openedAt: Double?
-    /// Keeps the menu open while late news comes in.
+    /// Keeps the menu from closing right after it was opened, if macOS reports only then that another app came to the
+    /// front. See `outsideChanged`.
     private var holding: Task<Void, Never>?
     enum Keyboard { case menu, window, elsewhere }
     /// Who has the keyboard: the menu, another window of Yawn, or another app. Tests have their own.
@@ -197,7 +200,8 @@ extension PopUpKeeper {
         followPopUp()
     }
 
-    /// It takes a while to hear the pop-up and to get to its buttons, so it stays until it is closed or answered.
+    /// With VoiceOver, it takes a while to hear the pop-up and to get to its buttons. So then it stays
+    /// until it is closed or answered.
     private func voiceOverChanged() {
         stage.staysOpen = NSWorkspace.shared.isVoiceOverEnabled
         keeper?.staysOpen(stage.staysOpen)
@@ -246,7 +250,7 @@ extension PopUpKeeper {
         sayHowItEnded(controller)
     }
 
-    /// Everyone else sees it in the pillow's face and in the icon. An open setup says it itself.
+    /// For VoiceOver. Everyone else sees it in the pillow's face and in the icon. An open setup says it itself.
     private func sayHowItEnded(_ controller: any YawnControlling) {
         guard !YawnWindows.setupIsOpen else { return }
         switch controller.steps[.keepAwake] {
@@ -271,7 +275,8 @@ extension PopUpKeeper {
     private func iconPressed() {
         let event = NSApp.currentEvent, isClick = event?.type == .leftMouseDown || event?.type == .rightMouseDown
         if stage.isMenu { return closeMenu() }
-        // The click that took the keyboard away has already closed it. It must not open it again.
+        // This same click may already have closed the menu, by taking the keyboard away from it. Then it
+        // must not open the menu again.
         if isClick, let event, event.timestamp <= closedAt, ProcessInfo.processInfo.systemUptime - closedAt < 0.3 { return }
         openMenu(on: isClick ? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } : nil, fromIcon: true)
     }
@@ -308,7 +313,8 @@ extension PopUpKeeper {
         holding = nil
         guard let panel else { return }
         panel.isMenu = false
-        // Only a window that goes away gives the keyboard back. It comes right back without it, to leave with its motion.
+        // Only a window that goes away gives the keyboard back. So the menu's window goes and comes right back without
+        // it, and the animation can go on.
         panel.orderOut(nil)
         panel.orderFrontRegardless()
     }
@@ -450,7 +456,8 @@ extension PopUpKeeper {
         return result
     }
 
-    /// The pillow in the window looks away, so whatever hangs here goes, and is gone before macOS asks.
+    /// The pillow in Yawn's window looks away, and there should be only one. So a pop-up or menu under the icon closes,
+    /// and is gone before macOS asks.
     private func makeRoom(_ time: Duration) async {
         keeper?.close()
         if stage.isMenu { letGo() }
@@ -529,7 +536,7 @@ extension PopUpKeeper {
         guard let frame = panel?.frame else { return }
         let mouse = NSEvent.mouseLocation, point = CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
         stage.tick(time, mouse: point)
-        guard let panel else { return }     // that was its last moment
+        guard let panel else { return }     // `stage.tick` may have taken it down
         // Around the shape the window is empty, and clicks belong to what is behind it.
         let ignores = !stage.takesClick(at: point)
         if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }

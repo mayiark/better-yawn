@@ -4,7 +4,7 @@ import YawnCore
 // goes to sleep. It may be meant that way, so Yawn asks once, and changes nothing by itself.
 
 extension MenuWords {
-    /// The pop-up says it without a full stop, like everything there.
+    /// The pop-up shows it like this, without a full stop.
     static let sleepStaysOff = "Sleep is turned off on this Mac, so it stays awake"
 
     static func sleepIsOff(_ trouble: SleepTrouble?) -> MenuWords {
@@ -18,14 +18,16 @@ extension MenuWords {
 }
 
 extension YawnControlling {
-    /// Problems, a missing password and what Yawn does itself come first. An old helper only means that the button needs the
-    /// password. That the closed Mac didn't go to sleep is no other problem, but what comes of it.
+    /// Whether the menu should say that sleep is turned off. Problems, a missing password and Yawn holding the Mac
+    /// awake come first. An outdated helper doesn't: then the button just needs the password. That the closed Mac
+    /// didn't go to sleep isn't a problem of its own here, because sleep being off explains it.
     var sleepIsOffNow: Bool {
         guard !needsPassword || oldHelperWorks && passwordProblem == nil, status.isFineBesidesSleep, case .allowSleep = status.decision else { return false }
         return sleepIsOffElsewhere
     }
 
-    /// The user hasn't said yet whether it should be like that, or just tried to change it.
+    /// The user hasn't said yet whether sleep should stay off, or has just tried to turn it back on and it didn't work.
+    /// An agent's open question comes first.
     var asksAboutSleep: Bool { sleepIsOffNow && status.questions.isEmpty && (!knowsSleepIsOff || sleepTrouble != nil) }
 
     /// Nil if the usual words are true.

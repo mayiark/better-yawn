@@ -1,6 +1,7 @@
 import SwiftUI
 
-// Everything of Yawn's look that more than one screen draws. Everything of the pillow is drawn in a 512 by 512 box. Never draw a mouth: an open one looks like crying.
+// The pillow, which is Yawn's character, and other drawings. All parts of the pillow are drawn in a 512 by 512 box.
+// Never give it a mouth: an open one looks like crying.
 
 enum Shapes {
     static let box = 512.0
@@ -90,7 +91,8 @@ extension Path {
     }
 }
 
-/// Yawn's character, the only drawing of it. Eyes open: the Mac is held awake. Closed: it can sleep. One open: it needs you.
+/// Yawn's character, as Yawn's windows, menu and pop-up show it. `MenuBarArt` draws the icon in the menu bar. Eyes
+/// open: the Mac is held awake. Closed: it can sleep. One open: something needs the user.
 struct Pillow {
     /// Middle and size of the 512 box it is drawn in.
     var x = 0.0, y = 0.0, size = 100.0
@@ -108,7 +110,7 @@ struct Pillow {
     /// The bigger eyes it cries with, from 0 to 1. The tears themselves are `Tears`.
     var cry = 0.0
 
-    /// From the drawing to where it is.
+    /// Turns points in the 512 box into points on the canvas.
     var placement: CGAffineTransform {
         let scale = size / Shapes.box, ground = 433.0
         let stands = CGAffineTransform(translationX: x, y: y + size * (ground - Shapes.box / 2) / Shapes.box)
@@ -127,7 +129,7 @@ struct Pillow {
 
     private var eyeScale: Double { 1 + 0.19 * cry * (1 - away) }
 
-    /// From a squeezed eye to the drawing.
+    /// Turns points of an eye, open or squeezed, into points in the 512 box.
     func eyePlacement(isLeft: Bool) -> CGAffineTransform {
         let place = eye(isLeft: isLeft), wide = 1 - away * (isLeft ? 0.04 : 0.34)
         return CGAffineTransform(translationX: place.x, y: place.y).rotated(by: -7 * .pi / 180)
@@ -166,7 +168,8 @@ struct Pillow {
 }
 
 extension GraphicsContext {
-    /// A star around (0, 0). `line` is how thick its black line is, behind it or on top.
+    /// A star around (0, 0). `line` is how thick its outline is. With `onTop`, all of the outline can be seen,
+    /// otherwise only the half outside the star.
     func drawStar(size: Double, turn: Double = 0, fill: Color?, line: Double, ink: Color = .black, onTop: Bool = false) {
         guard size > 0.01 else { return }
         var c = self

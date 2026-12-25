@@ -12,7 +12,8 @@ struct StarShape: Shape {
     }
 }
 
-/// A thick black line around whatever has the keyboard, outside its own line.
+/// A thick line around the control that has the keyboard, outside the control's own black line. White in dark
+/// mode, black in light mode.
 private struct FocusLine: ViewModifier {
     let focused: Bool
     @Environment(\.colorScheme) private var scheme
@@ -149,7 +150,7 @@ struct LineField: View {
     let submit: () -> Void
     @Environment(\.textScale) private var u
     @FocusState private var focused: Bool
-    /// Without `startsHere`, or the window would open with the keyboard in here.
+    /// Without `startsHere`, the field is disabled for a moment, or the window would open with the keyboard in it.
     @State private var isReady = false
 
     var body: some View {
