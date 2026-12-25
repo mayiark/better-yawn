@@ -39,6 +39,9 @@ struct SessionTracker {
     /// closed since.
     private typealias Owner = (started: TimeInterval, session: String, left: Bool)
     private var owners: [pid_t: Owner] = [:]
+    /// All `AgentEvent.left` of each Claude Code, by when it started. Kept here because the events of a subagent are deleted when it
+    /// stops, which may be before its program is a second old and shows up.
+    private var leaving: [TimeInterval: Set<[TimeInterval]>] = [:]
     /// For each process, by its start time: when its newest event came, and from which session, even if that has ended since.
     private var latest: [TimeInterval: (awake: TimeInterval, session: String)] = [:]
     /// The commands that counted at the last look, by session. One that was given up on is no longer in here.
@@ -50,6 +53,8 @@ struct SessionTracker {
 
     /// `hooked` are the agents whose hooks can be relied on. The events of others are ignored.
     mutating func sessions(events: [AgentEvent], processes: [AgentProcess], hooked: Set<AgentKind>, clock: Clock) -> [AgentSession] {
+        let usable = events.filter { hooked.contains($0.agent) && $0.boot == clock.boot }
+        let processes = adopt(processes, usable)
         measure(processes, clock)
         struct Live {
             var session: AgentSession, events: [AgentEvent], last: AgentEvent, state: State, process: AgentProcess?
@@ -59,7 +64,6 @@ struct SessionTracker {
         }
         let late: Set = ["ModelRequestDone", "ReviewRequestDone", "CompactionDone", "SubagentStop", "RequestReminder", "OpenQuestion"]
         var live: [Live] = [], finished: [AgentSession] = [], covered: Set<pid_t> = [], left: [(session: AgentSession, last: AgentEvent, process: AgentProcess)] = []
-        let usable = events.filter { hooked.contains($0.agent) && $0.boot == clock.boot }
         for (id, group) in Dictionary(grouping: usable, by: { "\($0.agent.rawValue)-\($0.session)" }) {
             let sorted = group.sorted { $0.awake < $1.awake }
             guard let last = sorted.last else { continue }
@@ -148,7 +152,7 @@ struct SessionTracker {
         }
         for item in live {
             var session = item.session, silent = clock.age(of: item.last.moment), last = item.last.moment
-            var running: Int?
+            var running: Int?, later = 0
             // The user's own Stop hooks start just before Yawn's, and one may run all the tests for minutes. So commands from the
             // last second before the reply count as started after it.
             let afterReply = (item.state.reply ?? 1) - 1
@@ -157,13 +161,15 @@ struct SessionTracker {
                 let others = live.filter { $0.process?.pid == process.pid }, since = others.filter { !$0.state.over }.map(\.asked).min()
                 let commands = worthwhile(process, silent: silent, unfinishedSince: since, shared: others.count > 1)
                 running = commands.count
-                counting[session.id] = item.state.shells == 0 ? commands.filter { $0.started > afterReply } : commands
+                later = commands.count { $0.started > afterReply || $0.isDetached }
+                counting[session.id] = item.state.shells == 0 ? commands.filter { $0.started > afterReply || $0.isDetached } : commands
                 noteEnds(of: process, session.id, item.state, item.asked, clock)
             }
             if let shells = item.state.shells {     // Claude Code knows which child processes are commands
                 // But it counted them when a turn or a subagent ended. Another Stop hook, or `/goal`, can send the chat back to
-                // work after a reply without a new prompt, so commands that started since the reply are added.
-                let later = item.process?.commands.count { $0.started > afterReply } ?? 0
+                // work after a reply without a new prompt, so commands that started since the reply are added. It never counts
+                // detached ones. Those that aren't worth staying awake for aren't in `later`, or another child process that is no
+                // command would count in their place.
                 // Without a known process, nothing shows whether they still do anything. Then they count for 3 hours.
                 running = min(shells + later, running ?? (silent < 3 * 3600 ? shells : 0))
             }
@@ -278,7 +284,8 @@ struct SessionTracker {
         /// counts as approved, unless another subagent may have started it. One that has finished a step since the command
         /// started didn't. The chat itself only counts if it went on after the question.
         func isApproved(by command: AgentProcess.Command) -> Bool {
-            guard let (by, asked) = question, command.started > asked.awake else { return false }
+            // A detached command goes on after the step that started it, so it may well be another subagent's.
+            guard !command.isDetached, let (by, asked) = question, command.started > asked.awake else { return false }
             return steps.allSatisfy { $0.key == by || $0.value > command.started || $0.key == "" && $0.value < asked.awake }
         }
     }
@@ -461,6 +468,21 @@ struct SessionTracker {
         if isEnough { unheard.insert(agent) } else { unheard.remove(agent) }
     }
 
+    /// Leaves each detached command only with the Claude Code that ran a command with `&` when it started.
+    private mutating func adopt(_ processes: [AgentProcess], _ events: [AgentEvent]) -> [AgentProcess] {
+        leaving = leaving.filter { started, _ in processes.contains { $0.started == started } }
+        for event in events {
+            guard let left = event.left, let process = processes.first(where: event.isFrom) else { continue }
+            leaving[process.started, default: []].formUnion(left.filter { $0.count == 2 })
+        }
+        return processes.map { process in
+            var process = process
+            let times = leaving[process.started] ?? []
+            process.commands.removeAll { command in command.isDetached && !times.contains { $0[0] <= command.started && command.started <= $0[1] } }
+            return process
+        }
+    }
+
     /// The commands worth staying awake for. `silent` is how long ago the session's last event was. If a turn isn't over,
     /// `unfinishedSince` is when it had its last event that commands can follow from. If several sessions share the process
     /// (`shared`), nobody knows for sure whose command it is.
@@ -469,7 +491,7 @@ struct SessionTracker {
             let lastOutput = outputs[command.pid].map { now - $0.seen } ?? 0
             let quiet = min(quietTime(command.pid, busyCommand), lastOutput)
             // The command started after that event, so the agent is waiting for it. One that is quiet for 3 hours hangs.
-            if let unfinishedSince, command.started > unfinishedSince, !(shared && command.listens) { return quiet < 3 * 3600 }
+            if let unfinishedSince, command.started > unfinishedSince, !command.isDetached, !(shared && command.listens) { return quiet < 3 * 3600 }
             // The others were most likely left running in the background. A server that takes little CPU for 5 minutes is one
             // that nobody uses.
             if command.listens, quietTime(command.pid, busyServer) >= 300 { return false }

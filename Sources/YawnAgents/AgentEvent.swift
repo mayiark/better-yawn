@@ -78,6 +78,9 @@ struct AgentEvent: Codable, Equatable {
     var runs: [TimeInterval]?
     /// The end of a used-up limit that ended the turn. Claude Code goes on after it.
     var limitEnds: TimeInterval?
+    /// When commands ran that may have left a program running, for example with `nohup … &`: from when to when, in seconds
+    /// awake. Only for Claude Code.
+    var left: [[TimeInterval]]?
 
     /// Only when a session ends. `byHand` is true if the user ended it, and for most sessions that did nothing at all. But it is
     /// false after `/exit` in the middle of a turn, because that looks the same as `/background`, after which Claude Code goes on.

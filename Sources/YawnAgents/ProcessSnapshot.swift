@@ -18,6 +18,9 @@ struct AgentProcess: Equatable {
         var steps: UInt64 = 0
         /// Whether one of them has a TCP connection, so it may be sending or receiving something.
         var isConnected = false
+        /// Whether its shell is gone, as after `nohup … &`. macOS doesn't keep who started such a program, so it is listed with every
+        /// Claude Code that may have, see `SessionTracker.adopt`.
+        var isDetached = false
     }
     var agent: AgentKind
     var pid: pid_t, parent: pid_t = 0
@@ -62,6 +65,14 @@ enum ProcessSnapshot {
             }
         }
         let known = Set(agents.map(\.pid)), now = Clock.read().now.awake
+        /// A command with everything it started.
+        func command(_ pid: pid_t, _ started: TimeInterval, isDetached: Bool = false) -> AgentProcess.Command {
+            var family = [pid], next = 0
+            while next < family.count { family += children[family[next]] ?? []; next += 1 }
+            return .init(pid: pid, started: started, cpu: family.reduce(0) { $0 + cpu(of: $1, withEnded: true) },
+                         listens: family.contains(where: listens), output: family.compactMap(output).max(),
+                         steps: family.reduce(0) { $0 &+ steps(of: $1) }, isConnected: family.contains(where: isConnected), isDetached: isDetached)
+        }
         for i in agents.indices {
             for child in children[agents[i].pid] ?? [] {
                 // Both agents start each command in a process session of its own (`setsid`). MCP servers and helpers stay in the
@@ -69,14 +80,28 @@ enum ProcessSnapshot {
                 guard getsid(child) == child, !known.contains(child), let started = started(child), now - started > 1,
                       // Claude Code keeps Git's file watcher running, which looks just like a command.
                       !hasArgument("fsmonitor--daemon", child) else { continue }
-                var family = [child], next = 0
-                while next < family.count { family += children[family[next]] ?? []; next += 1 }
-                agents[i].commands.append(.init(pid: child, started: started, cpu: family.reduce(0) { $0 + cpu(of: $1, withEnded: true) },
-                                                listens: family.contains(where: listens), output: family.compactMap(output).max(),
-                                                steps: family.reduce(0) { $0 &+ steps(of: $1) }, isConnected: family.contains(where: isConnected)))
+                agents[i].commands.append(command(child, started))
             }
         }
+        // Codex ends such programs together with their shell, so this is only for Claude Code.
+        let all = Set(pids.prefix(Int(max(0, count)))), claudes = agents.indices.filter { agents[$0].agent == .claude && agents[$0].role == .worker }
+        for child in claudes.isEmpty ? [] : children[1] ?? [] {
+            guard isDetached(child, living: all), !known.contains(child), let started = started(child), now - started > 1,
+                  !hasArgument("fsmonitor--daemon", child) else { continue }
+            let possible = claudes.filter { Self.started(agents[$0].pid) ?? .infinity < started }
+            guard !possible.isEmpty else { continue }
+            let command = command(child, started, isDetached: true)
+            for i in possible { agents[i].commands.append(command) }
+        }
         return agents
+    }
+
+    /// For a program whose parent is launchd. One that a shell started with `&` goes on when the shell ends, and stays in the shell's
+    /// process session. `living` are all processes. macOS doesn't use a session's number for another process while the session
+    /// has any.
+    static func isDetached(_ pid: pid_t, living: Set<pid_t>) -> Bool {
+        let session = getsid(pid)
+        return session > 1 && session != pid && !living.contains(session)
     }
 
     /// Which agent the program at this path is, if any. YawnHook has the same test, so change both.

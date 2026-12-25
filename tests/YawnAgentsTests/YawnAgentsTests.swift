@@ -97,8 +97,8 @@ private func process(_ agent: AgentKind, pid: pid_t = 1, parent: pid_t = 0, star
 }
 
 /// Started before everything else, unless said otherwise.
-private func command(_ pid: pid_t = 50, started: Double = 0, cpu: Double = 0, listens: Bool = false, output: Double? = nil, steps: UInt64 = 0, isConnected: Bool = false) -> AgentProcess.Command {
-    .init(pid: pid, started: started, cpu: cpu, listens: listens, output: output, steps: steps, isConnected: isConnected)
+private func command(_ pid: pid_t = 50, started: Double = 0, cpu: Double = 0, listens: Bool = false, output: Double? = nil, steps: UInt64 = 0, isConnected: Bool = false, isDetached: Bool = false) -> AgentProcess.Command {
+    .init(pid: pid, started: started, cpu: cpu, listens: listens, output: output, steps: steps, isConnected: isConnected, isDetached: isDetached)
 }
 
 extension SessionTracker {
@@ -348,6 +348,69 @@ extension SessionTracker {
         #expect(after(3700, cpu: 0, listens: false) == .allowSleep(.agentsDone))   // `tail -f`
     }
 
+    /// `nohup python train.py &`: Claude Code answers at once and says that nothing runs in the background.
+    @Test func aProgramStartedWithNohupKeepsTheMacAwake() {
+        var step = event("PostToolBatch", 4)
+        step.left = [[start.awake - 20, start.awake + 1]]
+        let turn = [event("UserPromptSubmit", 20), step, event("Stop", 0, shells: 0, tasks: 0)]
+        func after(_ seconds: Double, startedAgo: Double = 5, until end: Double = .infinity, cpu: Double = 0.5, listens: Bool = false, events: [AgentEvent]? = nil) -> Decision {
+            var tracker = SessionTracker()
+            let sessions = tracker.watch(events ?? turn, for: seconds) {
+                [process(.claude, commands: $0 < end ? [command(started: start.awake - startedAgo, cpu: $0 * cpu, listens: listens, isDetached: true)] : [])]
+            }
+            return decision(sessions, after: seconds)
+        }
+        #expect(after(7000) == .hold(.agentsWorking))
+        #expect(after(7000, startedAgo: 60) == .allowSleep(.agentsDone), "it started before that command")
+        #expect(after(7000, events: [turn[0], event("PostToolBatch", 4), turn[2]]) == .allowSleep(.agentsDone), "no command had a `&`, so it isn't Claude Code's")
+        #expect(after(200, cpu: 0, listens: true) == .hold(.agentsWorking))
+        #expect(after(700, cpu: 0, listens: true) == .allowSleep(.agentsDone), "a dev server that nobody uses")
+        #expect(after(3500, cpu: 0) == .hold(.agentsWorking))
+        #expect(after(3700, cpu: 0) == .allowSleep(.agentsDone), "it does nothing")
+        #expect(after(1100, until: 1000) != .allowSleep(.agentsDone), "the grace period begins when it ends")
+        #expect(after(1500, until: 1000) == .allowSleep(.agentsDone))
+        var early = event("PostToolBatch", 7)       // the program started after it, as one in Claude Code's own background can
+        early.left = step.left
+        #expect(after(4000, cpu: 0, listens: true, events: [turn[0], early]) == .allowSleep(.agentsDone), "an unfinished turn doesn't wait for it")
+    }
+
+    /// Claude Code says that no command runs, but it has another busy child process. A server that nobody uses must not make that one count.
+    @Test func anIdleServerStartedWithNohupLetsNothingElseCount() {
+        var step = event("PostToolBatch", 4)
+        step.left = [[start.awake - 20, start.awake + 1]]
+        var tracker = SessionTracker()
+        let sessions = tracker.watch([event("UserPromptSubmit", 20), step, event("Stop", 0, shells: 0, tasks: 0)], for: 700) {
+            [process(.claude, commands: [command(60, cpu: $0 * 0.5), command(started: start.awake - 5, listens: true, isDetached: true)])]
+        }
+        #expect(decision(sessions, after: 700) == .allowSleep(.agentsDone))
+    }
+
+    /// Most of them are started by subagents, whose events are deleted when they stop. And only the Claude Code that ran the command counts.
+    @Test(arguments: [1, 2]) func aProgramStartedWithNohupStaysWithItsClaudeCode(pid: pid_t) {
+        var tracker = SessionTracker(), step = event("PostToolBatch", 4, session: pid == 1 ? "a" : "b", pid: pid)
+        step.by = "one"; step.left = [[start.awake - 20, start.awake + 1]]
+        let begun = [event("UserPromptSubmit", 20, session: "a"), event("UserPromptSubmit", 20, session: "b", pid: 2)]
+        let done = [event("Stop", 0, session: "a", shells: 0, tasks: 0), event("Stop", 0, session: "b", pid: 2, shells: 0, tasks: 0)]
+        /// The program isn't there yet at the first look, because it is less than a second old.
+        func look(_ events: [AgentEvent], from: Double) -> [Int] {
+            tracker.watch(events, from: from, for: 4) { seconds in
+                [1, 2].map { process(.claude, pid: $0, commands: seconds < 5 ? [] : [command(started: start.awake - 5, isDetached: true)]) }
+            }.map(\.runningCommands)
+        }
+        _ = look(begun + [step], from: 0)
+        #expect(look(begun + done, from: 6) == (pid == 1 ? [1, 0] : [0, 1]))
+    }
+
+    /// Claude asks something while a subagent starts a program with `nohup`. That program isn't what the user was asked about.
+    @Test func aProgramStartedWithNohupAnswersNoQuestion() {
+        var step = event("PostToolBatch", 2)
+        step.by = "one"; step.left = [[start.awake - 8, start.awake + 3]]
+        let events = [event("UserPromptSubmit", 60), event("PermissionRequest", 10), step]
+        var tracker = SessionTracker()
+        let sessions = tracker.watch(events, for: 4) { _ in [process(.claude, commands: [command(started: start.awake - 5, isDetached: true)])] }
+        #expect(sessions.map { $0.question != nil } == [true])
+    }
+
     /// Neither what it takes of the processor nor that it reads and writes nothing ends that sooner. The second is a subagent whose chat is done.
     @Test(arguments: AgentKind.allCases, [false, true]) func aCommandThatAnAgentWaitsForKeepsItsHours(agent: AgentKind, bySubagent: Bool) {
         var step = event("PostToolBatch", 0, agent); step.by = "one"
@@ -400,6 +463,35 @@ extension SessionTracker {
         #expect(ProcessSnapshot.agent(at: "/x/node_modules/@anthropic-ai/claude-code/bin/claude.exe") == .claude)
         #expect(ProcessSnapshot.agent(at: "/nix/store/x-claude-code-2.1.340/bin/.claude-wrapped") == .claude)
         #expect(ProcessSnapshot.agent(at: "/nix/store/x-codex-0.179.0/bin/.codex-wrapped") == .codex)
+    }
+
+    /// Claude Code starts a shell in a process session of its own. Here Perl does that, in a child, because Swift's `Process` starts
+    /// Perl as the leader of a process group, and then macOS refuses `setsid`.
+    @Test(arguments: [("setsid; system('/bin/sleep 60 >/dev/null 2>&1 & echo $!')", true),              // `nohup … &`
+                      ("setsid; $| = 1; print $$; exec '/bin/sleep', 60", false)])                      // the shell itself, or a service
+    func noticesAProgramWhoseShellIsGone(script: String, isDetached: Bool) throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-left-\(UUID())"), claude = Process()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        claude.executableURL = folder.appending(path: "claude"); claude.standardInput = Pipe()
+        try FileManager.default.copyItem(at: HookTests.hook, to: claude.executableURL!)     // any program will do
+        try claude.run()
+        kill(claude.processIdentifier, SIGSTOP)                                             // or it would end after 2 seconds
+        let perl = Process(), out = Pipe()
+        perl.executableURL = URL(filePath: "/usr/bin/perl"); perl.arguments = ["-MPOSIX", "-e", "if (fork) { wait; exit } " + script]
+        perl.standardOutput = out
+        try perl.run()
+        let pid = try #require(pid_t(String(decoding: out.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        if isDetached { perl.waitUntilExit() }
+        #expect(getsid(pid) != getsid(getpid()) && (kill(getsid(pid), 0) != 0) == isDetached)
+        #expect(ProcessSnapshot.isDetached(pid, living: [pid]) == isDetached)
+        #expect(!ProcessSnapshot.isDetached(pid, living: [pid, getsid(pid)]))
+        Thread.sleep(forTimeInterval: 1.2)                                                  // younger ones don't count yet
+        let found = ProcessSnapshot.now().first { $0.pid == claude.processIdentifier }
+        #expect(found?.commands.contains { $0.pid == pid && $0.isDetached } == isDetached)
+        kill(claude.processIdentifier, SIGKILL); claude.waitUntilExit()
+        kill(pid, SIGKILL)
+        if !isDetached { perl.waitUntilExit() }
     }
 
     /// macOS still has the file in memory, so nothing comes from the disk.
@@ -626,6 +718,61 @@ extension SessionTracker {
         kill(run.processIdentifier, SIGKILL); run.waitUntilExit()
         #expect(before?.agent == agent && after?.agent == agent && after?.started == before?.started)
         #expect(found() == nil)
+    }
+
+    /// Only the times are saved, never the command.
+    @Test(arguments: [("nohup python3 train.py > log 2>&1 &", true), ("npm run dev &", true), ("(./job & disown)", true), ("nohup ./job", true), ("./start &\necho ok", true),
+                      ("make && ./run 2>&1", false), ("make &> log", false), ("make >& log", false), ("curl example.com", false)]) func noticesCommandsThatLeaveSomething(text: String, leaves: Bool) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func step(_ command: String, by: String) throws -> (left: [[Double]]?, awake: Double?) {
+            let call = try JSONSerialization.data(withJSONObject: [["tool_name": "Bash", "tool_input": ["command": command + "\necho password"]]])
+            try fire(box, #"{"session_id":"s","hook_event_name":"PostToolBatch","agent_id":"\#(by)","tool_calls":\#(String(decoding: call, as: UTF8.self))}"#)
+            let event = try saved(box, by.isEmpty ? "claude_s_PostToolBatch" : "claude_s_PostToolBatch_\(by)")
+            return (event?["left"] as? [[Double]], event?["awake"] as? Double)
+        }
+        let before = Clock.read().now.awake
+        try fire(box, #"{"session_id":"s","hook_event_name":"UserPromptSubmit"}"#)
+        try fire(box, #"{"session_id":"s","hook_event_name":"SubagentStart","agent_id":"one"}"#)
+        for by in ["", "one"] {
+            let first = try step(text, by: by), awake = try #require(first.awake)
+            #expect((first.left != nil) == leaves)
+            if let time = first.left?.first { #expect(first.left?.count == 1 && time[0] > before && time[0] < awake && abs(time[1] - awake - 5) < 0.001) }
+            #expect(try step("ls", by: by).left == first.left, "the next step keeps it")
+            #expect(try step(text, by: by).left?.count == (leaves ? 2 : nil))
+        }
+        let files = AgentEvent.read(from: box.paths.events)
+        #expect(files.count == 4)
+        for (file, _) in files { #expect(try !String(contentsOf: file, encoding: .utf8).contains("password")) }
+        try fire(box, #"{"session_id":"s","hook_event_name":"SubagentStart","agent_id":"two"}"#)
+        _ = try step(text, by: "two")
+        for (by, count) in [("one", 2), ("two", 3)] {
+            try fire(box, #"{"session_id":"s","hook_event_name":"SubagentStop","agent_id":"\#(by)"}"#)
+            #expect((try saved(box, "claude_s_SubagentStop")?["left"] as? [[Double]])?.count == (leaves ? count : nil), "its own events are gone")
+        }
+    }
+
+    /// While the command runs, the user writes the next message or a subagent is done. That event replaces the one of the prompt that began the turn.
+    @Test func aPromptDuringACommandKeepsWhatItLeft() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func prompt(_ turn: Int) throws { try fire(box, #"{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt_id":"\#(turn)"}"#) }
+        func step(_ command: String = "./job & sleep 60") throws -> [Double]? {
+            try fire(box, #"{"session_id":"s","hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Bash","tool_input":{"command":"\#(command)"}}]}"#)
+            return (try saved(box, "claude_s_PostToolBatch")?["left"] as? [[Double]])?.last
+        }
+        try prompt(1)
+        let first = Clock.read().now.awake
+        try prompt(1); try prompt(1)
+        #expect(try #require(try step())[0] < first)
+        let second = Clock.read().now.awake
+        try prompt(1)
+        let time = try #require(try step())
+        #expect(time[0] > first && time[0] < second, "from the step before")
+        try fire(box, #"{"session_id":"s","hook_event_name":"Stop","prompt_id":"1"}"#)
+        let third = Clock.read().now.awake
+        try prompt(2)
+        #expect(try #require(try step())[0] > third, "a new turn begins with its own prompt")
     }
 
     private func saved(_ box: Sandbox, _ name: String) throws -> [String: Any]? {

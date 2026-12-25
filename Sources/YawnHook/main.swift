@@ -101,6 +101,16 @@ func claudeVersion(_ file: String?) -> String? {
     return String(said.split(separator: "_")[1]).replacing("-", with: ".")
 }
 
+/// Whether one of these commands may leave a program running that Claude Code doesn't list as background work, as
+/// `nohup … &` does. It only says that Yawn should look for one, so it doesn't matter if a `&` turns out to be in a text.
+func leavesPrograms(_ calls: Any?) -> Bool {
+    (calls as? [[String: Any]] ?? []).contains { call in
+        guard call["tool_name"] as? String == "Bash", let command = (call["tool_input"] as? [String: Any])?["command"] as? String else { return false }
+        // Not `&&`, `>&`, `<&` or `&>`.
+        return command.range(of: #"(?<![&<>\\])&(?![&>])|\b(nohup|disown)\b"#, options: .regularExpression) != nil
+    }
+}
+
 /// When the used-up limit of a Claude plan ends. Only the text says it: "You've hit your 5-hour limit · resets 3:45pm
 /// (Europe/Berlin)". If the user pays for extra usage and that is used up too, the text can be "You've hit your monthly
 /// spend limit · raise it at ... · your 5-hour limit resets 3:45pm (Europe/Berlin)" or "You're out of usage credits ·
@@ -243,6 +253,22 @@ func before(_ event: String) -> [String: Any]? {
 }
 /// When the last of these events was, in seconds awake.
 func last(_ events: String...) -> Double { events.compactMap { before($0)?["awake"] as? Double }.max() ?? 0 }
+// Claude Code doesn't list a program that a command started with `&`. So Yawn looks for programs that started between
+// the step before and this one. Only these two times are saved, and never the command. A command in Claude Code's own
+// background may start its programs a moment after this event, so the time ends 5 seconds later. The events of a subagent
+// are deleted when it stops, maybe before Yawn has read them, so the event of its stop takes over the times.
+if agent == "claude", event == "PostToolBatch" || event == "SubagentStop" {
+    let steps = "PostToolBatch" + (subagent.map { "_\($0)" } ?? "")
+    let earlier = (event == "SubagentStop" ? [event, steps] : [steps]).flatMap { before($0)?["left"] as? [[Double]] ?? [] }
+    let began = subagent == nil ? before("UserPromptSubmit")?["began"] as? Double ?? last("UserPromptSubmit") : last("SubagentStart\(own)")
+    let since = max(last(steps), began)
+    let left = since > 0 && leavesPrograms(hook["tool_calls"]) ? earlier + [[since, awake + 5]] : earlier
+    if !left.isEmpty { saved["left"] = Array(left.suffix(20)) }
+}
+// A prompt may also arrive while such a command runs. So `began` keeps when the first one of the turn came.
+if agent == "claude", event == "UserPromptSubmit", let earlier = before(event), let at = earlier["awake"] as? Double, at > last("Stop", "StopFailure", "Interrupt") {
+    saved["began"] = earlier["began"] as? Double ?? at
+}
 // If the user sends a message while Claude Code works, its event comes at once, with the ID of the turn that is still
 // running. Claude Code reads such a message after its next tool. If the turn ends before that, the message starts the
 // next turn, and no event says so. `ahead` counts the messages that still wait. `begins` says that one of them is
