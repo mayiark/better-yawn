@@ -51,6 +51,8 @@ struct Pieces {
     /// knows whether that works.
     typealias KeepReachable = @Sendable (_ tell: @escaping @Sendable (PhoneTrouble?) async -> Void) async -> Void
     var keepPhoneReachable: KeepReachable?
+    /// Whether this Mac has a network that leads to the internet.
+    var isOnline: @MainActor () -> Bool = { true }
 
     /// From the system itself, because macOS may tell a program that was built with an older Xcode another number.
     static let macOS: Int = {
@@ -738,6 +740,7 @@ struct NoPhone: PhoneLinking {
             guard new != lastingTrouble else { return }
             lastingTrouble = new
             troubleLasts?.cancel()
+            if steadyTrouble == .noServer { steadyTrouble = nil }       // any other reason means that it's connected again
             if new != steadyTrouble { waitUntilItLasts() }
         } else if (old == nil) != (new == nil) { waitForPhone() }
     }
@@ -758,7 +761,26 @@ struct NoPhone: PhoneLinking {
                 do { try await clock.sleep(15) } catch { return }
                 waits = clock.timeAsleep - asleep > 1 ? 0 : waits + 1
             }
-            if !Task.isCancelled { (lastingTrouble, steadyTrouble) = (trouble, trouble) }
+            guard !Task.isCancelled else { return }
+            lastingTrouble = trouble
+            steadyTrouble = trouble == .noServer ? nil : trouble
+            if trouble == .noServer { await waitForServer(clock) }
+        }
+    }
+
+    /// The server mostly comes back by itself, and macOS already shows when the Mac has no network. So the menu only
+    /// mentions the server after ten more minutes in a row, awake and with a network. Without an iPhone that may wake this
+    /// Mac there is nothing to wait for, and `waitForPhone` runs again when that changes.
+    private func waitForServer(_ clock: any TimeKeeping) async {
+        guard hasPhoneKeys, settings.wakesFromPhone else { return }
+        var minutes = 0
+        while true {
+            let asleep = clock.timeAsleep
+            do { try await clock.sleep(60) } catch { return }
+            guard !Task.isCancelled else { return }
+            if !pieces.isOnline() { minutes = 0 } else if minutes < 10 { minutes = clock.timeAsleep - asleep > 1 ? 0 : minutes + 1 }
+            let new: PhoneTrouble? = minutes < 10 ? nil : .noServer
+            if steadyTrouble != new { steadyTrouble = new }
         }
     }
 

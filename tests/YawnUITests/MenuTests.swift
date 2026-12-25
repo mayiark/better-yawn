@@ -213,7 +213,7 @@ import YawnCore
 
     /// Whoever leaves the closed Mac behind should know before that. Anything else the menu has to say comes first.
     @Test(arguments: [(PhoneTrouble.vpnOrCable, "It’s on a VPN or network cable."), (.network, "It doesn’t work on this network."), (.helper, "Yawn’s helper isn’t running."),
-                      (.macOS, "macOS doesn’t keep Yawn’s connection during sleep.")])
+                      (.macOS, "macOS doesn’t keep Yawn’s connection during sleep."), (.noServer, "Yawn isn’t connected to its server.")])
     func saysWhatKeepsTheIPhoneFromWakingIt(why: PhoneTrouble, text: String) {
         let words = MenuWords(title: "Your iPhone can’t wake this Mac", text: text)
         func look(_ status: YawnStatus = .init(), _ trouble: PhoneTrouble?, paired: Bool = true, _ edit: (FakeController) -> Void = { _ in }) -> MenuWords {
@@ -224,7 +224,7 @@ import YawnCore
         }
         #expect(look(.init(), why) == words && look(.init(mac: .init(lidIsOpen: false)), why) == words && look(.init(lastSleep: .agentsDone), why) == words)
         #expect(look(.init(), why, paired: false) == look(.init(), nil) && look(.init(), nil).title == "No agents are working")
-        #expect(look(.init(), .noServer) == look(.init(), nil) && look(.init(), .noKey) == look(.init(), nil), "the first goes by itself, and the iPhone may have its key")
+        #expect(look(.init(), .noKey) == look(.init(), nil), "the iPhone may have its key")
         var asks = YawnStatus()
         asks.questions = [question(.claude)]
         for status in [asks, .init(decision: .hold(.agentsWorking), workingAgents: [.claude]), .init(decision: .hold(.phoneInUse)), .init(decision: .hold(.waitingForYou)),

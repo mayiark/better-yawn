@@ -376,7 +376,7 @@ public enum PhoneTrouble: Sendable {
     /// Only while the iPhone may wake this Mac, and only once it has lasted a while. Also before the first press.
     var phoneTrouble: PhoneTrouble? { get }
     /// The same for the menu, where it is large. Another reason only replaces the old one after a while, or the words would
-    /// change back and forth while the Mac changes its network.
+    /// change back and forth while the Mac changes its network. A missing server only counts after ten minutes with a network.
     var steadyPhoneTrouble: PhoneTrouble? { get }
     /// The iPhone button belongs to another Mac, or to an earlier setup of this one. The phone step stops there until
     /// the user agrees to replace that. With `phoneIsPaired`, it was this Mac's before.

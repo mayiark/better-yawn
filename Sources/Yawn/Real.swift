@@ -67,7 +67,7 @@ extension Pieces {
                 try Trash.move(Bundle.main.bundleURL)
             },
             quit: quitYawn, surroundings: MacSurroundings(),
-            keepPhoneReachable: reachable)
+            keepPhoneReachable: reachable, isOnline: { Online.isOn() })
     }
 
     /// Only in Applications. Anywhere else, every new version would ask again to be moved there.

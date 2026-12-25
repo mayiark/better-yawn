@@ -257,6 +257,7 @@ private struct Desk: Surroundings {
         menu(text.hasPrefix("Your Mac stays awake for up to"), isHeld, "it isn't held")
         menu(text.hasSuffix("minutes after you tap Wake Mac on your iPhone."), time.steady - pressed < 900, "it isn't")
         menu(text.contains("while agents work is off"), !app.settings.enabled, "it's on")
+        menu(title == "Your iPhone can’t wake this Mac", isOffline, "it can")
         if case .yawn(.password)? = app.popUps?.popUp, answers { lies.append("the pop-up asks for the password, but the helper works") }
 
         let page = SetupFlow(controller: app, page: .finish), phone = page.ending == .ready ? page.phone : nil

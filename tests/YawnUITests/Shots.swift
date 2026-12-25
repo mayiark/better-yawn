@@ -86,6 +86,12 @@ import YawnCore
         return AnyView(MenuShot.view(fake))
     }
 
+    static var menuWithoutServer: AnyView {
+        let fake = FakeController(steps: Dictionary(uniqueKeysWithValues: SetupStep.allCases.map { ($0, .done) }))
+        (fake.phoneIsPaired, fake.phoneTrouble) = (true, .noServer)
+        return AnyView(MenuShot.view(fake))
+    }
+
     static var settingsWithPhone: AnyView {
         let fake = FakeController(steps: [.phone: .done])
         fake.phoneIsPaired = true
@@ -128,6 +134,7 @@ import YawnCore
             Shot(name: "Menu: planned later", view: menu(planned(.allowSleep(.agentsDone), in: 3 * 3600))),
             Shot(name: "Menu: planned in days", view: menu(planned(.allowSleep(.agentsDone), in: 3 * 86_400))),
             Shot(name: "Menu: can sleep", view: menu(.init(lastSleep: .batteryFloor))),
+            Shot(name: "Menu: no server", view: menuWithoutServer),
             Shot(name: "Menu: problem", view: menu(.init(decision: .hold(.agentsWorking), workingAgents: [.claude],
                                                        problem: "Yawn lost its permission to hold off sleep."), setUp: false)),
             Shot(name: "Menu: stopped", view: menu(.init(decision: .allowSleep(.yawnFailed), workingAgents: [.claude],

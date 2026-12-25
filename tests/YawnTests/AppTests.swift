@@ -221,7 +221,8 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         phone: phone.map { ($0, URL(filePath: "/")) }, ownShortcut: own, airDrop: airDrop, login: login, macOS: macOS, thisMac: thisMac, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
         trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
-        keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }))
+        keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }, isOnline: { self.online }))
+    var online = true
     let phoneNews = AsyncStream<PhoneTrouble?>.makeStream()
     var clock: any TimeKeeping = QuickClock()
 
@@ -1150,6 +1151,68 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         w.phoneNews.continuation.yield(nil)
         #expect(await says(nil, settings: nil), "it works, so gone at once")
         #expect(await w.until { clock.waiting(15) == 0 })
+        await w.end()
+    }
+
+    /// Settings say it after 45 seconds. The menu waits, because the server mostly comes back by itself.
+    @Test func theMenuMentionsTheServerAfterTenMinutes() async {
+        let w = World(), phone = Phone(), clock = StoppedClock()
+        (w.phone, w.clock) = (phone, clock)
+        phone.isPaired = true
+        await w.app.start()
+        /// Unless these are the last ones, it goes on once the next wait has begun.
+        func pass(_ seconds: Double, _ times: Int, asleep: Double = 0, last: Bool = false) async {
+            for _ in 0..<times { #expect(await w.until { clock.waiting(seconds) == 1 }); clock.end(seconds, asleep: asleep) }
+            if !last { #expect(await w.until { clock.waiting(15) + clock.waiting(60) == 1 }) }
+        }
+        func breaks() async {
+            await pass(15, 3)
+            #expect(w.app.phoneTrouble == .noServer && w.app.steadyPhoneTrouble == nil)
+        }
+        w.phoneNews.continuation.yield(.noServer)
+        await breaks()
+        await pass(60, 9)
+        #expect(w.app.steadyPhoneTrouble == nil, "it may only be a moment")
+        await pass(60, 1)
+        #expect(w.app.steadyPhoneTrouble == .noServer)
+        await pass(60, 1, asleep: 3600)
+        #expect(w.app.steadyPhoneTrouble == .noServer, "nothing changed")
+        w.phoneNews.continuation.yield(nil)
+        #expect(await w.until { w.app.steadyPhoneTrouble == nil && w.app.phoneTrouble == nil }, "gone at once")
+        #expect(await w.until { clock.waiting(60) == 0 })
+
+        w.phoneNews.continuation.yield(.noServer)
+        await breaks()
+        await pass(60, 9)
+        await pass(60, 1, asleep: 100)
+        await pass(60, 9)
+        #expect(w.app.steadyPhoneTrouble == nil, "time asleep doesn't count, and the wait begins again")
+        w.online = false
+        await pass(60, 20)
+        #expect(w.app.steadyPhoneTrouble == nil, "macOS shows that")
+        w.online = true
+        await pass(60, 9)
+        #expect(w.app.steadyPhoneTrouble == nil)
+        await pass(60, 1)
+        #expect(w.app.steadyPhoneTrouble == .noServer)
+        w.online = false
+        await pass(60, 1)
+        #expect(w.app.steadyPhoneTrouble == nil)
+        w.online = true
+        await pass(60, 10)
+        #expect(w.app.steadyPhoneTrouble == .noServer)
+
+        w.phoneNews.continuation.yield(.network)
+        #expect(await w.until { w.app.steadyPhoneTrouble == nil }, "it's connected again, only not in a way that lasts in sleep")
+        await pass(15, 3, last: true)
+        #expect(await w.until { w.app.steadyPhoneTrouble == .network })
+        w.phoneNews.continuation.yield(.noServer)
+        await breaks()
+        w.app.settings.wakesFromPhone = false
+        #expect(await w.until { clock.waiting(15) == 1 })
+        await pass(15, 3, last: true)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(clock.waiting(60) == 0, "nobody would hear of it")
         await w.end()
     }
 
