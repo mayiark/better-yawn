@@ -415,13 +415,30 @@ extension SessionTracker {
     @Test(arguments: AgentKind.allCases, [false, true]) func aCommandThatAnAgentWaitsForKeepsItsHours(agent: AgentKind, bySubagent: Bool) {
         var step = event("PostToolBatch", 0, agent); step.by = "one"
         let turn = bySubagent ? [event("UserPromptSubmit", 20, agent), event("Stop", 10, agent, tasks: agent == .claude ? 1 : nil), step] : [event("UserPromptSubmit", 0, agent)]
-        func after(_ seconds: Double, cpu: Double) -> Decision {
+        func after(_ seconds: Double, cpu: Double, goesOn: Bool = false) -> Decision {
             var tracker = SessionTracker()
-            let sessions = tracker.watch(turn, for: seconds) { [process(agent, commands: $0 < 2 ? [] : [command(started: start.awake + 2, cpu: $0 * cpu)])] }
+            let sessions = tracker.watch(turn, for: seconds) { [process(agent, commands: $0 < 2 ? [] : [command(started: start.awake + 2, cpu: $0 * cpu, steps: goesOn ? UInt64($0 / 60) : 5)])] }
             return decision(sessions, after: seconds)
         }
         for cpu in [0, 0.0005, 0.03] { #expect(after(10_700, cpu: cpu) == .hold(.agentsWorking), "\(cpu)") }
         #expect(after(11_200, cpu: 0) == .allowSleep(.agentsDone))
+        #expect(after(20_000, cpu: 0.0005, goesOn: true) == .hold(.agentsWorking))
+    }
+
+    /// A slow download with `curl -s`, or a loop with `sleep 60`, takes too little of the processor to show that it does something.
+    @Test(arguments: AgentKind.allCases) func aCommandThatDoesLittleButGoesOnKeepsHolding(agent: AgentKind) {
+        let reply = event("Stop", 0, agent, shells: agent == .claude ? 1 : nil)
+        func after(_ seconds: Double, listens: Bool = false, isConnected: Bool = false, steps: @escaping (Double) -> UInt64) -> Decision {
+            var tracker = SessionTracker()
+            let sessions = tracker.watch([reply], for: seconds) { [process(agent, commands: [command(cpu: $0 * 0.0005, listens: listens, steps: steps($0), isConnected: isConnected)])] }
+            return decision(sessions, after: seconds)
+        }
+        #expect(after(20_000) { UInt64($0) } == .hold(.agentsWorking), "a download")
+        #expect(after(20_000) { UInt64($0 / 60) } == .hold(.agentsWorking), "a loop")
+        #expect(after(5500) { $0 < 2000 ? 1 : 2 } == .hold(.agentsWorking), "an hour from the last step")
+        #expect(after(5700) { $0 < 2000 ? 1 : 2 } == .allowSleep(.agentsDone))
+        #expect(after(3700, isConnected: true) { _ in 5 } == .allowSleep(.agentsDone), "a server that never answers")
+        #expect(after(700, listens: true) { UInt64($0 / 30) } == .allowSleep(.agentsDone), "a forgotten server that writes a log")
     }
 
     /// A subagent fails while the chat works on a message that was written ahead. Its events are left out then, and the chat isn't an older one.

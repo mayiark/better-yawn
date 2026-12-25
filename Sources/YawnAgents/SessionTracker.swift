@@ -11,7 +11,8 @@ struct SessionTracker {
     var busyAgent = 0.0018
     /// Below this, a command that listens on a port is a server waiting around, not a build or a test run.
     var busyServer = 0.1
-    /// Below this, a command isn't doing anything at all.
+    /// Below this, a command that also reads, writes and prints nothing isn't doing anything at all. Measured: `curl` takes less for
+    /// a download at 1 MB/s, and so does a loop that asks once a minute whether something is done.
     var busyCommand = 0.001
     /// Agents that don't tell when the user stops them in the middle of a turn.
     var silentAboutInterrupts: Set<AgentKind> = []
@@ -489,7 +490,8 @@ struct SessionTracker {
     private func worthwhile(_ process: AgentProcess, silent: TimeInterval, unfinishedSince: TimeInterval?, shared: Bool) -> [AgentProcess.Command] {
         process.commands.filter { command in
             let lastOutput = outputs[command.pid].map { now - $0.seen } ?? 0
-            let quiet = min(quietTime(command.pid, busyCommand), lastOutput)
+            let still = steps[command.pid].map { now - $0.seen } ?? 0
+            let quiet = min(quietTime(command.pid, busyCommand), lastOutput, still)
             // The command started after that event, so the agent is waiting for it. One that is quiet for 3 hours hangs.
             if let unfinishedSince, command.started > unfinishedSince, !command.isDetached, !(shared && command.listens) { return quiet < 3 * 3600 }
             // The others were most likely left running in the background. A server that takes little CPU for 5 minutes is one
@@ -500,8 +502,8 @@ struct SessionTracker {
             // `busyCommand`. So one that takes less than `busyServer` is quiet too, if it has no connection and reads, writes and
             // prints nothing. Codex's commands print into a pipe, which Yawn can't see, so there one that only prints counts as
             // quiet. Without events, nobody knows whether the agent waits for the command, so this second rule isn't used.
-            let still = silent == .infinity || command.isConnected ? 0 : steps[command.pid].map { now - $0.seen } ?? 0
-            return min(silent, max(quiet, min(quietTime(command.pid, busyServer), lastOutput, still))) < 3600
+            let idle = silent == .infinity || command.isConnected ? 0 : min(quietTime(command.pid, busyServer), lastOutput, still)
+            return min(silent, max(quiet, idle)) < 3600
         }
     }
 
