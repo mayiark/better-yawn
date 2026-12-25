@@ -6,7 +6,7 @@
 #   2. Publish the draft as a normal release. GitHub leaves a pre-release out of "latest", where Yawn and the website look.
 #   3. Only then put install.sh on the website. website/check-install.sh says how.
 #
-# While the repository is private, a tag only gives a skipped run: GitHub signs files for public repositories only.
+# In a private copy of this repository, a tag only gives a skipped run: GitHub signs files for public repositories only.
 #
 # Only the checks and the build run code from this repository. All they can write on GitHub is the build's proof, and
 # sign-update.sh only accepts that for the tagged code. No job has a password or key, except GitHub's own for that run.

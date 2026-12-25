@@ -1,6 +1,6 @@
 # Builds Yawn and runs its tests. Nothing here is published, and the only right it gets is to read the code.
 #
-# Mac minutes cost money while the repository is private. Until it's public this only runs by hand:
+# In a private copy of this repository, where Mac minutes cost money, this only runs by hand:
 # Actions > Checks > Run workflow.
 name: Checks
 
