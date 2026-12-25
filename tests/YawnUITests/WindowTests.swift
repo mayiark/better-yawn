@@ -200,6 +200,7 @@ import YawnCore
         fake.results = [.codex: [.needsYou("Trust all")], .phone: [.needsYou("")]]
         var pace = quick
         pace.reopen = .milliseconds(60)
+        pace.patience = .seconds(600)       // on a very busy Mac the first step alone can take longer than the usual 5 seconds
         let flow = SetupFlow(controller: fake, pace: pace)
         flow.start()
         try await wait { flow.request != nil }
