@@ -1241,6 +1241,37 @@ extension SessionTracker {
         #expect(try look() == nil)
     }
 
+    /// In the Claude app the chat waits for a subagent in front. Stop ends it, no event says so, and its note stays as it was. Seen with 2.1.355.
+    @Test func aSubagentInFrontEndsWithTheTurn() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func begin(_ id: String, _ shape: String) throws {
+            try send("SubagentStart", by: id)
+            try Data(#"{"requestShape":"\#(shape)"}"#.utf8).write(to: folder.appending(path: "agent-\(id).meta.json"))
+        }
+        func send(_ event: String, by: String = "", _ more: String = "") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"\#(by)","tool_name":"Bash","transcript_path":"\#(chat.path).jsonl"\#(more)}"#)
+        }
+        func look() throws -> Int? {
+            let events = AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map { var e = $0.event; e.pid = 7; e.started = 1; return e })
+            var tracker = SessionTracker()
+            return tracker.sessions(events: events, processes: [process(.claude, pid: 7, started: 1)], hooked: [.claude], clock: Clock.read()).first?.runningCommands
+        }
+        try send("UserPromptSubmit"); try begin("front", "foreground")
+        try send("Interrupt")
+        #expect(try look() == 0)
+        try send("UserPromptSubmit"); try send("PermissionRequest")
+        #expect(try look() == 0, "nor when a command needs an answer later")
+        try begin("one", "foreground"); try begin("two", "foreground"); try send("PermissionRequest", by: "one")
+        #expect(try look() == 1, "the other one works in this turn")
+        try begin("back", "background"); try send("Interrupt")
+        #expect(try look() == 1, "the one in the background goes on")
+        try send("SessionEnd", by: "", #","reason":"clear""#)
+        #expect(try look() == 1)
+    }
+
     /// The chat or a subagent asks for a command, and the user is away. One that waits for its own answer does nothing.
     @Test(arguments: ["", "asks"]) func otherSubagentsGoOnWhileACommandNeedsAnAnswer(by: String) throws {
         let box = try Sandbox(); defer { box.remove() }

@@ -83,6 +83,9 @@ struct AgentEvent: Codable, Equatable {
         // What such a subagent did last is over too, or it would count as work for up to an hour.
         let left = events.filter { event in
             guard let by = event.by, event.event != "SubagentStop", let chat = event.chat else { return true }
+            // Esc and the app's Stop also end one that the chat itself waited for, and Claude notes nothing.
+            if SubagentNote.isInFront(by, in: chat), events.contains(where: {
+                $0.event == "Interrupt" && $0.by == nil && $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake }) { return false }
             return SubagentNote.isOver(by, in: chat, since: event.time) != true
         }
         // After `/clear`, Claude only notes that in the new chat's folder, and the closed chat still lists it.
@@ -91,7 +94,7 @@ struct AgentEvent: Codable, Equatable {
             // No list came with it, so only those count of which Claude noted that they aren't over.
             if event.tasks == nil, let begun = event.subagents, let chat = event.chat {
                 var now = event
-                now.tasks = begun.count { !over.contains($0) && SubagentNote.isOver($0, in: chat) == false }
+                now.tasks = begun.count { !over.contains($0) && SubagentNote.isOver($0, in: chat) == false && !(event.event == "SessionEnd" && SubagentNote.isInFront($0, in: chat)) }
                 return now
             }
             guard let subagents = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
@@ -100,7 +103,7 @@ struct AgentEvent: Codable, Equatable {
             // One of them may have started another at that moment, too late for the list. The other events tell.
             let others = events.filter { $0.agent == event.agent && $0.session == event.session && $0.awake > event.awake - 5 }
                 .flatMap { ($0.subagents ?? []) + ($0.event == "SubagentStop" ? [] : [$0.by].compactMap { $0 }) }
-            let late = Set(others + (event.begun ?? [])).subtracting(over.union(subagents)).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
+            let late = Set(others + (event.begun ?? []).filter { !SubagentNote.isInFront($0, in: chat) }).subtracting(over.union(subagents)).count { SubagentNote.isOver($0, in: chat) != true }      // one may be over for long
             var now = event
             now.tasks = tasks - max(0, ended - late)
             return now
@@ -145,12 +148,20 @@ struct AgentEvent: Codable, Equatable {
 }
 
 /// The small file in which Claude Code notes how a subagent is. It isn't the chat. It also holds a title of the task, which Yawn
-/// takes no notice of: only these two answers leave this function.
+/// takes no notice of: only these answers leave this type.
 private struct SubagentNote: Decodable {
     var finished, stoppedByUser: Bool?
+    var requestShape: String?
 
     /// Whether Claude noted since then that it is over. It takes that back if the subagent goes on. Nil if there is no such note.
     static func isOver(_ id: String, in chat: String, since: TimeInterval = 0) -> Bool? {
+        read(id, in: chat, since: since).map { $0.finished == true || $0.stoppedByUser == true }
+    }
+
+    /// Whether whoever started it waits for it, instead of letting it work in the background.
+    static func isInFront(_ id: String, in chat: String) -> Bool { read(id, in: chat, since: 0)?.requestShape == "foreground" }
+
+    private static func read(_ id: String, in chat: String, since: TimeInterval) -> SubagentNote? {
         let chat = URL(filePath: chat)
         // The user may keep Claude's folder elsewhere. Below that nothing is a link.
         guard let folder = realpath(chat.deletingLastPathComponent().path, nil) else { return nil }
@@ -162,7 +173,6 @@ private struct SubagentNote: Decodable {
         guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 64 * 1024, TimeInterval(info.st_mtimespec.tv_sec) >= since.rounded(.down) else { return nil }
         var bytes = Data(count: Int(info.st_size))
         let count = bytes.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, $0.count) }
-        guard count == bytes.count, let note = try? JSONDecoder().decode(SubagentNote.self, from: bytes) else { return nil }
-        return note.finished == true || note.stoppedByUser == true
+        return count == bytes.count ? try? JSONDecoder().decode(SubagentNote.self, from: bytes) : nil
     }
 }
