@@ -1611,6 +1611,20 @@ extension SessionTracker {
         try fire(box, #"{"session_id":"s","hook_event_name":"Notification","notification_type":"idle_prompt"}"#)
         try send(("UserPromptSubmit", 13), (event, 13))
         #expect(try look() == .waitingForUser, "it was taken back, and Claude rested")
+
+        // A command in the background is done during a turn. Claude reads that at once, so no other turn begins.
+        func news(_ turn: Int) throws { try fire(box, #"{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<status>completed</status>","prompt_id":"\#(turn)"}"#) }
+        try send(("UserPromptSubmit", 14), ("PostToolBatch", 14)); try news(14); try send((event, 14))
+        #expect(try look() == .waitingForUser)
+        try send(("UserPromptSubmit", 15), ("UserPromptSubmit", 15)); try news(15); try send((event, 15))
+        #expect(try look() == .working, "the user's own message still waits")
+        try send(("PostToolBatch", 16), (event, 16))        // that message's turn
+
+        // The news comes during the last answer, and then the user writes. The news starts the next turn, and the message the one after it.
+        try send(("UserPromptSubmit", 17), ("UserPromptSubmit", 17), (event, 17)); try news(18); try send((event, 18))
+        #expect(try look() == .working, "the message begins a turn now")
+        try send((event, 19))
+        #expect(try look() == .waitingForUser)
     }
 
     /// A subagent was done during a turn, and the user presses Esc: the next turn begins in the same thousandth of a second.

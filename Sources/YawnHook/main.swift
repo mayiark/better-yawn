@@ -272,7 +272,9 @@ if agent == "claude", event == "UserPromptSubmit", let earlier = before(event), 
 // If the user sends a message while Claude Code works, its event comes at once, with the ID of the turn that is still
 // running. Claude Code reads such a message after its next tool. If the turn ends before that, the message starts the
 // next turn, and no event says so. `ahead` counts the messages that still wait. `begins` says that one of them is
-// starting the next turn.
+// starting the next turn. The news that a subagent or a command is done also comes with the ID of the running turn, but by
+// then Claude Code has already read it. If it is too late for that, it starts a turn with an event of its own.
+let isNews = (hook["prompt"] as? String)?.hasPrefix("<task-notification>") == true
 if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(event), let turn = saved["turn"] as? String {
     func latest(_ events: String...) -> [String: Any]? {
         events.compactMap(before).filter { $0["pid"] as? Int == saved["pid"] as? Int }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
@@ -283,12 +285,16 @@ if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure
     // The ID of a turn that began without an event is unknown. So a message that arrives before that turn ends counts
     // as waiting too. The exception is when Claude Code has said since then that it is idle: the user took the message
     // back, and no turn began.
-    else if one?["begins"] as? Bool == true && last("IdleReminder") < one?["awake"] as? Double ?? 0 || [before("UserPromptSubmit"), tool].contains(where: { $0?["turn"] as? String == turn }) { saved["ahead"] = left + 1 }
+    else {
+        let isKnown = [before("UserPromptSubmit"), tool].contains { $0?["turn"] as? String == turn }
+        // News with an unknown ID starts a turn of its own, before the message that should have started this one.
+        if isKnown || one?["begins"] as? Bool == true && last("IdleReminder") < one?["awake"] as? Double ?? 0 { saved["ahead"] = isNews && isKnown ? left : left + 1 }
+    }
 }
 // When a subagent or a command in the background is done, that starts a new turn. If the plan's limit is used up, this
 // turn fails at once, and no event says that it ended. So the prompt isn't saved. If the turn works after all,
 // `PostToolBatch` still shows it.
-if event == "UserPromptSubmit", (hook["prompt"] as? String)?.hasPrefix("<task-notification>") == true, let failed = before("StopFailure"),
+if event == "UserPromptSubmit", isNews, let failed = before("StopFailure"),
    let end = failed["limitEnds"] as? Double, end > time,
    failed["awake"] as? Double ?? 0 > last("UserPromptSubmit", "Stop", "Interrupt") { exit(0) }
 
