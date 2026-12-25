@@ -138,8 +138,11 @@ public struct YawnSettings: Codable, Equatable, Sendable {
         set { stopsAtHot = newValue < .critical }
     }
     public var graceMinutes = 5.0
-    /// How long a wake from the iPhone keeps the Mac awake by itself.
-    public var phoneMinutes = 5.0
+    /// How long a tap on Wake Mac keeps the Mac awake by itself. Somebody may read or write on the iPhone the whole time, and
+    /// nothing tells Yawn.
+    public var tapMinutes = 15.0
+    /// The same after opening Claude or ChatGPT there. People also do that for something else.
+    public var openMinutes = 5.0
     /// Whether Yawn pops up when an agent needs an answer.
     public var popsUp = true
     /// Whether the iPhone may wake this Mac. Off means there is no connection at all.
@@ -173,8 +176,16 @@ extension YawnSettings {
         batteryFloor = read(.batteryFloor, 1...100, or: batteryFloor)
         if saved.contains(.stopsAtHot) { stopsAtHot = (try? saved.decode(Bool.self, forKey: .stopsAtHot)) ?? true }
         graceMinutes = read(.graceMinutes, 0...120, or: graceMinutes)
-        phoneMinutes = read(.phoneMinutes, 0...120, or: phoneMinutes)
+        tapMinutes = read(.tapMinutes, 0...120, or: tapMinutes)         // `phoneMinutes` from before was nobody's choice
+        openMinutes = read(.openMinutes, 0...120, or: openMinutes)
     }
+}
+
+/// How the iPhone woke this Mac: somebody tapped Wake Mac, or opened Claude or ChatGPT.
+public enum PhoneWay: String, Codable, CaseIterable, Sendable { case tap, open }
+
+extension YawnSettings {
+    public func minutes(after way: PhoneWay) -> Double { way == .tap ? tapMinutes : openMinutes }
 }
 
 public enum HoldReason: String, Codable, Sendable {
@@ -215,6 +226,8 @@ public struct YawnStatus: Equatable, Sendable {
     public var questions: [AgentQuestion] = []
     /// When Claude Code goes on by itself. Only if the Mac stays awake or surely wakes for that.
     public var nextRun: Date?
+    /// What the iPhone did that keeps the Mac awake for longest. Only with `phoneInUse`.
+    public var phoneWay: PhoneWay?
     public init(decision: Decision = .allowSleep(.agentsDone), workingAgents: [AgentKind] = [], mac: MacState = .init(),
                 lastSleep: SleepReason? = nil, problem: String? = nil) {
         self.decision = decision; self.workingAgents = workingAgents; self.mac = mac

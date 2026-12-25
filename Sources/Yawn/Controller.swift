@@ -266,6 +266,7 @@ struct NoPhone: PhoneLinking {
         ownServer = pieces.servers.map { $0.ownServer?.absoluteString ?? "" }
         coordinator = Coordinator(agents: pieces.agents, phone: pieces.phone?.link ?? NoPhone(), sensors: pieces.sensors,
                                   blocker: pieces.blocker, clock: pieces.clock, file: pieces.folder.appending(path: "state.json"), log: pieces.log)
+        coordinator.appsWakeIt = sendsAutomation
     }
 
     func start() async {
@@ -931,6 +932,7 @@ struct NoPhone: PhoneLinking {
             }
             phoneLink = phone.shortcut
         }
+        if phoneShortcut != .added { coordinator.addedWakeMac() }
         try Task.checkCancellation()        // a slow pairing the user has moved on from says nothing about the one after it
         var seconds = 0
         while since.map({ (coordinator.lastPress ?? .distantPast) < $0 }) ?? !coordinator.heardFromPhone {

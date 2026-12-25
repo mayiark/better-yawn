@@ -1255,6 +1255,32 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// Opening Claude keeps the Mac awake for a shorter time than a tap. A Wake Mac that never said that it was tapped may be on
+    /// an older iPhone, where only a tap runs it.
+    @Test(arguments: [26, 27]) func knowsATapFromAnOpenedApp(macOS: Int) async {
+        let (w, phone, own) = World.own()
+        w.macOS = macOS
+        await w.app.start()
+        w.app.settings.enabled = false      // an agent works all the time, and that would come first
+        func setUp() async {
+            let opened = own.opened, run = Task { await w.app.run(.phone) }
+            #expect(await w.until { w.needsYou(.phone) && own.opened == opened + 1 })
+            phone.press()
+            await run.value
+            #expect(await w.until { w.app.status.phoneWay == .tap })
+        }
+        await setUp()
+        phone.press(byHand: true)
+        phone.press()
+        let opened = PhoneWay.open
+        (w.app.settings.tapMinutes, w.app.settings.openMinutes) = (5, 30)       // the menu is about the longer one
+        #expect(await w.until { w.app.status.phoneWay == (macOS == 27 ? opened : .tap) })
+        w.app.setUpPhoneAgain(newKey: false)
+        w.app.settings.wakesFromPhone = false       // forgets the wakes, setup turns it on again
+        await setUp()
+        await w.end()
+    }
+
     /// Its Wake Mac doesn't say that it was pressed, because there is no automation to turn on.
     @Test func beforeIOS27SetupDoesNotAskForTheSwitch() async {
         let (w, phone, own) = await withOwn()

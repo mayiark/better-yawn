@@ -280,6 +280,7 @@ private struct FakeSensors: MacSensing {
         await settle()
     }
     func pressWake(turns: Int = 300) async { phone.input.yield(.wake(clock.now)); await settle(turns) }
+    func wakes(byHand: Bool) async { phone.input.yield(.wake(clock.now, byHand: byHand)); await settle() }
     /// An agent works with the lid closed.
     func workWithLidClosed() async { await agent(.working); await lid(closed: true) }
     func agent(_ state: AgentSession.State?, isGone: Bool = false) async { await agent(.claude, state, isGone: isGone) }
@@ -344,8 +345,152 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.calls == [.block] && w.yawn.status.decision == .hold(.phoneInUse))
         let reply = await w.phone.ask?(.wake(w.clock.now))
         #expect(reply?.awake == true && reply?.lastSleep == .agentsDone && reply?.charging == true)
-        await w.wait(310)
+        await w.wait(910)
         #expect(w.blocker.count(.sleep) == 1)
+    }
+
+    /// Somebody opens Claude on the iPhone, reads for a while and then sends something. How long to wait after an agent has
+    /// nothing to do with that, nor do the 5 minutes that older versions saved.
+    @Test(arguments: [0.0, 5]) func thereIsTimeToReadOnTheIPhone(grace: Double) async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())/state.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"settings":{"phoneMinutes":5,"graceMinutes":\#(grace),"batteryFloor":35}}"#.utf8).write(to: file)
+        let w = await World(file: file)
+        #expect(w.yawn.settings.batteryFloor == 35 && w.yawn.settings.graceMinutes == grace, "the rest counts")
+        #expect(w.yawn.settings.tapMinutes == 15 && w.yawn.settings.openMinutes == 5)
+        w.change { $0.onBattery = true }
+        await w.lid(closed: true)
+        w.phone.input.yield(.connected(true))
+        await w.pressWake()
+        await w.wait(14 * 60)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse) && w.blocker.count(.release) == 0)
+        await w.agent(.working)
+        await w.wait(60)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.blocker.count(.release) == 0)
+        await w.agent(nil)
+        await w.wait(30)
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep], "15 minutes, not longer")
+    }
+
+    /// A Wake Mac that says when it was tapped. Opening Claude or ChatGPT is another thing, with a time of its own.
+    @Test func openingAnAppIsNoTap() async {
+        let w = await World()
+        await w.lid(closed: true)
+        await w.wakes(byHand: true)
+        #expect(w.yawn.status.phoneWay == .tap)
+        await w.wait(14 * 60)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse) && w.blocker.count(.release) == 0)
+        await w.wait(120)
+        #expect(w.blocker.calls.last == .sleep)
+        w.clock.nap(3600)
+        await w.wakes(byHand: false)
+        #expect(w.yawn.status.phoneWay == .open)
+        await w.wait(290)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        await w.wait(20)
+        #expect(w.blocker.count(.sleep) == 2)
+        // The user's choice, each for itself.
+        (w.yawn.settings.tapMinutes, w.yawn.settings.openMinutes) = (6, 20)
+        w.clock.nap(3600)
+        await w.wakes(byHand: false)
+        await w.wait(19 * 60)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        await w.wait(70)
+        #expect(w.blocker.count(.sleep) == 3)
+        w.clock.nap(3600)
+        await w.wakes(byHand: true)
+        await w.wait(350)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        await w.wait(20)
+        #expect(w.blocker.count(.sleep) == 4)
+    }
+
+    /// Whichever came last, and whichever of the two is longer.
+    @Test(arguments: [(15.0, 5.0), (5, 30)], [true, false]) func theLongerWaitCounts(minutes: (tap: Double, open: Double), tapFirst: Bool) async {
+        let w = await World()
+        (w.yawn.settings.tapMinutes, w.yawn.settings.openMinutes) = minutes
+        await w.lid(closed: true)
+        await w.wakes(byHand: true)         // so that it is known to say so
+        w.yawn.settings.wakesFromPhone = false
+        w.yawn.settings.wakesFromPhone = true
+        await w.settle()
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone))
+        let began = w.clock.steady
+        await w.wakes(byHand: tapFirst)
+        await w.wait(120)
+        await w.wakes(byHand: !tapFirst)
+        let end = began + max(minutes.tap * 60 + (tapFirst ? 0 : 120), minutes.open * 60 + (tapFirst ? 120 : 0))
+        #expect(w.yawn.status.phoneWay == (minutes.tap > minutes.open ? .tap : .open))
+        await w.wait(Int(end - w.clock.steady) - 5)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        await w.wait(15)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone) && w.yawn.status.phoneWay == nil)
+    }
+
+    /// On iOS 18 and 26 nothing says that it was a tap, nor does the Wake Mac that comes with the code.
+    @Test func withoutAMarkItIsATap() async {
+        let w = await World()
+        await w.wakes(byHand: false)
+        #expect(w.yawn.status.phoneWay == .tap)
+        await w.wakes(byHand: true)
+        await w.yawn.stop()
+        // Yawn was opened again an hour later, and knows that the iPhone says so.
+        w.clock.nap(3600)
+        let later = await World(file: w.file, clock: w.clock)
+        await later.wakes(byHand: false)
+        #expect(later.yawn.status.phoneWay == .open)
+        // Then Wake Mac was added once more, perhaps to an older iPhone.
+        w.clock.nap(3600)
+        later.yawn.addedWakeMac()
+        await later.wakes(byHand: false)
+        #expect(later.yawn.status.phoneWay == .tap)
+        withExtendedLifetime(w) {}
+    }
+
+    /// Before macOS 27 Wake Mac comes without its automation, so nothing but a tap runs it.
+    @Test func onAnOlderMacEverythingIsATap() async {
+        let w = await World()
+        w.yawn.appsWakeIt = false
+        await w.wakes(byHand: true)
+        w.clock.nap(3600)
+        await w.wakes(byHand: false)
+        #expect(w.yawn.status.phoneWay == .tap)
+    }
+
+    /// Yawn was quit and opened again within the time.
+    @Test func bothWaysAreRemembered() async {
+        let w = await World()
+        await w.wakes(byHand: true)
+        w.clock.nap(3600)
+        await w.wakes(byHand: false)
+        await w.wait(60)
+        await w.yawn.stop()
+        let again = await World(file: w.file, clock: w.clock)
+        #expect(again.yawn.status.decision == .hold(.phoneInUse) && again.yawn.status.phoneWay == .open)
+        await again.wait(250)
+        #expect(again.yawn.status.decision == .allowSleep(.agentsDone), "5 minutes, not 15")
+        withExtendedLifetime(w) {}
+    }
+
+    /// The whole time, not only at the press.
+    @Test(arguments: ["heat", "battery", "Sleep", "no internet", "switch"]) func whatEndsAPressEarly(why: String) async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        await w.lid(closed: true)
+        w.phone.input.yield(.connected(true))
+        await w.pressWake()
+        await w.wait(8 * 60)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse) && w.blocker.count(.release) == 0)
+        switch why {
+        case "heat": w.change { $0.heat = .critical }
+        case "battery": w.change { $0.batteryPercent = 20 }
+        case "Sleep": w.clock.nap(60)       // somebody chose it
+        case "no internet": w.phone.input.yield(.connected(false)); await w.wait(290); #expect(w.blocker.count(.release) == 0); await w.wait(20)
+        default: w.yawn.settings.wakesFromPhone = false
+        }
+        await w.settle()
+        await w.wait(10)
+        #expect(w.yawn.status.decision != .hold(.phoneInUse) && w.blocker.count(.release) > 0)
     }
 
     /// Both keep the Mac awake in the same way. Only setup asks which one it was.
@@ -462,7 +607,7 @@ private struct FakeSensors: MacSensing {
         let reply = await w.phone.ask?(.wake(w.clock.now))
         #expect(reply?.awake == !low && w.blocker.calls == (low ? [] : [.block]))
         #expect(w.yawn.status.decision == (low ? .allowSleep(.batteryFloor) : .hold(.phoneInUse)))
-        await w.wait(290)
+        await w.wait(890)
         #expect(low || w.blocker.count(.release) == 0)
         await w.wait(20)
         #expect(w.blocker.count(.sleep) == 1, "the agent still works")
@@ -564,7 +709,7 @@ private struct FakeSensors: MacSensing {
         await w.lid(closed: true)
         w.blocker.ignoresSleep = !shortWake
         await w.pressWake()
-        await w.wait(290)
+        await w.wait(890)
         #expect(w.yawn.status.decision == .hold(.phoneInUse))
         for _ in 0..<30 where w.blocker.count(.sleep) == 0 { await w.wait(1) }
         #expect(w.blocker.count(.sleep) == 1)
@@ -688,7 +833,7 @@ private struct FakeSensors: MacSensing {
         let renewals = w.blocker.count(.block)
         #expect(await Press(w).reply?.awake == true)
         #expect(w.blocker.count(.block) == renewals + 1, "the last renewal may be long ago")
-        await w.wait(290)
+        await w.wait(890)
         #expect(w.blocker.count(.release) == 0 && w.blocker.count(.sleep) == 0)
         // The next time it is let go, everything is tested as usual.
         await w.wait(30)
@@ -855,7 +1000,7 @@ private struct FakeSensors: MacSensing {
         w.phone.input.yield(.wake(w.clock.now.addingTimeInterval(150)))
         await w.settle()
         #expect(w.blocker.calls == [.block])
-        await w.wait(310)
+        await w.wait(910)
         #expect(w.blocker.count(.sleep) == 1)
     }
 
@@ -1111,7 +1256,7 @@ private struct FakeSensors: MacSensing {
         await w.pressWake()
         #expect(w.yawn.status.decision == .hold(.agentsWorking))
         await w.agent(nil)
-        await w.wait(400)
+        await w.wait(1000)
         #expect(w.blocker.calls.last == .sleep && w.yawn.status.lastSleep == .agentsDone)
         w.clock.nap(3600)
         await w.lid(closed: false)
@@ -1360,7 +1505,7 @@ private struct FakeSensors: MacSensing {
         await w.yawn.stop()
         let again = await World(file: w.file, clock: w.clock)
         #expect(again.yawn.status.decision == .hold(.phoneInUse) && again.blocker.calls == [.block])
-        await again.wait(230)
+        await again.wait(830)
         #expect(again.blocker.count(.release) == 0)
         await again.wait(20)
         #expect(again.yawn.status.decision == .allowSleep(.agentsDone) && again.blocker.calls.last == .release)
@@ -1504,7 +1649,7 @@ private struct FakeSensors: MacSensing {
         await w.settle()
         #expect(w.yawn.status.decision == .hold(phone ? .phoneInUse : .waitingForYou) && w.blocker.calls.last == .block)
         // It ends as usual.
-        await w.wait(190)
+        await w.wait(phone ? 790 : 190)
         #expect(w.blocker.calls.last == .block)
         await w.wait(30)
         #expect(w.blocker.calls.last == .sleep)
@@ -2076,7 +2221,7 @@ private struct FakeSensors: MacSensing {
     @Test func withoutTheAgentsSwitchNothingTalksAboutThem() async {
         let w = await World()
         w.yawn.settings.enabled = false
-        w.yawn.settings.phoneMinutes = 20
+        w.yawn.settings.tapMinutes = 20
         w.change { $0.onBattery = true }
         w.phone.input.yield(.connected(true))
         await w.workWithLidClosed()

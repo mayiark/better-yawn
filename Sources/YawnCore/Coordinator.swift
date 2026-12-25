@@ -48,6 +48,10 @@ public struct SystemClock: TimeKeeping {
     /// Anybody else only wants to hear that the Mac is awake.
     @ObservationIgnored public var setupWaitsForPress: () -> Bool = { true }
     @ObservationIgnored private var firstPress: Date?
+    /// Wake Mac may be on another iPhone from now on, which perhaps doesn't say when somebody taps it.
+    public func addedWakeMac() { saved.saysTaps = false }
+    /// Whether opening an app on the iPhone can wake this Mac. Before macOS 27, the Wake Mac it makes can't do that.
+    @ObservationIgnored public var appsWakeIt = true
     /// Whether the last press by hand was such a first one.
     public private(set) var lastWasFirst = false
 
@@ -135,7 +139,7 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var agentsHeard = 0.0       // in `awake` time
     @ObservationIgnored private var clockThen = 0.0         // `clockIs` when the dates in `sessions` were right
     @ObservationIgnored private var mac: MacState?          // nil until the first reading, or if readings stop
-    @ObservationIgnored private var phoneSeen: Double?
+    @ObservationIgnored private var phoneSeen: [PhoneWay: Double] = [:]
     @ObservationIgnored private var wasOnline = false       // stays false if the iPhone part isn't set up
     @ObservationIgnored private var offlineSince: Double?
     @ObservationIgnored private var problems: [Part: String] = [:]
@@ -257,7 +261,8 @@ public struct SystemClock: TimeKeeping {
         ]
         if settings.wakesFromPhone {
             // Quitting right after a press must not cut off whoever is about to connect. A turned back clock says nothing.
-            if let pressed = saved.pressed, pressed <= clock.now { phoneSeen = clock.steady - clock.now.timeIntervalSince(pressed) }
+            phoneSeen = [PhoneWay.tap: saved.pressed, .open: saved.opened].compactMapValues { $0 }.filter { $1 <= clock.now }
+                .mapValues { clock.steady - clock.now.timeIntervalSince($0) }
             switchPhone()
         }
         await phoneSwitch?.value
@@ -267,7 +272,7 @@ public struct SystemClock: TimeKeeping {
     private func switchPhone() {
         guard !listeners.isEmpty, !quitting else { return }
         let isOn = settings.wakesFromPhone
-        if !isOn { phoneSeen = nil; saved.pressed = nil; wasOnline = false; offlineSince = nil }
+        if !isOn { phoneSeen = [:]; saved.pressed = nil; saved.opened = nil; wasOnline = false; offlineSince = nil }
         let answer: @Sendable (PhoneEvent) async -> PhoneReply = { [weak self] event in
             await self?.reply(to: event) ?? PhoneReply(battery: 0, charging: false, agents: [], lastSleep: nil)
         }
@@ -356,14 +361,15 @@ public struct SystemClock: TimeKeeping {
     /// Whether the iPhone couldn't keep it awake.
     private func isAtLimit(_ mac: MacState) -> Bool {
         let now = clock.now
-        return [.allowSleep(.batteryFloor), .allowSleep(.heat)].contains(decide(sessions: [], phoneSeen: now, mac: mac, settings: limits, now: now))
+        return [.allowSleep(.batteryFloor), .allowSleep(.heat)].contains(decide(sessions: [], phoneSeen: [.tap: now], mac: mac, settings: limits, now: now))
     }
 
     private func heard(_ event: PhoneEvent) {
         guard settings.wakesFromPhone else { return }   // the last news of a connection that is closing
         switch event {
         case .wake(let date, let byHand):
-            phoneUsed(at: date)
+            if byHand { saved.saysTaps = true }
+            phoneUsed(at: date, by: byHand || !saved.saysTaps || !appsWakeIt ? .tap : .open)
             if !byHand { lastAutomation = date; return }
             if saved.awaitsFirstPress, setupWaitsForPress() { saved.awaitsFirstPress = false; firstPress = date }
             lastWasFirst = date == firstPress       // the same press may come twice, see `phoneUsed`
@@ -372,16 +378,18 @@ public struct SystemClock: TimeKeeping {
     }
 
     /// The same press may come twice: once by itself and once with the question for an answer.
-    private func phoneUsed(at date: Date) {
+    /// Not every Wake Mac says whether it was tapped, see `PhoneEvent`. Until one has, each wake counts as a tap, or that would
+    /// hold for too short.
+    private func phoneUsed(at date: Date, by way: PhoneWay) {
         // The iPhone's clock may be a little ahead.
         let age = max(0, clock.now.timeIntervalSince(date)), seen = clock.steady - age
-        phoneSeen = max(seen, phoneSeen ?? seen)
+        phoneSeen[way] = max(seen, phoneSeen[way] ?? seen)
         saved.heardFromPhone = true
-        saved.pressed = min(date, clock.now)
+        if way == .tap { saved.pressed = min(date, clock.now) } else { saved.opened = min(date, clock.now) }
         lastPress = date
         noticeSleep()
         // Once the Mac was let go, using the iPhone may start a new hold, even after a limit.
-        if age < settings.phoneMinutes * 60 {
+        if age < settings.minutes(after: way) * 60 {
             sleptAnyway = nil
             if !held { stopped = nil; gaveUp = false }
         }
@@ -476,7 +484,7 @@ public struct SystemClock: TimeKeeping {
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
             if let told = saved.cutOffTold, isOver(told, for: mac) { saved.cutOffTold = nil }
 
-            decision = decide(sessions: sessions, phoneSeen: phoneSeen.map(date), mac: mac, settings: limits, runIsNear: plans.needMac(at: now), now: now)
+            decision = decide(sessions: sessions, phoneSeen: phoneSeen.mapValues(date), mac: mac, settings: limits, runIsNear: plans.needMac(at: now), now: now)
 
             if [.hold(.phoneInUse), .hold(.waitingForYou), .hold(.agentEnded)].contains(decision), mac.lidClosedSince != nil, mac.onBattery,
                let offlineSince, steady - max(offlineSince, waitingSince(now)) >= Self.longestOffline {
@@ -505,6 +513,9 @@ public struct SystemClock: TimeKeeping {
         new.questions = sessions.compactMap(\.question)
         // With the lid still closed somebody may use the iPhone, and the work may even be done before anyone is back.
         if let cut = saved.cutOff, mac != nil, mac?.lidClosedSince == nil, clock.timeAsleep - cut.asleep > 1 { new.cutOff = cut.reason }
+        if decision == .hold(.phoneInUse) {
+            new.phoneWay = phoneSeen.max { $0.value + settings.minutes(after: $0.key) * 60 < $1.value + settings.minutes(after: $1.key) * 60 }?.key
+        }
         if decision == .hold(.plannedRun) { new.nextRun = plans.next(at: now) }
         else if decision == .allowSleep(.agentsDone), let wake = plans.nextWake(after: now), wake == timedWake.date { new.nextRun = wake + Plans.ahead }
         if new != status { status = new; statusChanged() }
@@ -758,7 +769,7 @@ public struct SystemClock: TimeKeeping {
         guard mac?.lidClosedSince != nil, mayAskForSleep else { return }
         leaving = (clock.timeAsleep, saved.lastSleep, saved.cutOff)
         // A press that a limit refused is as good a reason as an agent it cut off.
-        let pressed = phoneSeen.map { clock.steady - $0 < settings.phoneMinutes * 60 } ?? false
+        let pressed = phoneSeen.contains { clock.steady - $1 < settings.minutes(after: $0) * 60 }
         if let failure {
             sleeps(because: failure, at: clock.now)
             if pressed { saved.lastSleep = failure }
@@ -850,8 +861,10 @@ public struct SystemClock: TimeKeeping {
         var awaitsFirstPress = false
         /// The iPhone was told that this Mac can't stay awake, and it hasn't been able to since.
         var saidNoStay = false
-        /// When the iPhone was last used.
-        var pressed: Date?
+        /// When Wake Mac was last tapped, and when Claude or ChatGPT was last opened on the iPhone.
+        var pressed: Date?, opened: Date?
+        /// The Wake Mac in use says when somebody taps it. Then every other wake came from opening an app.
+        var saysTaps = false
         /// What the user doesn't want the Mac awake for. An update may restart Yawn before that time comes.
         var skipped: Set<Date> = []
         var loginItemWasSet = false
@@ -878,6 +891,8 @@ public struct SystemClock: TimeKeeping {
             awaitsFirstPress = (try? saved.decode(Bool.self, forKey: .awaitsFirstPress)) ?? false
             saidNoStay = (try? saved.decode(Bool.self, forKey: .saidNoStay)) ?? false
             pressed = try? saved.decode(Date.self, forKey: .pressed)
+            opened = try? saved.decode(Date.self, forKey: .opened)
+            saysTaps = (try? saved.decode(Bool.self, forKey: .saysTaps)) ?? false
             skipped = (try? saved.decode(Set<Date>.self, forKey: .skipped)) ?? []
             setupWasBegun = (try? saved.decode(Bool.self, forKey: .setupWasBegun)) ?? false
             if saved.contains(.lastCounted) { lastCounted = (try? saved.decode(Int.self, forKey: .lastCounted)) ?? Self.unknownDay }

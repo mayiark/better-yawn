@@ -7,7 +7,7 @@ private func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 
 private func run(_ sessions: [AgentSession] = [], phone: Date? = nil, mac: MacState = .init(), change: (inout YawnSettings) -> Void = { _ in }) -> Decision {
     var settings = YawnSettings()
     change(&settings)
-    return decide(sessions: sessions, phoneSeen: phone, mac: mac, settings: settings, now: now)
+    return decide(sessions: sessions, phoneSeen: phone.map { [.tap: $0] }, mac: mac, settings: settings, now: now)
 }
 private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes: Double, commands: Int = 0) -> AgentSession {
     AgentSession(id: "s", agent: agent, state: state, since: ago(minutes), runningCommands: commands)
@@ -36,8 +36,8 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
 }
 
 @Test func phoneHoldsForAFewMinutes() {
-    #expect(run(phone: ago(4)) == .hold(.phoneInUse))
-    #expect(run(phone: ago(6)) == .allowSleep(.agentsDone))
+    #expect(run(phone: ago(14)) == .hold(.phoneInUse))
+    #expect(run(phone: ago(16)) == .allowSleep(.agentsDone))
 }
 
 @Test func safetyBeatsEverything() {
@@ -54,10 +54,10 @@ private func session(_ agent: AgentKind, _ state: AgentSession.State, _ minutes:
     let agents = [session(.claude, .working, 1), session(.codex, .waitingForUser, 1, commands: 1)]
     func off(_ phone: Date? = nil, _ mac: MacState = .init()) -> Decision { run(agents, phone: phone, mac: mac) { $0.enabled = false } }
     #expect(off() == .allowSleep(.turnedOff))
-    #expect(off(ago(4)) == .hold(.phoneInUse))
-    #expect(off(ago(6)) == .allowSleep(.turnedOff))
-    #expect(off(ago(4), .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.batteryFloor))
-    #expect(off(ago(4), .init(heat: .critical)) == .allowSleep(.heat))
+    #expect(off(ago(14)) == .hold(.phoneInUse))
+    #expect(off(ago(16)) == .allowSleep(.turnedOff))
+    #expect(off(ago(14), .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.batteryFloor))
+    #expect(off(ago(14), .init(heat: .critical)) == .allowSleep(.heat))
     #expect(off(nil, .init(onBattery: true, batteryPercent: 20)) == .allowSleep(.turnedOff))
 }
 
