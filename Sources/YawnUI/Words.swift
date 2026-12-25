@@ -32,6 +32,27 @@ func minutes(_ value: Double) -> String {
     value == 1 ? "1 minute" : "\(value.formatted(.number.precision(.fractionLength(0...1)))) minutes"
 }
 
+/// The settings with a time: their names, and the minutes to choose from.
+enum Wait: CaseIterable {
+    case agent, tap, open
+
+    var title: String {
+        switch self {
+        case .agent: "After an agent stops, stay awake for"
+        case .tap: "After you tap Wake Mac, stay awake for"
+        case .open: "After you open Claude or ChatGPT, stay awake for"
+        }
+    }
+    var choices: [Double] { self == .agent ? [0, 5, 10, 15, 30] : [5, 10, 15, 30] }
+    var setting: WritableKeyPath<YawnSettings, Double> {
+        switch self {
+        case .agent: \.graceMinutes
+        case .tap: \.tapMinutes
+        case .open: \.openMinutes
+        }
+    }
+}
+
 extension PhoneTrouble {
     /// Shown above the button "Set up again", which asks for the password if the helper is missing.
     var text: String {

@@ -96,6 +96,12 @@ import YawnCore
         #expect(SettingsView.offered([10, 15, 20], 15) == [10, 15, 20])
     }
 
+    @Test func offersTheMinutesFromBeforeTheUserChanges() {
+        for wait in Wait.allCases {
+            #expect(wait.choices.contains(YawnSettings()[keyPath: wait.setting]) && wait.choices == wait.choices.sorted() && wait.choices.last == 30)
+        }
+    }
+
     /// The iPhone's page was open, but no press has arrived.
     @Test func aSkippedIPhoneIsNotSetUp() {
         let fake = FakeController(steps: [.phone: .needsYou("")])
@@ -170,6 +176,13 @@ import YawnCore
         new.graceMinutes = 30
         stage.changed(from: old, to: new)
         #expect(stage.prop == .clock(0.5))
+        new = old
+        new.tapMinutes = 10
+        stage.changed(from: old, to: new)
+        #expect(stage.prop == .clock(10.0 / 60))
+        new.openMinutes = 15
+        stage.changed(from: old, to: new)
+        #expect(stage.prop == .clock(0.25))
         var without = old
         without.wakesFromPhone = false
         stage.changed(from: old, to: without)

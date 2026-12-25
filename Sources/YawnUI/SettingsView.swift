@@ -109,7 +109,7 @@ struct SettingsView: View {
         Rows(spacing: 9 * u, u: u, tallest: tallest - 44) {
             heading("Settings", 34).padding(.bottom, 6)
             switched("Keep my Mac awake while agents work", bind(\.enabled))
-            choice("After an agent stops, stay awake for", \.graceMinutes, [0, 5, 10, 15, 30], minutes)
+            wait(.agent)
                 .modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
             // One that is lost can be given up here, or the menu would ask for good.
@@ -232,6 +232,8 @@ struct SettingsView: View {
                                                       _ values: [Value], _ name: @escaping (Value) -> String) -> some View {
         Choice(title: title, value: bind(path), values: Self.offered(values, controller.settings[keyPath: path]), name: name)
     }
+
+    private func wait(_ wait: Wait) -> some View { choice(wait.title, wait.setting, wait.choices, minutes) }
 
     /// A value set some other way still has its place between the others.
     static func offered<Value: Hashable & Comparable>(_ values: [Value], _ current: Value) -> [Value] {
