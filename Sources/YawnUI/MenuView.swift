@@ -250,9 +250,9 @@ extension YawnStatus {
             let others = workingAgents.filter { agent in !questions.contains { $0.agent == agent } }
             return .init(title: waiting, text: others.isEmpty ? "\(awake)." : others.working)
         case .hold(.waitingForYou):
-            return .init(title: waiting, text: "Your Mac stays awake for up to \(minutes(settings.graceMinutes)) so you can reply.")
+            return .init(title: waiting, text: "Your Mac stays awake for up to \(minutes(wait ?? settings.graceMinutes)) so you can reply.")
         case .hold(.agentEnded):
-            return questions.isEmpty ? .init(title: awake, text: "For up to \(minutes(settings.graceMinutes)) after an agent stops.") : .init(title: waiting, text: "\(awake).")
+            return questions.isEmpty ? .init(title: awake, text: "For up to \(minutes(wait ?? settings.graceMinutes)) after an agent stops.") : .init(title: waiting, text: "\(awake).")
         case .hold(.phoneInUse):
             return questions.isEmpty ? .init(title: awake, text: "Your iPhone is using it.") : .init(title: waiting, text: "\(awake).")
         case .hold(.plannedRun):

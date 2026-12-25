@@ -183,6 +183,16 @@ import YawnCore
         }
     }
 
+    /// After a tap on Wake Mac the Mac waits longer for the answer than Settings say.
+    @Test func saysTheWaitThatCounts() {
+        for (wait, text) in [(Double?.none, "5 minutes"), (15, "15 minutes")] {
+            var waiting = YawnStatus(decision: .hold(.waitingForYou)), ended = YawnStatus(decision: .hold(.agentEnded))
+            (waiting.wait, ended.wait) = (wait, wait)
+            #expect(waiting.menuWords(.init()).text == "Your Mac stays awake for up to \(text) so you can reply.")
+            #expect(ended.menuWords(.init()).text == "For up to \(text) after an agent stops.")
+        }
+    }
+
     /// Old news stays true: no number that may have been changed since.
     @Test func saysWhyItSleptEarly() {
         func text(_ reason: SleepReason) -> String { YawnStatus(lastSleep: reason).menuWords(.init()).text }

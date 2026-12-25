@@ -472,6 +472,152 @@ private struct FakeSensors: MacSensing {
         withExtendedLifetime(w) {}
     }
 
+    /// Somebody woke the closed Mac, and reads the agent's answer on the iPhone. Nothing arrives here meanwhile.
+    @Test(arguments: [true, false], [5.0, 30]) func thereIsTimeToReadTheAnswer(byTap: Bool, grace: Double) async {
+        let w = await World()
+        w.yawn.settings.graceMinutes = grace
+        await w.lid(closed: true)
+        await w.wakes(byHand: true)
+        if !byTap {
+            await w.wait(16 * 60)
+            w.clock.nap(3600)
+            w.blocker.calls = []
+            await w.wakes(byHand: false)
+        }
+        await w.agent(.working)
+        await w.wait(20 * 60)
+        await w.agent(.waitingForUser)
+        #expect(w.yawn.status.decision == .hold(.waitingForYou))
+        let wait = max(grace, byTap ? 15 : 5)
+        #expect(w.yawn.status.wait == wait)
+        await w.wait(Int(wait) * 60 - 60)
+        #expect(w.yawn.status.decision == .hold(.waitingForYou) && w.blocker.count(.release) == 0)
+        // The next message, and its answer.
+        await w.agent(.working)
+        await w.wait(60)
+        await w.agent(.waitingForUser)
+        await w.wait(Int(wait) * 60 - 10)
+        #expect(w.blocker.count(.release) == 0)
+        await w.wait(25)
+        #expect(w.blocker.calls.suffix(2) == [.release, .sleep] && w.yawn.status.wait == nil)
+        // It was let go, so the next time is as usual.
+        await w.agent(.working)
+        await w.agent(.waitingForUser)
+        #expect(w.yawn.status.wait == grace)
+    }
+
+    /// What came first, and what ends it.
+    @Test(arguments: ["lid", "app", "slept", "switch", "open lid", "only an app", "Yawn crashed", "Yawn quit"]) func howLongTheIPhoneCounts(what: String) async throws {
+        let w = await World()
+        var yawn = w.yawn, now = w
+        if what != "open lid" { await w.lid(closed: true) }
+        await w.wakes(byHand: true)
+        if what == "only an app" { w.clock.nap(3600); await w.wakes(byHand: false) }
+        await w.agent(.working)
+        await w.wait(60)
+        switch what {
+        case "lid": await w.lid(closed: false); await w.lid(closed: true)
+        case "app": await w.wakes(byHand: false)
+        case "slept": w.clock.nap(3600); await w.wait(1); await w.lid(closed: false); await w.lid(closed: true)
+        case "switch": w.yawn.settings.wakesFromPhone = false; w.yawn.settings.wakesFromPhone = true
+        case "open lid": await w.lid(closed: true)
+        case "Yawn crashed", "Yawn quit":
+            // Quitting it lets a closed Mac go. After a crash it opens again by itself.
+            if what == "Yawn quit" { await w.yawn.stop() } else { w.blocker.fallsAsleep = {} }     // it is gone, and does nothing more
+            let file = w.file.deletingLastPathComponent().appending(path: "again/state.json")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: w.file, to: file)
+            now = await World(file: file, clock: w.clock, mac: w.mac)
+            yawn = now.yawn
+            await now.agent(.working)
+        default: break
+        }
+        await now.wait(20 * 60)
+        await now.agent(.waitingForUser)
+        #expect(yawn.status.wait == (["app", "Yawn crashed"].contains(what) ? 15 : 5), "\(yawn.status.decision)")
+        withExtendedLifetime(w) {}
+    }
+
+    /// A script that asks an agent every quarter of an hour, or a loop: each answer begins the wait again, and it must not go on for good.
+    @Test(arguments: ["script", "loop"], [true, false]) func aTapDoesNotKeepItAwakeForGood(what: String, usedAgain: Bool) async {
+        let w = await World()
+        await w.lid(closed: true)
+        await w.wakes(byHand: true)
+        func round() async {
+            if what == "script" {
+                await w.agent(.working); await w.hours(0.1)
+                await w.agent(.waitingForUser, isGone: true); await w.hours(0.2)
+            } else {
+                await w.loop(24, state: .working); await w.hours(0.1)
+                await w.loop(24); await w.hours(0.4)
+            }
+        }
+        var began = w.clock.steady
+        while w.clock.steady - began < 2.5 * 3600 { await round() }
+        #expect(w.blocker.count(.release) == 0, "somebody may still read on the iPhone")
+        if usedAgain {
+            await w.wakes(byHand: false)
+            began = w.clock.steady
+            while w.clock.steady - began < 2.5 * 3600 { await round() }
+            #expect(w.blocker.count(.release) == 0, "it was used since")
+        }
+        while w.clock.steady - began < 4 * 3600, w.blocker.count(.sleep) == 0 { await round() }
+        #expect(w.blocker.count(.sleep) == 1)
+        await w.agent(.waitingForUser)
+        #expect(w.yawn.status.wait ?? 5 == 5)
+    }
+
+    /// Any order of taps, opened apps, answers, the lid and sleep, with any choice of minutes. Once nothing happens any more, the
+    /// closed Mac sleeps after the longest of the three times.
+    @Test func whateverTheIPhoneDidItEnds() async {
+        for _ in 0..<60 {
+            let w = await World()
+            var story: [String] = []
+            let grace = [0.0, 5, 10, 15, 30].randomElement()!, tap = [5.0, 10, 15, 30].randomElement()!, open = [5.0, 10, 15, 30].randomElement()!
+            (w.yawn.settings.graceMinutes, w.yawn.settings.tapMinutes, w.yawn.settings.openMinutes) = (grace, tap, open)
+            for _ in 0..<12 {
+                let what = ["tap", "open", "press", "works", "answers", "ended", "closed", "opened", "nap", "minutes"].randomElement()!
+                story.append(what)
+                switch what {
+                case "tap", "open": await w.wakes(byHand: what == "tap")
+                case "press": _ = await Press(w).reply
+                case "works": await w.agent(.working)
+                case "answers", "ended": await w.agent(.waitingForUser, isGone: what == "ended")
+                case "closed", "opened": await w.lid(closed: what == "closed")
+                case "nap": w.clock.nap(600); await w.settle()
+                default: await w.hours(0.1)
+                }
+            }
+            await w.agent(.waitingForUser)
+            await w.lid(closed: true)
+            await w.hours((max(grace, tap, open) + 12) / 60)
+            #expect([.allowSleep(.agentsDone), .allowSleep(.choseSleep)].contains(w.yawn.status.decision) && w.blocker.calls.last != .block,
+                    "\(grace) \(tap) \(open) \(story)")
+        }
+    }
+
+    /// The longer wait gives way like the usual one.
+    @Test(arguments: ["heat", "battery", "Sleep", "switch"]) func whatEndsTheWaitEarly(why: String) async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        await w.lid(closed: true)
+        await w.wakes(byHand: true)
+        await w.agent(.working)
+        await w.wait(20 * 60)
+        await w.agent(.waitingForUser)
+        await w.wait(8 * 60)
+        #expect(w.yawn.status.decision == .hold(.waitingForYou) && w.blocker.count(.release) == 0)
+        switch why {
+        case "heat": w.change { $0.heat = .critical }
+        case "battery": w.change { $0.batteryPercent = 20 }
+        case "Sleep": w.clock.nap(60)       // somebody chose it
+        default: w.yawn.settings.wakesFromPhone = false
+        }
+        await w.settle()
+        await w.wait(10)
+        #expect(w.yawn.status.decision != .hold(.waitingForYou) && w.blocker.count(.release) > 0, "\(w.yawn.status.decision)")
+    }
+
     /// The whole time, not only at the press.
     @Test(arguments: ["heat", "battery", "Sleep", "no internet", "switch"]) func whatEndsAPressEarly(why: String) async {
         let w = await World()
