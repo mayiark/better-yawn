@@ -208,11 +208,12 @@ enum ProcessSnapshot {
         return last.time
     }
 
-    /// Whether Claude Code was started with `-p` or `--print`, also as part of `-cp`. If in doubt, true.
+    /// Whether Claude Code was started with `-p` or `--print`, also as part of `-cp`. If in doubt, true. A text that begins with
+    /// "- ", such as a list for `--append-system-prompt`, is no option.
     static func onlyPrints(in block: UnsafeRawBufferPointer) -> Bool {
-        let dash = UInt8(ascii: "-")
+        let dash = UInt8(ascii: "-"), space = UInt8(ascii: " ")
         return hasArgument(in: block) { number, text in
-            number > 0 && text.first == dash && (text.starts(with: "--print".utf8) || text.dropFirst().first != dash && text.contains(UInt8(ascii: "p")))
+            number > 0 && text.first == dash && (text.starts(with: "--print".utf8) || ![dash, space].contains(text.dropFirst().first) && text.contains(UInt8(ascii: "p")))
         }
     }
 

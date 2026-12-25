@@ -63,6 +63,15 @@ import Testing
         #expect(block(count: Int32(texts.count), texts + ["exec"]).withUnsafeBytes { ProcessSnapshot.codexRole(in: $0) } == role)
     }
 
+    @Test func whatOnlyPrints() {
+        func prints(_ texts: [String]) -> Bool {
+            block(count: Int32(texts.count + 1), ["claude"] + texts + ["-p"]).withUnsafeBytes { ProcessSnapshot.onlyPrints(in: $0) }
+        }
+        let list = ["--append-system-prompt", "- use pnpm\n- keep it simple"]
+        for one in [["-p"], ["-p", "- fix the parser"], list + ["-p", "fix it"], ["--print"], ["-cp"], ["-pc"], ["-pr0a1b-2c"], ["--model", "opus", "-dp", "fix it"]] { #expect(prints(one), "\(one)") }
+        for window in [[], list, ["- fix the parser"], ["fix -p"], ["--permission-mode", "plan"], ["-c"], ["-"]] { #expect(!prints(window), "\(window)") }
+    }
+
     /// These leave out the user's settings, so that no event comes from them (tried with Claude Code 2.1.355).
     @Test func settingsOfItsOwn() {
         func hasOwn(_ path: String, _ texts: [String]) -> Bool {
