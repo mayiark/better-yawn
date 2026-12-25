@@ -778,7 +778,7 @@ struct NoPhone: PhoneLinking {
         // If a wake request came first after all, the keys stay. `checkForAWhile` notices it once the
         // coordinator has heard of it.
         guard !Task.isCancelled, (try? await link.unpairIfUnused()) == true else { return }
-        coordinator.madePhoneKeys = false
+        coordinator.deletedPhoneKeys()
         phoneShortcut = nil
         mayStillBeAdded = false
     }
@@ -1071,7 +1071,7 @@ struct NoPhone: PhoneLinking {
         forgetting = nil
         if problem == nil {
             coordinator.forgetPhone()
-            coordinator.madePhoneKeys = false
+            coordinator.deletedPhoneKeys()
             (phoneShortcut, phoneIsTaken, keyIsMissing) = (nil, false, false)
             ownServer = server?.absoluteString ?? ""
         }

@@ -40,6 +40,14 @@ public struct SystemClock: TimeKeeping {
     /// Call this when the iPhone gets new keys or this Mac moves to another server. Then
     /// only a new wake request counts.
     public func forgetPhone() { saved.heardFromPhone = false }
+
+    /// Call this when this Mac's keys for the iPhone were deleted. Yawn then has no connection to its server, and that
+    /// no longer means that the internet is gone, so agents keep the whole wait.
+    public func deletedPhoneKeys() {
+        madePhoneKeys = false
+        (wasOnline, offlineSince) = (false, nil)
+    }
+
     /// When the last wake request arrived since Yawn was opened, whether the user tapped Wake Mac or opened an app.
     public private(set) var lastPress: Date?
     /// When the last wake request arrived that doesn't say that the user tapped Wake Mac.

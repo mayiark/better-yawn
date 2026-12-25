@@ -1764,6 +1764,27 @@ private struct FakeSensors: MacSensing {
         #expect(w.blocker.count(.sleep) == 0)
     }
 
+    /// Someone looked at the iPhone's page in setup, which connects Yawn to its server, and left it without adding Wake Mac.
+    @Test(arguments: [true, false]) func withoutAnIPhoneAnymoreTheFullWaitCounts(closesLater: Bool) async {
+        let w = await World()
+        w.yawn.settings.graceMinutes = 10
+        w.change { $0.onBattery = true }
+        w.phone.input.yield(.connected(true))
+        await w.settle()
+        // The news that the connection is closed may come before the keys count as deleted, or after.
+        if closesLater { w.yawn.deletedPhoneKeys() }
+        w.phone.input.yield(.connected(false))
+        await w.settle()
+        if !closesLater { w.yawn.deletedPhoneKeys() }
+        await w.workWithLidClosed()
+        await w.wait(400)
+        await w.agent(.waitingForUser)
+        await w.wait(590)
+        #expect(w.blocker.count(.sleep) == 0 && w.yawn.status.decision == .hold(.waitingForYou))
+        await w.wait(25)
+        #expect(w.blocker.count(.sleep) == 1 && w.phone.checks == 0)
+    }
+
     @Test func aMacThatCooledDownDoesNotStartAgainByItself() async {
         let w = await World()
         await w.workWithLidClosed()
