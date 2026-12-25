@@ -13,12 +13,14 @@ public protocol Surroundings: Sendable {
     @MainActor func open(_ app: HostApp)
 }
 
-/// Runs `PopUpRules` with the real time, and does what the button says. A screen shows `popUp` and calls the rest.
+/// Runs `PopUpRules` in real time and does what the button says. A view shows `popUp` and calls the other functions.
 @MainActor @Observable public final class PopUpKeeper {
     public private(set) var popUp: PopUp?
     /// Opens Yawn's setup, for when Yawn itself needs something. If the pop-up named agents, only for those.
     @ObservationIgnored public var showSetup: ([AgentKind]?) -> Void = { _ in }
-    /// The pop-up about Yawn itself was on screen for its full time, or the person closed it or pressed its button.
+    /// Called when a pop-up about Yawn itself went away and doesn't have to come back: it was on screen for its
+    /// full time, the user closed it or pressed its button, Yawn came to the front, or pop-ups were turned off.
+    /// Not called after `close(unseen: true)`.
     @ObservationIgnored public var needWasSeen: (YawnNeed) -> Void = { _ in }
 
     @ObservationIgnored private let mac: any Surroundings
@@ -63,20 +65,21 @@ public protocol Surroundings: Sendable {
 
     public func pointer(inside: Bool) { tell(.pointer(inside: inside)) }
 
-    /// Whether it waits until it is closed or answered.
+    /// Whether the pop-up stays until it is closed or answered.
     public func staysOpen(_ stays: Bool) { tell(.staysOpen(stays)) }
 
-    /// Say if nobody saw the pop-up, because something else already told them about it.
+    /// Closes the pop-up. Pass `unseen` if the user didn't see it, because something else already told them.
     public func close(unseen: Bool = false) {
         isUnseen = unseen
         tell(.closed)
         isUnseen = false
     }
 
-    /// If the one about Yawn itself can't be on screen now.
+    /// Call this if there is no room for the pop-up about Yawn itself now.
     public func putOff() { tell(.putOff) }
 
-    /// The button. With one button for each agent, say whose it is. Otherwise it opens the first one's app.
+    /// The pop-up's button. If each agent has its own button, pass that agent. Otherwise
+    /// this opens the first one's app.
     public func open(_ asker: PopUp.Asker? = nil) {
         switch popUp {
         case .agents(let askers):
@@ -96,7 +99,7 @@ public protocol Surroundings: Sendable {
         for event in events { rules.handle(event, now: clock.awake) }
         if popUp != rules.popUp { popUp = rules.popUp }
         timer?.cancel()
-        // Last, because the answer may be more news.
+        // This runs last, because `needWasSeen` may lead to the next call of `tell`.
         defer { if case .yawn(let need) = before, popUp != before, rules.needIsHandled, !isUnseen { needWasSeen(need) } }
         guard let next = rules.nextCheck else { return }
         // If the Mac sleeps meanwhile this ends too early, and then simply waits again.

@@ -3,9 +3,11 @@ import Observation
 
 /// The time, and a way to wait. Tests use a fake one.
 public protocol TimeKeeping: Sendable {
-    /// What the clock says. It can be corrected at any moment, so nothing here measures time with it.
+    /// What the clock shows. It can be set to another time at any moment, so durations are
+    /// measured with `steady` where possible.
     var now: Date { get }
-    /// Seconds that ignore such corrections. Time asleep counts, as in the helper: a limit may come early, never late.
+    /// Seconds that keep counting during sleep and don't change when the clock is set, as in the helper. Because time
+    /// asleep counts, a wait may end early, but never late.
     var steady: Double { get }
     /// Seconds this Mac has spent asleep since it started up. Growing means it really slept.
     var timeAsleep: Double { get }
@@ -26,54 +28,61 @@ public struct SystemClock: TimeKeeping {
 
 /// Ties the app together: listens to the agents, the iPhone and the Mac, asks `decide`, and acts on the answer.
 ///
-/// It runs on the main actor on purpose. If the app hangs, the renewals stop and the blocker restores normal sleep.
+/// It runs on the main actor on purpose. If the app hangs, the renewals stop too, and the helper restores normal sleep.
 @MainActor @Observable public final class Coordinator {
     public private(set) var status = YawnStatus()
     /// Runs after every change of `status`.
     @ObservationIgnored public var statusChanged: () -> Void = {}
 
-    /// Whether a genuine message from the iPhone has ever arrived.
+    /// Whether a genuine wake request from the iPhone has ever arrived, or since the last `forgetPhone`.
     public var heardFromPhone: Bool { saved.heardFromPhone }
 
-    /// After pairing with new keys, only a new message counts.
+    /// Call this when the iPhone gets new keys or this Mac moves to another server. Then
+    /// only a new wake request counts.
     public func forgetPhone() { saved.heardFromPhone = false }
-    /// When a press last arrived since Yawn was opened.
+    /// When the last wake request arrived since Yawn was opened, whether the user tapped Wake Mac or opened an app.
     public private(set) var lastPress: Date?
-    /// When the iPhone last did that without a press, as far as it says.
+    /// When the last wake request arrived that doesn't say that the user tapped Wake Mac.
+    /// Usually the iPhone's automation sent it.
     public private(set) var lastAutomation: Date?
 
-    /// A new Wake Mac was made. The next press by hand that setup waits for is its first one, and opens the list of automations on
-    /// the iPhone.
+    /// Call this when a new Wake Mac was made. The next tap that arrives while setup waits for one counts as its first,
+    /// and makes the iPhone open its list of automations.
     public func madeWakeMac() { saved.awaitsFirstPress = true }
-    /// Anybody else only wants to hear that the Mac is awake.
+    /// Whether setup is waiting for a tap now. Outside setup, the iPhone doesn't open that list.
     @ObservationIgnored public var setupWaitsForPress: () -> Bool = { true }
     @ObservationIgnored private var firstPress: Date?
-    /// Wake Mac may be on another iPhone from now on, which perhaps doesn't say when somebody taps it.
+    /// Call this when the iPhone may have another Wake Mac from now on, which perhaps
+    /// doesn't say when the user taps it.
     public func addedWakeMac() { saved.saysTaps = false }
-    /// Whether opening an app on the iPhone can wake this Mac. Before macOS 27, the Wake Mac it makes can't do that.
+    /// Whether opening Claude or ChatGPT on the iPhone can wake this Mac. A Wake Mac made
+    /// on a macOS before 27 can't do that.
     @ObservationIgnored public var appsWakeIt = true
-    /// Whether the last press by hand was such a first one.
+    /// Whether the last tap was the first one on a new Wake Mac.
     public private(set) var lastWasFirst = false
 
-    /// Whether setup made the iPhone's first keys. Until a press arrives, they are only good for setting it up.
+    /// Whether setup made new keys for the iPhone that nothing uses yet. If the user leaves setup before Wake Mac is
+    /// added or a wake request arrives, Yawn can delete them again.
     public var madePhoneKeys: Bool {
         get { saved.madePhoneKeys }
         set { saved.madePhoneKeys = newValue }
     }
 
-    /// Whether opening at login was already turned on once. After that it is the user's choice, so Yawn leaves it alone.
+    /// Whether opening at login was already turned on once, or changed by the user. After that it is the user's
+    /// choice, so Yawn leaves it alone on this Mac.
     public var loginItemWasSet: Bool {
         get { saved.loginItemWasSet }
         set { saved.loginItemWasSet = newValue }
     }
 
-    /// The Mac on which Yawn last saw itself open at login. Nil if it was switched off since.
+    /// An identifier of the Mac on which Yawn last saw that it opens at login. Nil if that was switched off since.
     public var loginItemMac: String? {
         get { saved.loginItemMac }
         set { saved.loginItemMac = newValue }
     }
 
-    /// Whether the user pressed the button on setup's first screen while that said what Yawn sends. Nothing is sent before.
+    /// Whether the user has pressed the button on setup's first screen while it said what Yawn sends. Before that, Yawn
+    /// doesn't send its daily count.
     public var setupWasBegun: Bool {
         get { saved.setupWasBegun }
         set { saved.setupWasBegun = newValue }
@@ -100,7 +109,8 @@ public struct SystemClock: TimeKeeping {
         set { saved.setupWasFinished = newValue }
     }
 
-    /// The setup steps that were done at some time, by name. If one of these stops working the user wants to know.
+    /// The setup steps that have worked at some time, by name. If one of them stops working, the user wants to know.
+    /// `Controller` also notes here which of these problems the user has already heard of.
     public var stepsThatWorked: Set<String> {
         get { saved.stepsThatWorked }
         set { saved.stepsThatWorked = newValue }
@@ -116,12 +126,14 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
-    /// A helper before version 6 stops at `serious` whatever the user chose.
+    /// Whether the installed helper is an old one. Before version 6, the helper always refuses from
+    /// `serious` heat on, whatever the user chose.
     public var helperStopsAtHot = false { didSet { if helperStopsAtHot != oldValue { recheck() } } }
     private var limits: YawnSettings {
         var limits = settings
         if helperStopsAtHot { limits.stopsAtHot = true }
-        // Whoever woke the closed Mac reads the answer on the iPhone too, and nothing arrives here meanwhile.
+        // If the iPhone woke the closed Mac, the user may read the answer there too, and nothing tells Yawn. So after
+        // an agent stops, the Mac then stays awake at least as long as after that use of the iPhone.
         if let used = phoneSeen.values.max(), clock.steady - used < Self.longestAway {
             limits.graceMinutes = saved.wokenBy.reduce(limits.graceMinutes) { max($0, settings.minutes(after: $1)) }
         }
@@ -137,103 +149,116 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let log: @Sendable (String) -> Void
 
-    // What it knows. Times are `clock.steady`, except where they come from outside or are compared with such a date.
+    // What it knows. Times are `clock.steady`, except where a comment says otherwise, where they come from outside, or
+    // where they are compared with such a date.
     private var saved: Saved { didSet { if saved != oldValue { save() } } }
     @ObservationIgnored private var sessions: [AgentSession] = []
-    @ObservationIgnored private var agentsHeard = 0.0       // in `awake` time
-    @ObservationIgnored private var clockThen = 0.0         // `clockIs` when the dates in `sessions` were right
+    @ObservationIgnored private var agentsHeard = 0.0       // when the last news of them came, in `awake` time
+    @ObservationIgnored private var clockThen = 0.0         // the value of `clockIs` that the dates in `sessions` belong to
     @ObservationIgnored private var mac: MacState?          // nil until the first reading, or if readings stop
     @ObservationIgnored private var phoneSeen: [PhoneWay: Double] = [:]
-    @ObservationIgnored private var wasOnline = false       // stays false if the iPhone part isn't set up
+    @ObservationIgnored private var wasOnline = false       // true once Yawn was connected to its server, so never without an iPhone
     @ObservationIgnored private var offlineSince: Double?
     @ObservationIgnored private var problems: [Part: String] = [:]
 
     // What it is doing.
-    @ObservationIgnored private var held = false            // a block may be in place
-    @ObservationIgnored private var midHold = false         // so sleeping now would be in the middle of one
-    /// When it last began to hold a Mac that nobody sat at, in `awake` time. macOS may already have been falling asleep.
+    @ObservationIgnored private var held = false            // the helper may be holding the Mac awake
+    @ObservationIgnored private var midHold = false         // if the Mac sleeps now, that is in the middle of a hold
+    /// When Yawn last began to hold a Mac that nobody was using, in `awake` time. macOS may already have been falling
+    /// asleep then. Nil if somebody was using the Mac.
     @ObservationIgnored private var heldAlone: Double?
-    /// The last check before the Mac slept in the middle of a hold. That ends the hold: a Mac that was put to sleep must
-    /// not stay awake in a bag because an agent never finished. It holds again once someone is back at the Mac, or
-    /// uses the iPhone.
+    /// The last check before the Mac slept in the middle of a hold. That sleep ends the hold: a Mac that was put to
+    /// sleep must not stay awake in a bag because an agent never finished. Yawn holds it again once the lid is opened,
+    /// the screen turns on or the iPhone is used, or for new work after the old work has ended.
     @ObservationIgnored private var sleptAnyway: Double?
-    /// When macOS was last asked to sleep, until something holds the Mac awake again.
+    /// When Yawn last asked macOS to sleep, and how long the Mac had slept until then. Nil again once a hold works.
     @ObservationIgnored private var askedToSleep: (at: Double, asleep: Double)?
     /// Before this, the Mac may still fall asleep although it is held awake.
     @ObservationIgnored private var sureAt = -Double.infinity
     @ObservationIgnored private var lastCheck = -Double.infinity
     /// The last check before the Mac last slept, if it did since Yawn was opened.
     @ObservationIgnored private var lastSlept: Double?
-    @ObservationIgnored private var screenOn: Double?       // since when
+    @ObservationIgnored private var screenOn: Double?       // when it last turned on
     @ObservationIgnored private var asleepAtLastCheck = 0.0
     @ObservationIgnored private var lidWasOpen = false      // at the last check
     @ObservationIgnored private var releasedAt: Double?
     @ObservationIgnored private var releaseConfirmed = true
-    @ObservationIgnored private var failingSince: Double?   // holding
+    @ObservationIgnored private var failingSince: Double?   // since when holding has failed
     @ObservationIgnored private var releaseFailures = 0
-    /// Holding doesn't work, so the Mac may sleep. It is tried again once a minute, and as soon as the lid, the charger,
-    /// the iPhone or the user changes something. If the Mac did sleep, only such a change starts it again.
+    /// Holding doesn't work, so the Mac may sleep. Yawn tries again once a minute, and at once when something
+    /// changes, for example the lid, the charger or the settings, or when the iPhone is used. If the Mac did sleep,
+    /// only such a change makes Yawn try again.
     @ObservationIgnored private var gaveUp = false
-    /// Since when the blocker says no to holding because of its own limits. Nil if it gave another answer since.
+    /// Since when the helper has refused to hold (`BlockerError.refused`). Nil if it has given another answer since.
     @ObservationIgnored private var refusedSince: Double?
-    @ObservationIgnored private var refusedFor: SleepReason?        // nil if nobody knows
+    @ObservationIgnored private var refusedFor: SleepReason?        // the safety limit behind that, or nil if Yawn can't tell
     @ObservationIgnored private var lastTry = -Double.infinity
     @ObservationIgnored private var asleepAtLastTry = 0.0
     @ObservationIgnored private var tryAgain = false
-    /// How often in a row the blocker answered after a problem, while nothing needs it. Once may be luck.
+    /// How often in a row the helper has answered after a problem, while nothing needed it. One answer may be luck.
     @ObservationIgnored private var goodAnswers = 0
     @ObservationIgnored private var nextLook = -Double.infinity
-    /// The safety limit that let the Mac sleep. It sticks while the lid stays closed. Otherwise a Mac that cooled
-    /// down, or gained 1% while asleep, would start again by itself and go round in circles.
+    /// The safety limit that let the closed Mac sleep. It counts until the lid is opened or the iPhone is used, and the
+    /// battery limit at most until the charger is connected. Without this, a Mac that cooled down, or gained 1% while
+    /// asleep, would be held again by itself and stop again, over and over.
     @ObservationIgnored private var stopped: SleepReason?
     @ObservationIgnored private var quitting = false
-    /// What Claude Code has planned, as far as the Mac should be awake for it.
+    /// The runs that Claude Code has planned, without the ones the user skipped. Empty if
+    /// agents don't keep the Mac awake.
     @ObservationIgnored private var plans = Plans()
     @ObservationIgnored private lazy var timedWake = TimedWakeKeeper(blocker: blocker, clock: clock)
     @ObservationIgnored private var mayAskForSleep = true
 
-    /// The latest start or stop of the iPhone part. Each one waits for the one before.
+    /// The latest task that starts or stops the connection to the server. Each one waits for the one before.
     @ObservationIgnored private var phoneSwitch: Task<Void, Never>?
     @ObservationIgnored private var listeners: [Task<Void, Never>] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var changed = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
-    /// The wait before the release, while the connection is tested.
+    /// The wait before a release, while Yawn tests the connection to the server and looks at the agents once more.
     @ObservationIgnored private var phoneCheck: Task<Void, Never>?
-    /// While the Mac is being sent to sleep: how long it had slept until then, and why the sleep before.
+    /// Set while Yawn sends the Mac to sleep: how long the Mac had slept until then, and what was noted about the sleep
+    /// before. If the Mac doesn't sleep after all, that is put back.
     @ObservationIgnored private var leaving: (asleep: Double, lastSleep: SleepReason?, cutOff: Saved.CutOff?)?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
 
-    /// The blocker needs a renewal every 10 s.
+    /// Seconds between two renewals of a hold. `SleepBlocking` needs one at least every 10 s.
     private static let renewal = 8.0
-    /// macOS restarts a crashed helper after about 10 s, so a shorter gap is no reason to let the Mac sleep.
+    /// If the helper doesn't answer for this many seconds during a hold, Yawn gives up. macOS starts a crashed helper
+    /// again sooner than that, so a shorter gap is no reason to let the Mac sleep.
     private static let longestOutage = 30.0
     private static let retry = 60.0
-    /// Longer than macOS needs to restart a helper that keeps crashing.
+    /// Seconds until the second look at a helper that answered again. Longer than macOS
+    /// needs to restart one that keeps crashing.
     private static let secondLook = 10.0
-    /// How long the battery and heat known here may be behind what the blocker reads.
+    /// How many seconds Yawn's own values for battery and heat may be behind what the helper reads.
     private static let newsIsLate = 90.0
-    /// The blocker refuses at this many percent.
+    /// At this battery percentage or less, the helper refuses to hold.
     private static let empty = 10
-    /// Time awake without a sign of life from whatever watches the agents. Then its last news counts no more, or a stuck
+    /// If the agent monitor sends nothing for this many seconds awake, its last news counts no more. Otherwise a stuck
     /// "working" would keep a closed Mac awake for good.
     private static let longestSilence = 600.0
     private static let blind = "Yawn can't see your agents any more. Reopen Yawn."
     /// macOS may take up to 30 s to fall asleep, because it waits for slow apps.
     private static let timeToFallAsleep = 40.0
-    /// Once macOS has begun to fall asleep, a new hold may come too late to stop it. After this long it usually did.
+    /// If macOS was already falling asleep when a hold began, the hold may be too late to stop that. After this many
+    /// seconds, the Mac usually is asleep if it was too late.
     private static let timeToBeSure = 5.0
-    /// On battery with the lid closed, there is no point in waiting longer for an iPhone that can't get through.
+    /// If the server can't be reached for this many seconds, a closed Mac on battery stops waiting for the user, who
+    /// can't get through from the iPhone anyway.
     private static let longestOffline = 300.0
-    /// After this long without the iPhone, nobody is reading there any more. An agent that starts again by itself every few minutes
-    /// would otherwise keep the closed Mac awake for good.
+    /// This many seconds after the iPhone was last used, the longer wait in `limits` ends, because by then
+    /// nobody is likely to read there. Otherwise an agent that starts again by itself every few minutes
+    /// would keep the closed Mac awake for good.
     private static let longestAway = 3 * 3600.0
-    /// A dead connection is found after 4 s, and usually repaired in the next one. Not longer, because the last renewal may
-    /// be 8 s ago, and the blocker's own limit is 15 s.
+    /// Seconds for testing the connection before a release. A dead one is found after 4 s and usually
+    /// repaired within the next second. It can't be longer, because the last renewal may be 8 s ago
+    /// and the helper ends a hold after 15 s.
     private static let timeToCheckPhone = 5.0
-    /// Someone who chose 0 minutes still wants the work done. An agent may stop and go on by itself, for example because of a
-    /// Stop hook of the user's own, and that only shows after its next step. The menu doesn't count this short time.
+    /// Even if the user chose 0 minutes, Yawn holds a closed Mac for this many seconds after an agent stops, unless a
+    /// safety limit is reached. The agent may continue by itself, for example because of a Stop hook of the user's own,
+    /// and Yawn only sees that at the agent's next step. The menu doesn't mention this short wait.
     private static let timeToGoOn = 30.0
 
     public init(agents: any AgentMonitoring, phone: any PhoneLinking, sensors: any MacSensing, blocker: any SleepBlocking,
@@ -243,7 +268,7 @@ public struct SystemClock: TimeKeeping {
         // A file that is there but can't be read counts as damaged.
         let data = try? Data(contentsOf: file)
         var saved = data == nil && !FileManager.default.fileExists(atPath: file.path) ? Saved() : Saved(data ?? Data())
-        // The Mac slept or restarted while Yawn wasn't there. Why it slept the time before is old news.
+        // The Mac slept or restarted while Yawn wasn't running, so what is noted about the sleep before is out of date.
         if abs(clock.timeAsleep - saved.asleep) > 1 { saved.lastSleep = nil; saved.cutOff = nil; saved.wokenBy = [] }
         self.saved = saved
         status.lastSleep = saved.lastSleep
@@ -267,7 +292,8 @@ public struct SystemClock: TimeKeeping {
             },
         ]
         if settings.wakesFromPhone {
-            // Quitting right after a press must not cut off whoever is about to connect. A turned back clock says nothing.
+            // If Yawn was restarted right after the iPhone was used, that use still counts, because the user may be
+            // about to connect. A time in the future means that the clock was turned back, so it is ignored.
             phoneSeen = [PhoneWay.tap: saved.pressed, .open: saved.opened].compactMapValues { $0 }.filter { $1 <= clock.now }
                 .mapValues { clock.steady - clock.now.timeIntervalSince($0) }
             switchPhone()
@@ -289,30 +315,31 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
-    /// Checks everything again, for example after the user approved the helper. `blockerWorks` if it was just set up and
-    /// answered. While something needs it, only holding the Mac proves that.
+    /// Checks everything again, for example after the helper was approved. `blockerWorks` means that the helper was
+    /// just installed and has answered. That ends an earlier problem, unless something needs the Mac awake now:
+    /// then only a hold proves that it works.
     public func recheck(blockerWorks: Bool = false) {
         gaveUp = false
-        if blockerWorks { refusedSince = nil }      // it was the one before that said no
+        if blockerWorks { refusedSince = nil }      // an earlier helper refused, not this one
         if blockerWorks, holdProblemMayBeOver { problems[.hold] = nil }
         act()
     }
 
-    /// Whatever is planned later counts again.
+    /// Ignores all runs that are planned now. Runs planned later count again.
     public func skipPlannedRuns() {
         saved.skipped = Set(sessions.flatMap(\.runs))
         act()
     }
 
-    /// The user turned on again what kept the closed Mac awake.
+    /// Call this after the user turned normal sleep back on, which something else had turned off.
     public func sleepIsBack() {
         problems[.sleep] = nil
         refresh()
     }
 
-    /// Call before quitting and wait for it. Gives sleep back to macOS.
-    /// False means the blocker never confirmed it, so its own 15 s limit has to do it.
-    /// With the lid closed it also asks for sleep, except while the Mac is shutting down.
+    /// Call this before quitting and wait for it. It ends the hold and returns false if the helper never confirmed
+    /// that. The helper's own 15 s limit then restores normal sleep. If the lid is closed, this also asks for sleep
+    /// after the hold, but not with `macIsShuttingDown`.
     @discardableResult public func stop(macIsShuttingDown: Bool = false) async -> Bool {
         quitting = true
         log(macIsShuttingDown ? "quits, macOS wanted that" : "quits")
@@ -335,7 +362,8 @@ public struct SystemClock: TimeKeeping {
 
     private func agentsChanged(to new: [AgentSession]) {
         agentsHeard = awake
-        // Something planned comes closer, and the blocker hears of its wake again.
+        // With planned runs, this goes on even if nothing changed: their time comes closer, and
+        // the helper has to hear of the wake again.
         guard new != sessions || problems[.agents] != nil || !plans.isEmpty else { return }
         sessions = new; problems[.agents] = nil
         clockThen = clockIs
@@ -346,7 +374,8 @@ public struct SystemClock: TimeKeeping {
         let old = mac
         if new.screenOnSince != old?.screenOnSince { screenOn = new.screenOnSince.map { clock.steady - clock.now.timeIntervalSince($0) } }
         mac = new
-        // Somebody is back at the Mac, or the limit is over. The next time is news again, also if nobody used the iPhone meanwhile.
+        // Somebody is back at the Mac, or a safety limit is over. If the Mac can't stay awake the next time, the iPhone
+        // has to hear that again, even if nobody used it meanwhile.
         if new.lidClosedSince == nil, old == nil || old?.lidClosedSince != nil { saved.saidNoStay = false }
         if let old, isAtLimit(old), !isAtLimit(new) { saved.saidNoStay = false }
         if new.lidClosedSince == nil {
@@ -356,17 +385,18 @@ public struct SystemClock: TimeKeeping {
         }
         if (old?.lidClosedSince == nil) != (new.lidClosedSince == nil) || old?.onBattery != new.onBattery
             || old?.screenOnSince != new.screenOnSince { gaveUp = false }
-        // The blocker takes this again, and that the battery got too low is no longer true.
+        // The helper can hold the Mac again, and it is no longer true that the battery is too low.
         if let old, old.batteryPercent <= Self.empty, new.batteryPercent > Self.empty { gaveUp = false; problems[.hold] = nil }
         if let old, old.lidClosedSince == nil, new.lidClosedSince != nil, !held, case .allowSleep(let reason) = refresh() {
-            // macOS sleeps by itself when the lid closes, unless the lid closed just before the block was gone.
+            // macOS puts the Mac to sleep by itself when the lid closes. If the lid closed just before
+            // the hold ended, Yawn has to ask for it.
             sleeps(because: reason, at: clock.now)
             if let releasedAt, clock.steady - releasedAt < 5 { fallAsleep() }
         }
         act()
     }
 
-    /// Whether the iPhone couldn't keep it awake.
+    /// Whether a safety limit would stop the iPhone from keeping the Mac awake.
     private func isAtLimit(_ mac: MacState) -> Bool {
         let now = clock.now
         return [.allowSleep(.batteryFloor), .allowSleep(.heat)].contains(decide(sessions: [], phoneSeen: [.tap: now], mac: mac, settings: limits, now: now))
@@ -380,40 +410,41 @@ public struct SystemClock: TimeKeeping {
             phoneUsed(at: date, by: byHand || !saved.saysTaps || !appsWakeIt ? .tap : .open)
             if !byHand { lastAutomation = date; return }
             if saved.awaitsFirstPress, setupWaitsForPress() { saved.awaitsFirstPress = false; firstPress = date }
-            lastWasFirst = date == firstPress       // the same press may come twice, see `phoneUsed`
+            lastWasFirst = date == firstPress       // the same tap may come twice, see `phoneUsed`
         case .connected(let online): connectionChanged(online)
         }
     }
 
-    /// The same press may come twice: once by itself and once with the question for an answer.
-    /// Not every Wake Mac says whether it was tapped, see `PhoneEvent`. Until one has, each wake counts as a tap, or that would
-    /// hold for too short.
+    /// The same wake request may come twice: as an event, and with the question for an answer. Not every Wake Mac says
+    /// whether the user tapped it, see `PhoneEvent`. Until one has said so, every request counts as a tap. Otherwise
+    /// the Mac might not stay awake long enough after a real tap.
     private func phoneUsed(at date: Date, by way: PhoneWay) {
-        // The iPhone's clock may be a little ahead.
+        // `date` is when the request reached this Mac. It is only in the future if the clock was turned back since.
         let age = max(0, clock.now.timeIntervalSince(date)), seen = clock.steady - age
         phoneSeen[way] = max(seen, phoneSeen[way] ?? seen)
         saved.heardFromPhone = true
         if way == .tap { saved.pressed = min(date, clock.now) } else { saved.opened = min(date, clock.now) }
         lastPress = date
         noticeSleep()
-        // Once the Mac was let go, using the iPhone may start a new hold, even after a limit.
+        // After a release, using the iPhone may start a new hold, even if a safety limit caused the release.
         if age < settings.minutes(after: way) * 60 {
             if mac == nil || mac?.lidClosedSince != nil { saved.wokenBy.insert(way) }
             sleptAnyway = nil
             if !held { stopped = nil; gaveUp = false }
         }
         if !held, mac?.lidClosedSince != nil, case .allowSleep(let reason) = refresh() {
-            // It was asleep, so what sent it there still counts, unless an agent is cut off now.
+            // The Mac was asleep, so the reason noted for that sleep stays, if the reason now is only `agentsDone`.
             let why = whySleep(reason, at: clock.now)
             if why != .agentsDone { saved.lastSleep = why }
-            // The iPhone woke the Mac but a limit forbids holding it. macOS should fall asleep again by itself, after
-            // the answer went out. If it doesn't, ask.
+            // The iPhone woke the Mac, but Yawn doesn't hold it, for example because of a safety limit. macOS should
+            // fall asleep again by itself after the answer went out. If it doesn't, Yawn asks for sleep.
             if sleeper == nil, reason != .turnedOff { fallAsleep(after: Self.timeToFallAsleep) }
         }
         act()
     }
 
-    /// The lid is open, and the screen turned on since the Mac last slept, if it did since Yawn was opened.
+    /// The lid is open or an external display is connected, and the screen has turned on since the Mac last slept. If
+    /// the Mac hasn't slept since Yawn was opened, the screen doesn't matter.
     private var isInUse: Bool { mac != nil && mac?.lidClosedSince == nil && lastSlept.map { (screenOn ?? -.infinity) > $0 } ?? true }
 
     private func connectionChanged(_ online: Bool) {
@@ -430,15 +461,16 @@ public struct SystemClock: TimeKeeping {
     }
 
     private func reply(to event: PhoneEvent) async -> PhoneReply {
-        // Right after a wake the news of the battery may still be on its way. Before the press, because a limit that is over
-        // would refuse it.
+        // Right after a wake, news of the battery may still be on its way, so Yawn reads it now. This comes before the
+        // wake request is handled, because a safety limit that is already over would refuse it.
         if !quitting, let new = await sensors.look(), new != mac, !quitting { macChanged(to: new) }
         if !quitting { heard(event) }
         while let worker { await worker.value }     // so it never promises a hold that then fails
         if clock.steady < sureAt, mac?.lidClosedSince != nil {
             let before = clock.timeAsleep, wokenBy = saved.wokenBy
             try? await clock.sleep(sureAt - clock.steady)
-            // It did fall asleep, but nobody chose that during the hold. If it is back in time, the press still counts.
+            // The Mac did fall asleep, but nobody chose that during the hold. If it is awake again
+            // in time, the wake request still counts.
             if clock.timeAsleep - before >= 1 {
                 noticeSleep(); sleptAnyway = nil
                 if mac?.lidClosedSince != nil { saved.wokenBy = wokenBy }
@@ -449,7 +481,8 @@ public struct SystemClock: TimeKeeping {
         let decision = refresh()
         var reply = PhoneReply(battery: status.mac.batteryPercent, charging: !status.mac.onBattery,
                                agents: status.workingAgents, lastSleep: saved.lastSleep)
-        // A press may wake an open Mac for a few seconds only. One in use stays awake by itself.
+        // A wake request may wake an open Mac for only a few seconds. If somebody is using
+        // the Mac, it stays awake by itself.
         reply.awake = isInUse || (decision.isHold && held && failingSince == nil)
         if case .wake(let date, byHand: true) = event, date == firstPress { reply.first = true }
         if reply.awake { saved.saidNoStay = false } else if saved.saidNoStay { reply.again = true } else { saved.saidNoStay = true }
@@ -463,13 +496,15 @@ public struct SystemClock: TimeKeeping {
             problems[.sleep] = nil
             if lastCheck > -.infinity { lastSlept = lastCheck; saved.wokenBy = [] }     // not at the first look after opening
             if midHold {
-                // At the blocker's own limit it had let go already, and nobody chose that sleep.
+                // At one of the helper's own safety limits, the helper had already ended
+                // the hold, so nobody chose that sleep.
                 if let limit = whyHoldingFailed() { sleeps(because: limit, at: clock.now + lastCheck - clock.steady, asleep: asleepAtLastCheck) }
-                // Nobody chose a sleep that the hold came too late for, so it goes on.
+                // If the hold may have come too late to stop this sleep, nobody chose the sleep, and the hold goes on.
                 else if heldAlone.map({ awake - $0 >= Self.timeToBeSure }) ?? true { sleptAnyway = lastCheck }
                 midHold = false
             }
-            // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
+            // With the lid open, nothing else notes this sleep. The menu would still show
+            // the reason for the sleep before.
             else if lidWasOpen, !held, case .allowSleep(let reason) = status.decision {
                 sleeps(because: reason, at: clock.now + lastCheck - clock.steady, asleep: asleepAtLastCheck)
             }
@@ -480,7 +515,7 @@ public struct SystemClock: TimeKeeping {
         lastCheck = clock.steady
     }
 
-    /// Works out what should happen now and updates the screens. Changes nothing on the Mac.
+    /// Works out what should happen now and updates `status`. Doesn't hold, release or wake the Mac.
     @discardableResult private func refresh() -> Decision {
         defer { note() }
         let now = clock.now, steady = clock.steady
@@ -526,7 +561,8 @@ public struct SystemClock: TimeKeeping {
         var new = YawnStatus(decision: decision, workingAgents: working, mac: mac ?? status.mac, lastSleep: saved.lastSleep,
                              problem: Part.allCases.lazy.compactMap { self.problems[$0] }.first)
         new.questions = sessions.compactMap(\.question)
-        // With the lid still closed somebody may use the iPhone, and the work may even be done before anyone is back.
+        // While the lid is closed, the user may be on the iPhone, and the work may even be
+        // done before anyone is back at the Mac.
         if let cut = saved.cutOff, mac != nil, mac?.lidClosedSince == nil, clock.timeAsleep - cut.asleep > 1 { new.cutOff = cut.reason }
         if decision == .hold(.phoneInUse) {
             new.phoneWay = phoneSeen.max { $0.value + settings.minutes(after: $0.key) * 60 < $1.value + settings.minutes(after: $1.key) * 60 }?.key
@@ -540,10 +576,11 @@ public struct SystemClock: TimeKeeping {
 
     // MARK: - Acting
 
-    /// One change to the block at a time. News that arrives meanwhile is handled right after.
+    /// One change to the hold at a time. News that arrives meanwhile is handled right after.
     private func act() {
         if problems[.saving] != nil, !quitting { save() }       // the disk may have room again
-        // Nobody who needs the Mac waits for the end of the test, above all not a press.
+        // If something needs the Mac, it doesn't wait for the end of the connection test.
+        // That matters most for a wake request.
         if refresh().isHold { phoneCheck?.cancel() }
         changed = true
         guard worker == nil else { return }
@@ -553,7 +590,8 @@ public struct SystemClock: TimeKeeping {
                 let decision = refresh()
                 let again = tryAgain && decision == .allowSleep(.yawnFailed)
                 tryAgain = false
-                // Before the Mac may sleep. That can take a moment, and something may need the Mac by then.
+                // The wake is set before the Mac may sleep. Setting it can take a moment,
+                // and something may need the Mac by then.
                 if !decision.isHold, await setWake(for: decision), refresh().isHold { changed = true; continue }
                 if decision.isHold || again { await hold() } else if held { await letGo() }
                 if decision.isHold { _ = await setWake(for: decision) }
@@ -566,7 +604,7 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
-    /// Only runs while there is something to renew or retry. Otherwise nothing ticks.
+    /// The timer only runs if there is something to renew, retry or look at again, or if a run is planned.
     private func setTimer() {
         timer?.cancel()
         guard !quitting else { return }
@@ -575,7 +613,7 @@ public struct SystemClock: TimeKeeping {
             else if retrying { min(Self.retry, max(0, Self.retry - (clock.steady - lastTry))) }
             else if failingSince != nil && status.decision.isHold { 1.0 }
             else { held ? Self.renewal : isSaved ? nil : Self.retry }
-        // It also runs out during sleep, so it is the first thing after a timed wake.
+        // The wait also runs out while the Mac sleeps, so after a timed wake this is the first thing that happens.
         guard let wait = [usual, plans.nextWake(after: clock.now)?.timeIntervalSince(clock.now)].compactMap({ $0 }).min() else { return }
         let due = clock.steady + wait       // the Mac may fall asleep before the task begins
         timer = Task {
@@ -589,8 +627,10 @@ public struct SystemClock: TimeKeeping {
         }
     }
 
-    /// Whether it had to ask the blocker. A limit or the user's own choice is a reason not to wake the Mac, also a limit that is
-    /// over but still sticks: the Mac would only wake to fall asleep again.
+    /// Sets the wake for the next planned run, or cancels it. Returns whether it had to ask the helper. There is only a
+    /// wake if the Mac is held awake now or if nothing needs it. There is none after a safety limit or if the user
+    /// chose Sleep. That includes a limit that is over but still counts (see `stopped`): the Mac would only wake to
+    /// fall asleep again.
     private func setWake(for decision: Decision) async -> Bool {
         if timedWake.wokeTheMac(), !decision.isHold, sleeper == nil { fallAsleep() }     // the lid is checked there
         let isWanted = decision.isHold || decision == .allowSleep(.agentsDone) && stopped == nil
@@ -598,11 +638,12 @@ public struct SystemClock: TimeKeeping {
     }
 
     private var isNeeded: Bool { held || status.decision.isHold || status.decision == .allowSleep(.yawnFailed) }
-    /// Nothing needs the blocker, and what went wrong with it isn't known to go on.
+    /// Nothing needs the helper now, and Yawn knows of no reason why holding would still fail.
     private var holdProblemMayBeOver: Bool { problems[.hold] != nil && !isNeeded && whyHoldingFailed() == nil && !refusedForNoKnownReason }
-    /// That the blocker answers says nothing about whether it would hold.
+    /// The helper refused, and Yawn doesn't know why. That it answers doesn't show that it would hold.
     private var refusedForNoKnownReason: Bool { refusedSince != nil && refusedFor == nil }
-    /// A problem is only news while it lasts. Nobody reads it with the lid closed.
+    /// Whether to look if an earlier problem with the helper is over, so that Yawn stops showing it. Not with the lid
+    /// closed, because nobody reads it then.
     private var shouldLook: Bool {
         !quitting && !isNeeded && mac != nil && mac?.lidClosedSince == nil && (problems[.release] != nil || holdProblemMayBeOver)
     }
@@ -611,7 +652,7 @@ public struct SystemClock: TimeKeeping {
         if problems[.release] != nil, (try? await blocker.setBlocked(false)) != nil { releaseConfirmed = true; problems[.release] = nil }
         if holdProblemMayBeOver {
             goodAnswers = await [.ready, .outdated].contains(blocker.status()) ? goodAnswers + 1 : 0
-            // Meanwhile something may need it again, and then only holding counts.
+            // Something may need the Mac again by now, and then only holding it counts.
             if goodAnswers > 1, holdProblemMayBeOver { problems[.hold] = nil }
         }
         nextLook = clock.steady + (goodAnswers == 1 ? Self.secondLook : Self.retry)
@@ -622,7 +663,8 @@ public struct SystemClock: TimeKeeping {
         let isNew = !held
         if isNew { heldAlone = isInUse ? nil : awake }
         held = true; releaseConfirmed = false
-        // Without this, macOS slows down the timers of an app with no windows, and renewals could come too late.
+        // Without this, macOS slows down the timers of an app without windows (App Nap),
+        // and renewals could come too late.
         activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                                      reason: "Keeping the Mac awake")
         do {
@@ -632,7 +674,8 @@ public struct SystemClock: TimeKeeping {
             }
             askedToSleep = nil
             if gaveUp { gaveUp = false; changed = true }
-            // Someone is back and the work goes on, so why the Mac slept is old news. It may have gone on before the lid was opened.
+            // Someone is back at the Mac and it is held awake, so why it slept is old news. An agent may
+            // have continued before the lid was opened.
             if isNew || status.decision == .hold(.agentsWorking), mac != nil, mac?.lidClosedSince == nil { saved.lastSleep = nil }
             failingSince = nil; releaseFailures = 0; refusedSince = nil
             problems[.hold] = nil; problems[.release] = nil; problems[.sleep] = nil
@@ -666,8 +709,9 @@ public struct SystemClock: TimeKeeping {
     }
 
     private func letGo() async {
-        // A Mac that falls asleep on a dead connection can't be woken, so it is tested while the Mac still can't sleep.
-        // Meanwhile an agent may go on: sometimes one thing has ended, and the next only begins a moment later.
+        // A Mac that falls asleep with a dead connection can't be woken from the iPhone. So Yawn tests the
+        // connection while the Mac is still held awake. An agent may also continue meanwhile: sometimes one task has
+        // ended, and the next only begins a moment later.
         if wasOnline || status.decision == .allowSleep(.agentsDone), mac?.lidClosedSince != nil, releaseFailures == 0, !quitting {
             if wasOnline { phone.check() }
             let check = Task {
@@ -683,7 +727,8 @@ public struct SystemClock: TimeKeeping {
             phoneCheck = nil
             if refresh().isHold { changed = true; return }
             if check.isCancelled, !quitting {
-                // Something needed the Mac and is over already. So the whole wait begins again, with a renewal, as always for a hold.
+                // Something needed the Mac during the wait but is over already. So Yawn renews the hold and begins the
+                // whole wait again, as after any other hold.
                 try? await blocker.hold(until: limits.heatLimit)
                 changed = true
                 return
@@ -693,7 +738,8 @@ public struct SystemClock: TimeKeeping {
             try await blocker.setBlocked(false)
             releaseConfirmed = true
             problems[.release] = nil
-            // The blocker is back after an outage, so try it once more instead of sleeping in the middle of the work.
+            // The helper answers again after an outage, so Yawn tries once more to hold. Otherwise the Mac
+            // would sleep in the middle of the work.
             if gaveUp, releaseFailures > 0 { releaseFailures = 0; tryAgain = true; changed = true; return }
         } catch {
             problems[.release] = "Yawn couldn't let your Mac sleep. It should be able to again in about 15 seconds."
@@ -701,7 +747,7 @@ public struct SystemClock: TimeKeeping {
             if quitting {
                 if releaseFailures < 3 { try? await clock.sleep(1); changed = true; return }
             } else if releaseFailures < 5 {
-                return  // tried again at the next renewal. After four, the blocker's own 15 s limit has restored sleep.
+                return  // tried again at the next renewal, four times at most. By then the helper's 15 s limit has restored sleep.
             }
         }
         let failure = gaveUp ? (refusedSince == nil ? whyHoldingFailed() : refusedFor) : nil
@@ -717,8 +763,9 @@ public struct SystemClock: TimeKeeping {
 
     private var sinceAnAgentStopped: Double { sessions.map { abs(clock.now.timeIntervalSince($0.since)) }.min() ?? .infinity }
 
-    /// Waits until somebody has looked at the agents once more. On a busy Mac the news can be many seconds late, so time
-    /// alone says nothing. A look that hangs must not keep a Mac awake in a bag, and a limit doesn't wait for it.
+    /// Waits until the agent monitor has looked at the agents once more. On a busy Mac its news can be many seconds
+    /// late, so waiting alone proves nothing. After about a minute Yawn stops waiting, because a look that hangs must
+    /// not keep a Mac awake in a bag. At a safety limit it doesn't wait either.
     private func lookAgain() async {
         let wait = Task {
             for _ in 1...60 where status.decision == .allowSleep(.agentsDone) {
@@ -731,18 +778,19 @@ public struct SystemClock: TimeKeeping {
     }
 
     private var awake: Double { clock.steady - clock.timeAsleep }
-    /// Only changes when the clock is set.
+    /// How far the clock is ahead of `steady`. Only changes when the clock is set.
     private var clockIs: Double { clock.now.timeIntervalSinceReferenceDate - clock.steady }
 
-    /// A limit is only the reason if it cut off an agent: one that worked, or that Yawn still stayed awake for because
-    /// it needed an answer. Otherwise the Mac would have slept soon anyway.
+    /// A safety limit is only the reason if it cut off an agent: one that was working, or one with a question that Yawn
+    /// was still waiting for. Otherwise the Mac would have slept soon anyway, and the reason is `agentsDone`.
     private func whySleep(_ reason: SleepReason, at time: Date) -> SleepReason {
         guard reason == .batteryFloor || reason == .heat else { return reason }
         let busy = sessions.filter { $0.isBusy || $0.question != nil }
         return decide(sessions: busy, phoneSeen: nil, mac: MacState(), settings: limits, now: time).isHold ? reason : .agentsDone
     }
 
-    /// Notes why the Mac falls asleep now, or did after it had slept for `asleep`.
+    /// Notes why the Mac falls asleep now. If it has slept already, pass how long it had
+    /// been asleep before that as `asleep`.
     private func sleeps(because reason: SleepReason, at time: Date, asleep: Double? = nil) {
         let why = whySleep(reason, at: time)
         saved.lastSleep = why
@@ -750,42 +798,46 @@ public struct SystemClock: TimeKeeping {
         saved.cutOff = isCutOff && why != saved.cutOffTold ? .init(reason: why, asleep: asleep ?? clock.timeAsleep) : nil
     }
 
-    /// Somebody has read why the Mac slept in the middle of an agent's work.
+    /// Call this when the user has read why the Mac slept in the middle of an agent's
+    /// work, or doesn't want to hear of it.
     public func cutOffWasSeen() {
         if let cut = saved.cutOff { saved.cutOffTold = cut.reason }
         saved.cutOff = nil
         refresh()
     }
 
-    /// Whether the Mac could stay awake again as far as this limit goes.
+    /// Whether this safety limit would allow the Mac to stay awake again.
     private func isOver(_ limit: SleepReason, for mac: MacState) -> Bool {
         limit == .heat ? mac.heat < limits.heatLimit : mac.batteryPercent > (mac.onBattery ? limits.batteryFloor : Self.empty)
     }
 
-    /// Since when an agent has been waiting, in `steady` time. Without internet it still gets its time after a command has
-    /// ended, or when only Yawn's server is out of reach, because it may be about to go on by itself.
+    /// When a session last changed its state, in `steady` time. A lost connection only counts from then on,
+    /// so an agent still gets its wait after it stops. It may be about to continue by itself, for example
+    /// if only Yawn's server can't be reached.
     private func waitingSince(_ now: Date) -> Double {
         guard settings.enabled, let last = sessions.map(\.since).max() else { return -.infinity }
         return clock.steady - max(0, now.timeIntervalSince(last))
     }
 
-    /// The blocker only says no, so this works out which of its limits it was, if any. It reads the Mac itself and may
-    /// have been first to see a change, so at first the limit only has to be `near`.
+    /// The helper only says no, so this works out which safety limit it was, or returns nil. The helper reads the Mac
+    /// itself and may have been first to see a change. So with `near`, a value just before the limit is enough.
     private func whyHoldingFailed(near: Bool = false) -> SleepReason? {
         if status.mac.heat >= limits.heatLimit { return .heat }
-        if status.mac.batteryPercent <= Self.empty + (near ? 1 : 0) { return .batteryFloor }    // on the charger too
+        if status.mac.batteryPercent <= Self.empty + (near ? 1 : 0) { return .batteryFloor }    // this limit also counts on the charger
         return near && status.mac.heat.rawValue == limits.heatLimit.rawValue - 1 ? .heat : nil
     }
 
-    /// A Mac whose lid is already closed stays awake after the release until it is asked to sleep. Asking works even
-    /// if another app blocks idle sleep. It asks again only if the Mac didn't sleep at all, so it can't put a Mac that
-    /// has just woken back to sleep. Stops when the lid opens or a new hold starts. News of the lid can come late, above
-    /// all when the lid woke the Mac, so it looks before every try.
+    /// If the lid was already closed when the hold ended, the Mac usually stays awake until something asks for
+    /// sleep. Asking works even if another app prevents idle sleep. Yawn only asks again if the Mac didn't
+    /// sleep at all, so that it doesn't send a Mac back to sleep that has just woken. It stops when the lid
+    /// opens or a new hold starts. News of the lid can be late, above all when opening the lid woke the Mac,
+    /// so Yawn reads the lid before every try.
     private func fallAsleep(after delay: Double = 0, failure: SleepReason? = nil) {
         stopSleeper()
         guard mac?.lidClosedSince != nil, mayAskForSleep else { return }
         leaving = (clock.timeAsleep, saved.lastSleep, saved.cutOff)
-        // A press that a limit refused is as good a reason as an agent it cut off.
+        // If the iPhone was used a short time ago, what ended the hold is also the reason for
+        // the sleep, even if it cut off no agent.
         let pressed = phoneSeen.contains { clock.steady - $1 < settings.minutes(after: $0) * 60 }
         if let failure {
             sleeps(because: failure, at: clock.now)
@@ -821,7 +873,8 @@ public struct SystemClock: TimeKeeping {
     private func stopSleeper() {
         sleeper?.cancel()
         sleeper = nil
-        // It never slept, for example because the charger was only out for a moment.
+        // The Mac never slept, for example because the charger was only unplugged for a
+        // moment. So what was noted before is put back.
         if let leaving, clock.timeAsleep - leaving.asleep < 1 { (saved.lastSleep, saved.cutOff) = (leaving.lastSleep, leaving.cutOff) }
         leaving = nil
     }
@@ -831,15 +884,15 @@ public struct SystemClock: TimeKeeping {
     /// What the log said last, and when.
     @ObservationIgnored private var noted = (line: "", problem: String?.none, at: 0.0, asleep: 0.0)
 
-    /// One line in the Mac's log whenever something changes that decides about sleep. Afterwards nobody could say otherwise
-    /// why a Mac slept or didn't. People may post these lines in an issue, so only words from this file and numbers go in: no
-    /// chat, no folder, no name.
+    /// Writes a line to the Mac's log whenever something changes that decides about sleep. Without it, nobody could
+    /// find out later why a Mac slept or didn't. People may post these lines in an issue. So they only contain fixed
+    /// words from Yawn's code and numbers: no chat, no folder, no name.
     private func note() {
         guard !quitting, mac != nil || status.problem != nil else { return }
         let agents = AgentKind.allCases.compactMap { kind -> String? in
             let busy = sessions.filter { $0.agent == kind && $0.isBusy }
             if busy.isEmpty { return nil }
-            // The weakest reason only counts if there is no better one.
+            // Only the strongest sign that the agent is busy goes into the log.
             return busy.contains { $0.state == .working && !$0.isGuessed } ? "\(kind.rawValue) works"
                 : busy.contains { !$0.isGuessed } ? "\(kind.rawValue) left a command running" : "\(kind.rawValue) seems busy, but says nothing"
         }
@@ -866,25 +919,28 @@ public struct SystemClock: TimeKeeping {
     private struct Saved: Codable, Equatable {
         var settings = YawnSettings()
         var lastSleep: SleepReason?
-        /// `timeAsleep` when Yawn last looked. It starts again at 0 with the Mac.
+        /// `timeAsleep` at Yawn's last check. It starts at 0 again when the Mac restarts.
         var asleep = 0.0
-        /// A limit cut off an agent that worked, and nobody has read that yet. With how long the Mac had slept until then.
+        /// A safety limit sent the Mac to sleep in the middle of an agent's work, and the user hasn't read that yet.
+        /// `asleep` is how long the Mac had slept before that.
         struct CutOff: Codable, Equatable { var reason: SleepReason, asleep: Double }
         var cutOff: CutOff?
-        /// The limit somebody has read about. The Mac may fall asleep because of it again and again until it is over, and that is no news.
+        /// The safety limit that the user has read about. Until it is over, the Mac may fall asleep because of it
+        /// again and again, and that is no news.
         var cutOffTold: SleepReason?
         var heardFromPhone = false
         var madePhoneKeys = false
         var awaitsFirstPress = false
-        /// The iPhone was told that this Mac can't stay awake, and it hasn't been able to since.
+        /// The iPhone was told that this Mac can't stay awake, and nothing has changed that since.
         var saidNoStay = false
         /// When Wake Mac was last tapped, and when Claude or ChatGPT was last opened on the iPhone.
         var pressed: Date?, opened: Date?
-        /// What the iPhone did since the closed Mac was last let go or slept.
+        /// How the iPhone was used since the closed Mac was last released or slept. Empty while the lid is open.
         var wokenBy: Set<PhoneWay> = []
-        /// The Wake Mac in use says when somebody taps it. Then every other wake came from opening an app.
+        /// The Wake Mac in use says when the user taps it. So every other wake request counts as opening an app.
         var saysTaps = false
-        /// What the user doesn't want the Mac awake for. An update may restart Yawn before that time comes.
+        /// The planned runs that the user skipped. They are saved, because an update may restart Yawn before their time
+        /// comes.
         var skipped: Set<Date> = []
         var loginItemWasSet = false
         var loginItemMac: String?

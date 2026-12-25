@@ -3,9 +3,10 @@ import Foundation
 // How the iPhone and this Mac's own sensors reach the rest of the app.
 
 public enum PhoneEvent: Equatable, Sendable {
-    /// The iPhone ran "Wake Mac". Only sent after the proof was checked. `byHand` is false for its automation, and for
-    /// every press that doesn't say, because only the one with the key inside does, on iOS 27 or newer. `Coordinator` works out
-    /// which of the two it was.
+    /// The iPhone ran Wake Mac, and the proof in its request was checked. The date is when the request arrived.
+    /// `byHand` is true if the request says that the user tapped it. Only a Wake Mac with the key inside says that, on
+    /// iOS 27 or newer. Otherwise it may be a tap or the iPhone's automation, and `Coordinator` decides which of them
+    /// it counts as.
     case wake(Date, byHand: Bool = false)
     /// Whether the server can reach this Mac right now.
     case connected(Bool)
@@ -18,7 +19,8 @@ public struct PhoneReply: Codable, Equatable, Sendable {
     public var charging: Bool
     public var agents: [AgentKind]
     public var lastSleep: SleepReason?
-    /// Only there when true: this is the first press by hand since Wake Mac was made, and setup waits for it. The iPhone then opens its list of automations.
+    /// Only there when true: this is the first tap on a new Wake Mac while setup waits for one. The iPhone then opens
+    /// its list of automations.
     public var first: Bool?
     /// Only there when true: the Mac can't stay awake, and the last answer said so already. The automation then stays quiet.
     public var again: Bool?
@@ -27,22 +29,22 @@ public struct PhoneReply: Codable, Equatable, Sendable {
     }
 }
 
-/// The connection to the relay. `answer` is asked for when a genuine message arrives.
+/// The connection to the server. `answer` is called when a genuine wake request arrives.
 public protocol PhoneLinking: Sendable {
     func events() -> AsyncStream<PhoneEvent>
-    /// The event the message brought comes along, because `events` may deliver it later than the question.
+    /// `answer` gets the event itself, because `events` may deliver it later.
     func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async
     func stop() async
     /// Tests the connection now and repairs it if it died quietly. Doesn't wait for the result.
     func check()
 }
 
-/// Lid, battery and heat, sent whenever one of them changes.
+/// Lid, battery, heat and screen, sent whenever one of them changes.
 public protocol MacSensing: Sendable {
     func states() -> AsyncStream<MacState>
     /// Looks now, because news about the lid may still be on its way. False at a desk with an external display.
     func lidIsClosed() async -> Bool
-    /// Looks now. Nil if there is nothing to add to `states`.
+    /// Reads everything now. Nil if the sensors can't do that or aren't running.
     func look() async -> MacState?
 }
 

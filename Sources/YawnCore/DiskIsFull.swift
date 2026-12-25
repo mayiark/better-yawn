@@ -1,6 +1,7 @@
 import Foundation
 
-/// A file couldn't be saved because there is no room, which restarting the Mac or downloading Yawn again doesn't change.
+/// A file couldn't be saved because the disk is full. This has its own error, because restarting the Mac or
+/// downloading Yawn again wouldn't help.
 public struct DiskIsFull: LocalizedError, Equatable {
     public static let text = "Your disk is full. Make some space, then try again."
     public var errorDescription: String? { Self.text }

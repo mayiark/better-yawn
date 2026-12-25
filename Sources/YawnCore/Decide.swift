@@ -1,10 +1,11 @@
 import Foundation
 
-/// The one rule that decides between holding the Mac awake and letting it sleep.
-/// Safety limits always win over agents and the phone. `settings.enabled` is only about the agents: a press on the iPhone
-/// counts without it too.
+/// The main rule for holding the Mac awake or letting it sleep. `Coordinator.refresh` adds the exceptions that depend
+/// on what happened before, for example after a safety limit. Safety limits always win over agents and the iPhone.
+/// `settings.enabled` is only about the agents: the iPhone can keep the Mac awake without it too.
 public func decide(sessions: [AgentSession], phoneSeen: [PhoneWay: Date]?, mac: MacState, settings: YawnSettings, runIsNear: Bool = false, now: Date) -> Decision {
-    // `Coordinator` moves the dates with a clock that is set. Any still in the future must not hold the Mac for longer.
+    // `Coordinator` moves the dates of the sessions if the clock is set. A date more than a minute in the future
+    // doesn't count, or it could hold the Mac awake for too long.
     func recent(_ date: Date, minutes: Double) -> Bool {
         let age = now.timeIntervalSince(date)
         return age < minutes * 60 && age > -60
