@@ -147,11 +147,17 @@ struct ProcessTable {
     func app(of pid: pid_t, started: Double?, find: (pid_t) -> (app: HostApp, isNormal: Bool)?) -> HostApp? {
         guard let entry = entries[pid] else { return nil }
         if let started, abs(entry.started - started) >= 0.001 { return nil }    // the number was given to a new process
+        return app(showing: pid, find, besides: [])
+    }
+
+    /// A window may be kept by the next one: Codex's server has its window in tmux, and that has its own in Terminal.
+    private func app(showing pid: pid_t, _ find: (pid_t) -> (app: HostApp, isNormal: Bool)?, besides known: Set<String>) -> HostApp? {
         let (found, top) = climb(from: pid, find)
-        guard found == nil, let keeper = entries[top], Self.keepers.contains(keeper.name) else { return found }
+        guard found == nil, let keeper = entries[top], Self.keepers.contains(keeper.name), !known.contains(keeper.name) else { return found }
         // The window that shows it belongs to another process of the same name. Only sure if all of those are in one app.
         // The ChatGPT app has a Codex of its own, which is in no terminal.
-        let shown = entries.filter { $0.value.name == keeper.name && $0.key != top && $0.value.inTerminal }.compactMap { climb(from: $0.key, find).found }
+        let shown = entries.filter { $0.value.name == keeper.name && $0.key != top && $0.value.inTerminal }
+            .compactMap { app(showing: $0.key, find, besides: known.union([keeper.name])) }
         return shown.allSatisfy { $0 == shown[0] } ? shown.first : nil
     }
 

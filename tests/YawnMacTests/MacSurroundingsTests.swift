@@ -48,6 +48,17 @@ private func find(_ apps: [pid_t: (HostApp, Bool)]) -> (pid_t) -> (app: HostApp,
     #expect(table(processes, outside: [30, 40, 41]).app(of: 30, started: 5, find: apps) == nil, "no window shows it")
 }
 
+/// The window in Terminal isn't the end of the way: tmux or screen may keep that one too.
+@Test func codexsServerWithItsWindowInTmux() {
+    var processes: [pid_t: (pid_t, String)] = [10: (1, "Terminal"), 12: (10, "tmux"), 20: (1, "tmux"), 21: (20, "zsh"), 22: (21, "codex"), 30: (1, "codex"), 50: (1, "Ghostty")]
+    let apps = find([10: (app(10, "Terminal"), true), 50: (app(50, "Ghostty"), true)])
+    #expect(table(processes, outside: [20, 30]).app(of: 30, started: 5, find: apps)?.name == "Terminal")
+    processes[51] = (50, "codex")
+    #expect(table(processes, outside: [20, 30]).app(of: 30, started: 5, find: apps) == nil, "it could be in either")
+    processes[51] = nil; processes[12] = nil
+    #expect(table(processes, outside: [20, 30]).app(of: 30, started: 5, find: apps) == nil, "no window shows it")
+}
+
 @Test func sessionsWithoutAnApp() {
     #expect(table([50: (1, "sshd"), 51: (50, "zsh"), 52: (51, "claude")]).app(of: 52, started: 5, find: { _ in nil }) == nil)
     #expect(table([60: (61, "a"), 61: (60, "b")]).app(of: 60, started: 5, find: { _ in nil }) == nil, "a loop ends")
