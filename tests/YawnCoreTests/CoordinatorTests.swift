@@ -2578,6 +2578,22 @@ private extension World {
         #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.count(.sleep) == sleeps)
     }
 
+    /// A Mac left open falls asleep by itself, and macOS wakes it for a moment with the screen off.
+    @Test func aHoldThatCameTooLateForAnOpenMacDoesNotLoseTheRunEither() async {
+        let w = await World()
+        w.change { $0.screenOnSince = w.clock.now }
+        await w.loop(40)
+        await w.wait(310)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone))
+        w.clock.nap(1600)       // 490 s before the run
+        w.blocker.during[.block] = { [clock = w.clock] in clock.nap(100) }
+        w.change { $0.batteryPercent -= 1 }
+        await w.settle()
+        #expect(w.blocker.wake != nil && w.yawn.status.decision == .hold(.plannedRun))
+        await w.wait(300)
+        #expect(w.yawn.status.decision == .hold(.plannedRun))
+    }
+
     @Test func itStaysAwakeIfTheNextRunIsNear() async {
         let w = await World()
         await w.workWithLidClosed()

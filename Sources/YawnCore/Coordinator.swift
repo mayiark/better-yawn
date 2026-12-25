@@ -151,8 +151,8 @@ public struct SystemClock: TimeKeeping {
     // What it is doing.
     @ObservationIgnored private var held = false            // a block may be in place
     @ObservationIgnored private var midHold = false         // so sleeping now would be in the middle of one
-    /// When it last began to hold a Mac with a closed lid, in `awake` time. macOS may already have been falling asleep.
-    @ObservationIgnored private var heldClosed: Double?
+    /// When it last began to hold a Mac that nobody sat at, in `awake` time. macOS may already have been falling asleep.
+    @ObservationIgnored private var heldAlone: Double?
     /// The last check before the Mac slept in the middle of a hold. That ends the hold: a Mac that was put to sleep must
     /// not stay awake in a bag because an agent never finished. It holds again once someone is back at the Mac, or
     /// uses the iPhone.
@@ -413,6 +413,9 @@ public struct SystemClock: TimeKeeping {
         act()
     }
 
+    /// The lid is open, and the screen turned on since the Mac last slept, if it did since Yawn was opened.
+    private var isInUse: Bool { mac != nil && mac?.lidClosedSince == nil && lastSlept.map { (screenOn ?? -.infinity) > $0 } ?? true }
+
     private func connectionChanged(_ online: Bool) {
         if online { wasOnline = true; offlineSince = nil }
         else if wasOnline { offlineSince = offlineSince ?? clock.steady }
@@ -446,9 +449,8 @@ public struct SystemClock: TimeKeeping {
         let decision = refresh()
         var reply = PhoneReply(battery: status.mac.batteryPercent, charging: !status.mac.onBattery,
                                agents: status.workingAgents, lastSleep: saved.lastSleep)
-        // A press may wake an open Mac for a few seconds only. It stays awake by itself if the screen turned on since it slept.
-        let inUse = mac != nil && mac?.lidClosedSince == nil && lastSlept.map { (screenOn ?? -.infinity) > $0 } ?? true
-        reply.awake = inUse || (decision.isHold && held && failingSince == nil)
+        // A press may wake an open Mac for a few seconds only. One in use stays awake by itself.
+        reply.awake = isInUse || (decision.isHold && held && failingSince == nil)
         if case .wake(let date, byHand: true) = event, date == firstPress { reply.first = true }
         if reply.awake { saved.saidNoStay = false } else if saved.saidNoStay { reply.again = true } else { saved.saidNoStay = true }
         return reply
@@ -464,7 +466,7 @@ public struct SystemClock: TimeKeeping {
                 // At the blocker's own limit it had let go already, and nobody chose that sleep.
                 if let limit = whyHoldingFailed() { sleeps(because: limit, at: clock.now + lastCheck - clock.steady, asleep: asleepAtLastCheck) }
                 // Nobody chose a sleep that the hold came too late for, so it goes on.
-                else if heldClosed.map({ awake - $0 >= Self.timeToBeSure }) ?? true { sleptAnyway = lastCheck }
+                else if heldAlone.map({ awake - $0 >= Self.timeToBeSure }) ?? true { sleptAnyway = lastCheck }
                 midHold = false
             }
             // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
@@ -618,7 +620,7 @@ public struct SystemClock: TimeKeeping {
     private func hold() async {
         stopSleeper()
         let isNew = !held
-        if isNew { heldClosed = mac?.lidClosedSince == nil ? nil : awake }
+        if isNew { heldAlone = isInUse ? nil : awake }
         held = true; releaseConfirmed = false
         // Without this, macOS slows down the timers of an app with no windows, and renewals could come too late.
         activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
