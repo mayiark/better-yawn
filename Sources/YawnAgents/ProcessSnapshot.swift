@@ -91,13 +91,16 @@ enum ProcessSnapshot {
     }
 
     /// If in doubt it is a worker, whose work always counts.
-    private static func codexRole(_ pid: pid_t) -> AgentProcess.Role {
-        withArguments(of: pid) { block in
-            func has(_ text: String) -> Bool { hasArgument(text, in: block) }
-            if has("app-server") { return has("--listen") ? .server : .worker }
-            if has("exec-server") { return .hand }
-            return ["exec", "review", "mcp-server", "--no-daemon"].contains(where: has) ? .worker : .window
-        } ?? .worker
+    private static func codexRole(_ pid: pid_t) -> AgentProcess.Role { withArguments(of: pid, codexRole(in:)) ?? .worker }
+
+    /// The prompt may contain the same words: `codex "review my code"` is a window.
+    static func codexRole(in block: UnsafeRawBufferPointer) -> AgentProcess.Role {
+        // The user chooses the names of profiles and folders, so they may be the same as a command.
+        func isCodex(_ commands: String...) -> Bool { isCommand(commands, in: block, notAfter: ["-p", "--profile", "-C", "--cd", "--add-dir"]) }
+        if isCodex("app-server") { return hasArgument("--listen", in: block) ? .server : .worker }
+        if isCodex("exec-server") { return .hand }
+        let hasNoServer = hasArgument(in: block) { $1.elementsEqual("--no-daemon".utf8) }
+        return hasNoServer || isCodex("exec", "e", "review", "mcp-server") ? .worker : .window      // `e` is short for `exec`
     }
 
     /// Claude Code has five names for the first. `claude --remote-control` is a normal chat.
@@ -233,14 +236,16 @@ enum ProcessSnapshot {
     }
 
     /// Whether the first word after the program's name is one of `names`. Many people have an alias that puts options before
-    /// it, as in `claude --model opus agents`. The word right after an option may be its value.
-    static func isCommand(_ names: [String], in block: UnsafeRawBufferPointer) -> Bool {
-        var found = false, isAfterOption = false
+    /// it, as in `claude --model opus agents`. The word right after an option may be its value. After one of `options` it always is.
+    static func isCommand(_ names: [String], in block: UnsafeRawBufferPointer, notAfter options: [String] = []) -> Bool {
+        var found = false, isAfterOption = false, isValue = false
         _ = hasArgument(in: block) { number, text in
             if number == 0 { return false }
+            if isValue { (isValue, isAfterOption) = (false, false); return false }
             found = names.contains { text.elementsEqual($0.utf8) }
             let isOption = text.first == UInt8(ascii: "-"), isLast = found || !isOption && !isAfterOption
             isAfterOption = isOption
+            isValue = options.contains { text.elementsEqual($0.utf8) }
             return isLast
         }
         return found

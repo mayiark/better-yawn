@@ -41,6 +41,28 @@ import Testing
         #expect(!isRC(block(count: 1, ["claude", "rc"])) && !isRC(block(count: 2, ["claude", "--yes", "rc"])), "not an argument")
     }
 
+    /// Command lines of Codex, also as other programs start it.
+    private static let codexLines: [([String], AgentProcess.Role)] = [
+        ([], .window), (["review my code"], .window), (["execute the plan"], .window), (["what does --no-daemon do"], .window),
+        (["-m", "gpt-5", "explain exec and app-server --listen"], .window), (["--search", "review the last commit"], .window), (["--", "review this"], .window),
+        (["resume", "--last"], .window), (["resume", "review"], .window), (["fork", "--last", "exec the tests"], .window),
+        // A profile and folders that are called like a command.
+        (["-p", "review", "fix the tests"], .window), (["--profile", "review"], .window), (["-C", "exec", "fix it"], .window), (["--add-dir", "app-server", "fix it"], .window),
+        (["-p", "review", "exec", "fix it"], .worker),
+        (["exec", "fix it"], .worker), (["e", "fix it"], .worker), (["exec", "resume", "--last", "go on"], .worker), (["review", "--uncommitted"], .worker), (["mcp-server"], .worker),
+        (["-m", "gpt-5", "exec", "fix it"], .worker), (["--profile=work", "e", "fix it"], .worker), (["--yolo", "exec", "--json", "-"], .worker),
+        (["-c", "model_reasoning_effort=high", "-C", "/x/exec", "--search", "review"], .worker), (["--new-option", "value", "exec", "x"], .worker),
+        (["--no-daemon", "review my code"], .worker), (["resume", "--last", "--no-daemon"], .worker),
+        (["app-server"], .worker), (["-c", "features.x=true", "-c", "y=1", "app-server", "--analytics-default-enabled"], .worker),
+        (["app-server", "--listen", "unix://"], .server), (["-c", "x=1", "app-server", "--listen=ws://127.0.0.1:1"], .server),
+        (["-c", "features.x=true", "exec-server", "--remote", "https://example.com"], .hand),
+    ]
+
+    @Test(arguments: codexLines) func whatCodexIsDoing(arguments: [String], role: AgentProcess.Role) {
+        let texts = ["codex"] + arguments
+        #expect(block(count: Int32(texts.count), texts + ["exec"]).withUnsafeBytes { ProcessSnapshot.codexRole(in: $0) } == role)
+    }
+
     /// These leave out the user's settings, so that no event comes from them (tried with Claude Code 2.1.355).
     @Test func settingsOfItsOwn() {
         func hasOwn(_ path: String, _ texts: [String]) -> Bool {
