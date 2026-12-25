@@ -99,12 +99,16 @@ func claudeVersion(_ file: String?) -> String? {
 }
 
 /// When the used-up limit of a Claude plan ends. Only the text says it: "You've hit your 5-hour limit · resets 3:45pm
-/// (Europe/Berlin)". The text has no seconds, so the result can be up to a minute too early. If it also has a date,
-/// this returns nil: such a limit ends more than a day later, and Claude Code doesn't wait for that.
+/// (Europe/Berlin)". If the user pays for extra usage and that is used up too, the text can be "You've hit your monthly
+/// spend limit · raise it at ... · your 5-hour limit resets 3:45pm (Europe/Berlin)" or "You're out of usage credits ·
+/// resets 3:45pm (Europe/Berlin)". So the words before "resets" don't matter.
+///
+/// The text has no seconds, so the result can be up to a minute too early. If the limit ends more than a day later, a
+/// date comes after "resets". Then this returns nil, because Claude Code doesn't wait for that.
 func limitEnds(_ text: Any?, now: Date) -> Date? {
     guard let text = text as? String,
-          let found = text.range(of: #"limit · resets [0-9]{1,2}(:[0-9]{2})?[ap]m \([\w+/-]+\)"#, options: .regularExpression) else { return nil }
-    let parts = text[found].dropFirst("limit · resets ".count).split(separator: " "), time = parts[0].dropLast(2).split(separator: ":").compactMap { Int($0) }
+          let found = text.range(of: #"resets [0-9]{1,2}(:[0-9]{2})?[ap]m \([\w+/-]+\)"#, options: .regularExpression) else { return nil }
+    let parts = text[found].dropFirst("resets ".count).split(separator: " "), time = parts[0].dropLast(2).split(separator: ":").compactMap { Int($0) }
     guard let zone = TimeZone(identifier: String(parts[1].dropFirst().dropLast())), (1...12).contains(time[0]) else { return nil }
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = zone

@@ -660,6 +660,12 @@ extension SessionTracker {
         #expect(try end("You've hit your weekly limit · \(later.replacing("resets ", with: "resets Jan 5 at "))") == nil, "more than a day away")
         #expect(try end("You've hit your 5-hour limit · \(says(Date().timeIntervalSince1970, "UTC"))") == nil, "now, not tomorrow")
         #expect(try end("You've hit your 5-hour limit · \(later)", error: "server_error") == nil)
+        // From 2.1.358, for a user who pays for extra usage and has used that up too.
+        let spent = "You've hit your monthly spend limit · raise it at clau.de/usage-credits"
+        for paid in ["You've hit your 5-hour limit · \(later) · out of usage credits", "You're out of usage credits · \(later)", "\(spent) · your 5-hour limit \(later)"] {
+            #expect(try end(paid) == [minute + 7200], "\(paid)")
+        }
+        #expect(try end("\(spent) · your weekly limit resets Jan 5 at 3pm (UTC)") == nil && end(spent) == nil)
         for odd in ["API Error: Rate limit reached", "", "You've hit your 5-hour limit", "limit · resets 3pm", "limit · resets 13pm (UTC)", "limit · resets 0am (UTC)", "limit · resets 3pm (Nowhere/Else)",
                     "limit · resets 15:00 (UTC)"] { #expect(try end(odd) == nil, "\(odd)") }
         // Digits of other scripts are digits too, but no numbers to Swift.
