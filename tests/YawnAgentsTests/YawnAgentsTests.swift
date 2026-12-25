@@ -1030,6 +1030,30 @@ extension SessionTracker {
         #expect(left() == [1])
     }
 
+    /// Esc and a failed request don't stop a workflow, and don't list it either. After `/clear` it goes on. Seen with 2.1.355.
+    @Test(arguments: ["Interrupt", "StopFailure"]) func clearKeepsAWorkflowAfterACutOffTurn(event: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func send(_ event: String, by: String = "", _ more: String = "") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"\#(by)","transcript_path":"\#(chat.path).jsonl"\#(more)}"#)
+        }
+        func left() throws -> Int? {
+            try send("SessionEnd", by: "", #","reason":"clear""#)
+            let events = AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map(\.event)); try FileManager.default.removeItem(at: box.paths.events)
+            return events.map(\.tasks) == [nil] ? nil : events.compactMap(\.tasks).reduce(0, +)
+        }
+        let list = #","background_tasks":[{"id":"flow","type":"workflow"},{"id":"one","type":"subagent"}]"#
+        try send("SubagentStart", by: "one"); try Data("{}".utf8).write(to: folder.appending(path: "agent-one.meta.json"))
+        try send("SubagentStart", by: "inFlow"); try send("Stop", list); try send(event)
+        #expect(try left() == 2, "the workflow once, and the subagent")
+        try send("Stop", #","background_tasks":[{"id":"flow","type":"workflow"}]"#); try send(event)
+        #expect(try left() == 1, "between two of its agents")
+        try send("Stop", list); try send(event); try send("Stop", #","background_tasks":[]"#); try send(event)
+        #expect(try left() == 0, "it was over before")
+    }
+
     /// A subagent that started another one and waits for it is noted as finished. The chat's list names only the first. After `/clear` the second still works.
     @Test func clearKeepsTheSubagentOfASubagent() throws {
         let box = try Sandbox(); defer { box.remove() }

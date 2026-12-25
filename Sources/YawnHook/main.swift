@@ -238,6 +238,11 @@ if event == "SessionEnd" {
     // The other files go below, so what Yawn needs from them is kept here. Subagents go on after `/clear`.
     let left = [before("Stop"), before("SubagentStop"), before("Interrupt"), before("StopFailure")].compactMap { $0 }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
     for key in ["tasks", "subagents", "chat"] { saved[key] = left?[key] }
+    // Esc and an error only list subagents. What else was in the last list, for example a workflow, goes on as well.
+    if ["Interrupt", "StopFailure"].contains(left?["event"] as? String),
+       let list = [before("Stop"), before("SubagentStop")].compactMap({ $0 }).max(by: { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }), let tasks = list["tasks"] as? Int {
+        saved["others"] = tasks - ((list["subagents"] as? [Any])?.count ?? 0)
+    }
     // The user may have stopped them since that list, long before this. One that another subagent started isn't always in there.
     if left?["subagents"] != nil { saved["listed"] = left?["time"]; saved["begun"] = begun() }
     let done = last("Stop", "StopFailure", "Interrupt")

@@ -57,6 +57,8 @@ struct AgentEvent: Codable, Equatable {
     /// When that was so, if the list is older than the event, and all subagents that had begun and sent no end.
     var listed: TimeInterval?
     var begun: [String]?
+    /// Only when a session ends without a list of its tasks: how many the last list had that aren't subagents.
+    var others: Int?
     /// Whether the next turn may begin without the user, said when one ended: with `/loop`, or after background work. Only Claude says.
     var goesOn: Bool?
     /// When it goes on by itself, as planned when a turn ended or failed. Only Claude says. Seconds since 1970, by the clock as it is set.
@@ -95,9 +97,10 @@ struct AgentEvent: Codable, Equatable {
         })
         return left.map { event in
             // No list came with it, so only those count of which Claude noted that they aren't over.
-            if event.tasks == nil, let begun = event.subagents, let chat = event.chat {
+            if event.tasks == nil, event.subagents != nil || event.others != nil {
+                let begun = event.subagents ?? [], chat = event.chat ?? ""
                 var now = event
-                now.tasks = begun.count { !over.contains($0) && SubagentNote.isOver($0, in: chat) == false && !(event.event == "SessionEnd" && SubagentNote.isInFront($0, in: chat)) }
+                now.tasks = (event.others ?? 0) + begun.count { !over.contains($0) && SubagentNote.isOver($0, in: chat) == false && !(event.event == "SessionEnd" && SubagentNote.isInFront($0, in: chat)) }
                 return now
             }
             guard let subagents = event.subagents, let chat = event.chat, let tasks = event.tasks, tasks > 0 else { return event }
