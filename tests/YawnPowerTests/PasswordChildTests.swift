@@ -86,7 +86,8 @@ import Testing
 
     /// However this Yawn ends, the other one hears of it, and macOS's window goes with it.
     @Test func itEndsWithYawn() async throws {
-        let pretend = try Pretend("echo $$ > \"$seen\"; echo asking; read -r line; echo gone >> \"$seen\"")
+        // Its number comes last, because this Yawn is gone right after it. A word to nobody would end the script too early.
+        let pretend = try Pretend("echo asking; echo $$ > \"$seen\"; read -r line; echo gone >> \"$seen\"")
         defer { pretend.clean() }
         await #expect(processExitsWith: .signal(SIGKILL)) { [folder = pretend.folder as URL] in
             let child = PasswordChild { folder.appending(path: "child") }
@@ -95,8 +96,11 @@ import Testing
             kill(getpid(), SIGKILL)
             while true { sleep(1) }     // it comes a moment later
         }
-        for _ in 0..<400 where pretend.words().count < 2 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(pretend.words().last == "gone")
+        let id = try #require(pretend.words().first.flatMap { pid_t($0) })
+        // Usually a moment, but a busy Mac may take seconds. Without the end of Yawn it would wait for good.
+        for _ in 0..<2000 where pretend.words().count < 2 && kill(id, 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(pretend.words().last == "gone", kill(id, 0) == 0 ? "it is still there" : "it ended without hearing of it")
+        if pretend.words().last != "gone" { kill(id, SIGKILL) }
     }
 
     // MARK: - The real program
