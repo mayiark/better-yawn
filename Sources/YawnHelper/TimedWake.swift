@@ -10,12 +10,13 @@ protocol WakeList {
     func remove(_ date: Date) -> Bool
 }
 
-/// Has macOS wake the Mac once, shortly before Claude Code goes on. There is never more than one such wake, it needs a
-/// connected Yawn, and it can't switch a Mac on. The list outlives this process, so what an earlier one left goes first.
+/// Has macOS wake the Mac once, shortly before Claude Code continues by itself. There is never more than one such wake,
+/// it is cancelled when Yawn disconnects, and it can't turn on a Mac that is shut down. macOS keeps its list even if
+/// this process dies, so a new helper first removes what an earlier one left.
 ///
-/// Everything here runs on its own queue. If macOS is slow or says no, only this wake is missing. `Lease` never waits for it.
+/// This runs on its own queue, and `Lease` never waits for it. If macOS is slow or refuses, only this wake is missing.
 final class TimedWake: @unchecked Sendable {
-    /// Far enough for something weekly.
+    /// A wake can be planned at most this many seconds ahead: 8 days, enough for something that runs weekly.
     static let furthest = 8 * 24 * 3600.0
 
     private let queue = DispatchQueue(label: "sh.starlit.yawn.wake")
@@ -29,7 +30,8 @@ final class TimedWake: @unchecked Sendable {
     /// Call once at launch.
     func recover() { queue.async(execute: DispatchWorkItem { [self] in _ = clear() }) }
 
-    /// Seconds since 1970, or nil for no wake. The newest request replaces the last. Answers whether the list is as asked.
+    /// `time` is in seconds since 1970, or nil for no wake. A new request replaces the previous one. `answer` gets true
+    /// if macOS's list is now as requested.
     func set(_ time: UInt64?, for asker: ObjectIdentifier, answer: @escaping @Sendable (Bool) -> Void) {
         queue.async { [self] in
             guard let time else { return answer(holder == nil || holder == asker ? clear() : true) }
@@ -45,19 +47,20 @@ final class TimedWake: @unchecked Sendable {
         }
     }
 
-    /// The connection to this Yawn is gone.
+    /// Yawn's connection was lost, so its wake is cancelled.
     func lost(_ old: ObjectIdentifier) {
         queue.async { [self] in if holder == old { _ = clear() } }
     }
 
-    /// For when the helper itself is stopped. Doesn't wait for a macOS that hangs.
+    /// For when the helper itself is stopped. Waits at most `limit` seconds, in case macOS hangs.
     func stop(limit: Double = 2) {
         let done = DispatchSemaphore(value: 0)
         queue.async(execute: DispatchWorkItem { [self] in _ = clear(); done.signal() })
         _ = done.wait(timeout: .now() + limit)
     }
 
-    /// One in the past does nothing any more, so it doesn't matter if that stays.
+    /// Removes Yawn's planned wakes except `kept`. True if none of the others can still wake the Mac: one in the past
+    /// does nothing, even if it couldn't be removed.
     private func clear(except kept: Date? = nil) -> Bool {
         if kept == nil { holder = nil }
         return list.own().filter { $0 != kept }.map { list.remove($0) || $0 <= now() }.allSatisfy { $0 }

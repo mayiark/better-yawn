@@ -10,15 +10,16 @@ protocol PowerControl {
     /// The lid is closed and macOS would normally sleep because of it, so no external display is in use.
     func shouldSleepWithLid() -> Bool
     func sleepNow() -> Bool
-    /// Yawn's note to itself that the block is its own. It outlives a crash and a restart of the Mac.
+    /// The marker file, which says that Yawn itself turned normal sleep off. It survives a crash and a restart of the
+    /// Mac.
     func hasMarker() -> Bool
     func setMarker(_ present: Bool) -> Bool
 }
 
-/// The helper's own readings, never the app's.
+/// Battery and heat, measured by the helper itself. It never takes these values from the app.
 struct Danger {
     enum Battery: Equatable { case percent(Int), unreadable, none }
-    /// The same on the charger, because a weak one can still lose to a busy Mac.
+    /// Also checked on the charger, because a weak charger can't always keep up with a busy Mac.
     var battery: Battery
     enum Heat: Int, Comparable {
         case fine, hot, veryHot
@@ -33,18 +34,22 @@ struct Danger {
 /// these must hold even if Yawn's checks fail.
 enum SafetyLimit {
     static let batteryPercent = 10
-    /// How long a reading may be missing before that counts as danger.
+    /// After this many seconds without a battery or heat reading, the Mac counts as unsafe to keep awake.
     static let longestUnreadable = 10.0
 }
 
 /// Decides when normal sleep is off. One connection at a time holds the lease, and it runs out by itself unless Yawn
-/// renews it. There is no longest time, because an agent may work for days. Yawn has to notice when nothing works any more.
-/// The setting lives in macOS and outlives this process, so the marker says whether a crash left Yawn's block on.
-/// A block that another app set first is never cleared, unless the user asks for that.
+/// renews it. There is no limit for the total time, because an agent may work for days. Yawn has to notice when the
+/// work is done.
 ///
-/// Turning normal sleep back on doesn't make a closed Mac sleep. When Yawn releases, Yawn decides. When a hold ends
-/// without Yawn, this puts a closed Mac to sleep itself, after giving Yawn time to come back.
-/// Not thread safe: the server only uses it on its own queue.
+/// The setting is stored in macOS and stays on if this process dies. The marker file tells the next start whether Yawn
+/// had turned normal sleep off. If another app had already turned it off before Yawn did, it stays off unless the user
+/// asks for normal sleep.
+///
+/// Turning normal sleep back on doesn't put a closed Mac to sleep. After a release, that is up to Yawn. If a hold ends
+/// without Yawn, the helper gives Yawn time to come back and then puts a closed Mac to sleep itself.
+///
+/// Not thread-safe: the server only uses it on its own queue.
 final class Lease<Holder: Equatable> {
     static var seconds: Double { 15 }
     static var slowestChange: Double { 5 }
@@ -56,12 +61,14 @@ final class Lease<Holder: Equatable> {
     private let power: any PowerControl
     private let now: () -> Double
     private var end: Double?
-    /// Nil during `reconnect`.
+    /// The connection that holds the lease. Nil if there is no hold, or if the connection was lost and Yawn may still
+    /// reconnect.
     private var holder: Holder?
     private var sleepAt: Double?
-    /// Belongs to the hold and ends with it.
+    /// The heat limit of the current hold. Reset when the hold ends.
     private var heatLimit = Danger.Heat.hot
-    /// Yawn's own block may be on. True from before the setting is turned on until it is known to be off again.
+    /// Yawn itself may have turned normal sleep off. True from just before the setting is changed until normal sleep is
+    /// confirmed to be back on.
     private var isOurs: Bool
     private var unreadableSince: Double?
 
@@ -87,12 +94,13 @@ final class Lease<Holder: Equatable> {
             _ = restoreIfUnused()
             return false
         }
-        // Already on: either this is a renewal, or another app's block is doing the job and stays theirs.
+        // If normal sleep is off already, this is a renewal, or another app turned it off. In the second case the
+        // setting stays the other app's.
         if power.isSleepDisabled() != true {
-            // The marker comes first, so there is no moment when a crash could leave an unmarked block.
+            // The marker is written first, so a crash can never leave normal sleep off without a marker.
             isOurs = true
             guard power.setMarker(true), power.setSleepDisabled(true) else {
-                // Restored by the next tick, so one call never makes two slow changes.
+                // The next tick turns normal sleep back on, so one call never makes two slow changes.
                 forget()
                 return false
             }
@@ -104,7 +112,7 @@ final class Lease<Holder: Equatable> {
         return true
     }
 
-    /// True if Yawn's block is confirmed gone, or if a newer connection holds it.
+    /// True if Yawn itself no longer keeps normal sleep off, or if a newer connection holds the lease.
     func release(_ old: Holder) -> Bool {
         if let holder, holder != old { return true }
         if holder == old {
@@ -116,32 +124,34 @@ final class Lease<Holder: Equatable> {
         return restoreIfUnused()
     }
 
-    /// The connection is gone. A quick reconnect keeps the hold without a gap.
+    /// The connection was lost. The hold goes on for a few seconds, so Yawn can reconnect without a gap.
     func lost(_ old: Holder) {
         guard holder == old, let end else { return }
         holder = nil
         self.end = min(end, now() + Self.reconnect)
     }
 
-    /// For when the helper itself is stopped.
+    /// Ends the hold, no matter which connection has it. For when the helper is stopped or about to remove itself.
+    /// True if Yawn itself no longer keeps normal sleep off.
     func dropAll() -> Bool {
         forget()
         return restoreIfUnused()
     }
 
-    /// The user wants normal sleep back, whoever turned it off. True if it is back, or comes back when the hold ends.
+    /// The user wants normal sleep back on, no matter which app turned it off. True if it is on again, or will be when
+    /// the current hold ends.
     func allowSleep() -> Bool {
         if end == nil, !isOurs { return power.isSleepDisabled() == false || power.setSleepDisabled(false) }
         if end != nil, !isOurs, power.isSleepDisabled() != false {
-            // Somebody's agent works behind another app's block. From now on the block counts as Yawn's own, so the end of the
-            // hold clears it, also after a crash.
+            // Yawn is holding the Mac awake while another app keeps normal sleep off. From now on the setting counts as
+            // Yawn's own, so normal sleep comes back when the hold ends, even after a crash.
             guard power.setMarker(true) else { return false }
             isOurs = true
         }
         return end != nil || restoreIfUnused()
     }
 
-    /// Refuses if the lid was just opened, because Yawn may not have heard of that yet.
+    /// Refuses if the lid is open, because the user may just have opened it and Yawn may not know yet.
     func sleepNow(_ asker: Holder) -> Bool {
         guard release(asker), end == nil, power.lidIsClosed() != false else { return false }
         sleepAt = nil
@@ -153,7 +163,7 @@ final class Lease<Holder: Equatable> {
         if let end, now() >= end || !isSafe(until: heatLimit) { endWithoutYawn() }
         let isRestored = restoreIfUnused()
         guard let sleepAt, now() >= sleepAt else { return }
-        // If the Mac slept or something else stops it for this long, the moment has passed.
+        // Give up after this long, for example because the Mac slept in the meantime or something else prevented sleep.
         let tooLate = now() >= sleepAt + Self.beforeSleep
         if tooLate || isRestored && power.shouldSleepWithLid() && power.sleepNow() { self.sleepAt = nil }
     }
@@ -186,7 +196,7 @@ final class Lease<Holder: Equatable> {
 
     private func restoreIfUnused() -> Bool {
         if end == nil, isOurs {
-            // Always sent, even if it already looks off: an earlier change may still be on its way.
+            // Always sent, even if normal sleep already looks on: an earlier change may still be on its way.
             isOurs = !(power.setSleepDisabled(false) && power.setMarker(false))
         }
         return !isOurs

@@ -6,13 +6,14 @@ import Dispatch
 struct CallerRules: Sendable {
     /// Code signing requirement that every message must meet. Nil refuses everyone.
     var requirement: @Sendable () -> String?
-    /// The user sitting at the Mac. Nil refuses holds and sleep.
+    /// The user who is on screen. If nil, Yawn can only end what it asked for earlier.
     var consoleUser: @Sendable () -> uid_t?
-    /// One more look at who sent this message.
+    /// A second check of the sender, made for each message.
     var allows: @Sendable (xpc_object_t) -> Bool = { _ in true }
 }
 
-/// Takes a message from Yawn, see `HelperWire`, and passes it to `Lease`, `ConnectionKeeper` or `TimedWake`. Only the first runs on `queue`.
+/// Receives Yawn's messages (see `HelperWire`) and passes them on to `Lease`, `ConnectionKeeper` or `TimedWake`.
+/// `Lease` runs on `queue`, the other two on queues of their own.
 final class HelperServer: @unchecked Sendable {
     let queue: DispatchQueue
     private let listener: xpc_connection_t
@@ -25,12 +26,12 @@ final class HelperServer: @unchecked Sendable {
     /// Called with true before each piece of work and false when idle. See `main.swift`.
     private let watchdog: (Bool) -> Void
     private var tickPlanned = false
-    /// The Yawns that are connected now.
+    /// The open connections from Yawn that have sent at least one valid message.
     private(set) var yawns: Set<ObjectIdentifier> = []
-    /// Yawn.app was missing at the last look, and no Yawn has connected since.
+    /// Yawn.app was missing at the last check, and Yawn hasn't sent anything since.
     private var wasMissing = false
 
-    /// Without `leaving` it never looks whether Yawn is still there. Only tests do that.
+    /// Without `leaving`, the helper never checks whether Yawn.app still exists. Only tests leave it out.
     init(listener: xpc_connection_t, queue: DispatchQueue, lease: Lease<ObjectIdentifier>, keeper: ConnectionKeeper, wake: TimedWake,
          leaving: Leaving? = nil, rules: CallerRules, tickEvery: Double = 1, watchdog: @escaping (Bool) -> Void) {
         self.listener = listener; self.queue = queue; self.lease = lease; self.keeper = keeper; self.wake = wake; self.leaving = leaving; self.rules = rules
@@ -39,7 +40,8 @@ final class HelperServer: @unchecked Sendable {
 
     /// Restores normal sleep first, then starts listening.
     func start(listening: Bool = true) {
-        // As a work item, because Swift would build the length of this file's path into the helper for a plain closure.
+        // A `DispatchWorkItem`, because with a plain closure Swift would store the length of this file's path in the
+        // helper. The built helper would then depend on the folder it was built in.
         queue.sync(execute: DispatchWorkItem { [self] in
             work { lease.recover() }
             wake.recover()
@@ -53,7 +55,7 @@ final class HelperServer: @unchecked Sendable {
         xpc_connection_activate(listener)
     }
 
-    /// Call on `queue` when the helper is being stopped.
+    /// Call on `queue` when the helper is being stopped. Returns false if normal sleep couldn't be turned back on.
     func stop() -> Bool {
         watchdog(true)
         let isRestored = lease.dropAll()
@@ -75,7 +77,8 @@ final class HelperServer: @unchecked Sendable {
     private func receive(_ event: xpc_object_t, from peer: xpc_connection_t) {
         let holder = ObjectIdentifier(peer)
         guard xpc_get_type(event) == XPC_TYPE_DICTIONARY else {
-            // Any error means the app quit, crashed or hung up.
+            // An error, usually because Yawn quit, crashed or closed the connection. Everything that was asked for over
+            // this connection ends.
             yawns.remove(holder)
             keeper.lost(holder)
             wake.lost(holder)
@@ -101,26 +104,27 @@ final class HelperServer: @unchecked Sendable {
         }
         work {
             let isAtTheMac = isAtTheMac(peer), mayAsk = op == .release || isAtTheMac
-            // Somebody else is on screen now. This Yawn may no longer ask for sleep, so its hold ends as if the connection
-            // was lost, and `Lease` puts a closed Mac to sleep.
+            // This Yawn's user is no longer on screen, so it may no longer ask for sleep. Its hold ends as if its
+            // connection was lost, and `Lease` puts the Mac to sleep if the lid is closed.
             if !isAtTheMac, op != .keepConnection { lease.lost(holder) }
             switch op {
             case .release: answer(lease.release(holder), true)
             case .hold: answer(mayAsk && lease.hold(holder, until: Self.heatLimit(in: event)), mayAsk)
             case .sleepNow: answer(mayAsk && lease.sleepNow(holder), mayAsk)
             case .allowSleep: answer(mayAsk && lease.allowSleep(), mayAsk)
-            // Letting go is always fine.
+            // Ending an earlier request is always allowed, even if its user is no longer on screen.
             case .keepConnection where mayAsk || connection == nil:
                 keeper.keep(connection, for: holder, process: xpc_connection_get_pid(peer)) { answer($0, true) }
             case .setWake where mayAsk || time == nil: wake.set(time, for: holder) { answer($0, true) }
-            // Somebody else is at the Mac now, so an earlier wake goes too.
+            // This Yawn's user is no longer on screen, so the wake that it planned earlier is cancelled too.
             case .setWake: wake.set(nil, for: holder) { _ in answer(false, false) }
             case .keepConnection: answer(false, false)
             }
         }
     }
 
-    /// `.some(nil)` if the message names no connection, nil if it isn't exactly three numbers in their range.
+    /// Returns `.some(nil)` if the message names no connection, and nil if it is malformed: anything but three numbers
+    /// in their ranges.
     private static func connection(in message: xpc_object_t) -> ConnectionEnds?? {
         let values = [HelperWire.mac, HelperWire.macPort, HelperWire.server].map { xpc_dictionary_get_value(message, $0) }
         if values.allSatisfy({ $0 == nil }) { return .some(nil) }
@@ -135,7 +139,7 @@ final class HelperServer: @unchecked Sendable {
         return HeatLimit(rawValue: xpc_uint64_get_value(value)) == .veryHot ? .veryHot : .hot
     }
 
-    /// `.some(nil)` if the message names no time, nil if it isn't a number.
+    /// Returns `.some(nil)` if the message names no time, and nil if the time isn't a number.
     private static func time(in message: xpc_object_t) -> UInt64?? {
         guard let value = xpc_dictionary_get_value(message, HelperWire.time) else { return .some(nil) }
         guard xpc_get_type(value) == XPC_TYPE_UINT64 else { return nil }
@@ -163,7 +167,7 @@ final class HelperServer: @unchecked Sendable {
 
     // MARK: Yawn in the Trash
 
-    /// The delay doesn't run while the Mac sleeps.
+    /// Time asleep doesn't count towards the delay.
     private func lookForApp(in seconds: Double) {
         queue.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.lookForApp() }
     }
@@ -172,9 +176,9 @@ final class HelperServer: @unchecked Sendable {
         guard let leaving else { return }
         var left = false
         work {
-            // A connected Yawn is there, wherever its file went.
+            // If Yawn is connected, it isn't gone, even if its file was moved or deleted.
             let isMissing = yawns.isEmpty && leaving.appIsMissing()
-            // Nothing is deleted before normal sleep is confirmed back.
+            // The helper only removes itself once it is confirmed that Yawn no longer keeps normal sleep off.
             if isMissing, wasMissing, lease.dropAll() { left = leaving.leave() }
             wasMissing = isMissing
         }

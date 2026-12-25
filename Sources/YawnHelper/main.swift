@@ -2,9 +2,9 @@ import Darwin
 import Dispatch
 import XPC
 
-// Yawn's root helper. launchd starts it, and it can only: hold the Mac awake for 15 s at a time, release,
-// sleep, keep one connection of Yawn's alive during sleep, have macOS wake the Mac once at a set time, turn normal sleep
-// back on for the user, and take itself off the Mac once Yawn.app is gone.
+// Yawn's root helper, started by launchd. It can only hold the Mac awake for 15 s at a time, end that, put the Mac to
+// sleep, keep one connection of Yawn's alive during sleep, have macOS wake the Mac once at a set time, turn normal
+// sleep back on for the user, and remove itself once Yawn.app is gone.
 
 func runHelper() -> Never {
     guard getuid() == 0, isInstalledHelper() else {

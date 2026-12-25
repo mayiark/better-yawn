@@ -2,11 +2,12 @@ import Darwin
 import Dispatch
 import dnssd
 
-/// Has the Wi-Fi chip keep one connection of Yawn's alive while the Mac sleeps, so a message from the iPhone can wake it.
-/// macOS does the same for Apple's own push connection. One connection at a time: the newest request replaces the last.
+/// Asks macOS to have the Wi-Fi chip keep Yawn's server connection alive while the Mac sleeps, so that a wake request
+/// from the iPhone can wake the Mac. macOS does the same for Apple's own push notifications. Only one connection is
+/// kept alive: a new request replaces the previous one.
 ///
-/// Everything here runs on its own queue. If macOS is slow, says no or no longer has the call, only waking from the
-/// iPhone stops working. `Lease` never waits for this.
+/// This runs on its own queue, and `Lease` never waits for it. If macOS is slow, refuses or no longer has the function,
+/// only waking from the iPhone stops working.
 final class ConnectionKeeper: @unchecked Sendable {
     private let queue = DispatchQueue(label: "sh.starlit.yawn.keeper")
     private let isReal: (ConnectionEnds, pid_t) -> Bool
@@ -14,15 +15,16 @@ final class ConnectionKeeper: @unchecked Sendable {
     private var kept: (id: Int, holder: ObjectIdentifier, ends: ConnectionEnds, letGo: () -> Void)?
     private var lastID = 0
 
-    /// A holder is one connection from Yawn. `isReal` says whether the process really has this connection. `request` asks
-    /// macOS and returns how to end that, or nil if macOS refused. It calls its last argument on the queue it was given
-    /// if macOS drops the request.
+    /// `isReal` checks that the process really has this network connection open. `request` asks macOS to keep it alive
+    /// and returns a closure that ends the request, or nil if macOS refused. It calls its last argument, on the given
+    /// queue, if macOS drops the request later.
     init(isReal: @escaping (ConnectionEnds, pid_t) -> Bool = { $0.isOrdinary && $0.belongs(to: $1) },
          request: @escaping (ConnectionEnds, DispatchQueue, @escaping () -> Void) -> (() -> Void)? = { SleepKeepalive.request($0, on: $1, gone: $2) }) {
         self.isReal = isReal; self.request = request
     }
 
-    /// Nil lets go. Answers whether macOS has the request now.
+    /// `holder` is the XPC connection that asks. Pass nil as `ends` to end its request. `answer` gets false if the
+    /// connection isn't real or macOS refused.
     func keep(_ ends: ConnectionEnds?, for holder: ObjectIdentifier, process: pid_t, answer: @escaping @Sendable (Bool) -> Void) {
         queue.async { [self] in
             guard let ends, isReal(ends, process) else {
@@ -39,7 +41,7 @@ final class ConnectionKeeper: @unchecked Sendable {
         }
     }
 
-    /// The connection to this Yawn is gone.
+    /// Yawn's XPC connection closed, so its request ends too.
     func lost(_ holder: ObjectIdentifier) {
         queue.async { [self] in if kept?.holder == holder { drop() } }
     }
@@ -52,11 +54,13 @@ final class ConnectionKeeper: @unchecked Sendable {
 
 /// The request to macOS. It lives until it is ended, or until this process does.
 enum SleepKeepalive {
-    /// How often the Wi-Fi chip checks. Some networks forget a connection after 5 quiet minutes.
+    /// Seconds between the packets that the Wi-Fi chip sends to keep the connection open. Some networks forget a
+    /// connection after 5 quiet minutes.
     static let seconds: UInt32 = 180
 
-    /// In Apple's library and public source, but its header only has the version that takes an open connection, which
-    /// sends the same request. Looked up at run time, so a macOS without it still starts this helper.
+    /// This function is in Apple's library and published source code, but not in the header. The header only has a
+    /// variant that takes an open socket and sends the same request. The function is looked up at run time, so the
+    /// helper still starts on a macOS that lacks it.
     typealias Call = @convention(c) (UnsafeMutablePointer<DNSServiceRef?>, DNSServiceFlags, UnsafePointer<sockaddr>,
                                      UnsafePointer<sockaddr>, UInt32, DNSServiceSleepKeepaliveReply, UnsafeMutableRawPointer?) -> DNSServiceErrorType
     static func find(_ name: String = "DNSServiceSleepKeepalive_sockaddr") -> Call? {
@@ -71,7 +75,8 @@ enum SleepKeepalive {
         let error = withUnsafePointer(to: &mac) { mac in
             withUnsafePointer(to: &server) { server in
                 mac.withMemoryRebound(to: sockaddr.self, capacity: 1) { mac in
-                    // macOS never confirms, and its other answers are only about one sleep.
+                    // The callback is empty: macOS never confirms the request, and what it reports later is only about
+                    // a single sleep.
                     server.withMemoryRebound(to: sockaddr.self, capacity: 1) { call(&ref, 0, mac, $0, seconds, { _, _, _ in }, nil) }
                 }
             }
@@ -81,7 +86,7 @@ enum SleepKeepalive {
             return nil
         }
         let news = DispatchSource.makeReadSource(fileDescriptor: DNSServiceRefSockFD(ref), queue: queue)
-        // An error means macOS's Bonjour service restarted and forgot everything. Yawn asks again every minute.
+        // An error means that macOS's Bonjour service restarted and lost the request. Yawn asks again every minute.
         news.setEventHandler { if DNSServiceProcessResult(ref) != kDNSServiceErr_NoError { gone() } }
         news.setCancelHandler { DNSServiceRefDeallocate(ref) }
         news.activate()
@@ -100,8 +105,8 @@ private extension sockaddr_in {
 }
 
 extension ConnectionEnds {
-    /// Whether the process has exactly this connection open right now, as the kernel sees it. So the near address is one
-    /// of this Mac's too.
+    /// Whether the process has exactly this connection open right now, according to the kernel. This also proves that
+    /// `mac` is one of this Mac's own addresses.
     func belongs(to process: pid_t, serverPort: UInt16 = Self.serverPort) -> Bool {
         let entry = MemoryLayout<proc_fdinfo>.stride
         let space = proc_pidinfo(process, PROC_PIDLISTFDS, 0, nil, 0)

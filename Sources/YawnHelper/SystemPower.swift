@@ -9,7 +9,7 @@ import notify
 
 /// The real Mac. Nothing here takes input from the app.
 struct SystemPower: PowerControl {
-    /// In a folder only root can change.
+    /// The marker file's path, in a folder only root can change.
     let marker: String
 
     func hasMarker() -> Bool {
@@ -31,13 +31,13 @@ struct SystemPower: PowerControl {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return .unreadable }
         let all = sources.map { IOPSGetPowerSourceDescription(info, $0)?.takeUnretainedValue() as? [String: Any] ?? [:] }
-        // Only a Mac without a lid may have no battery.
+        // Only a Mac without a lid can really have no battery. On a MacBook, a missing one counts as unreadable.
         return battery(in: all, hasLid: rootDomain(kAppleClamshellStateKey) != nil)
     }
 
     static func battery(in sources: [[String: Any]], hasLid: Bool) -> Danger.Battery {
         guard let battery = sources.first(where: { $0[kIOPSTypeKey] as? String == kIOPSInternalBatteryType }) else {
-            // On a Mac without a battery, a UPS connected with USB is listed alone. It isn't the Mac's own.
+            // A desktop Mac with a UPS on USB lists only the UPS, which isn't the Mac's own battery.
             return hasLid || !sources.allSatisfy { $0[kIOPSTypeKey] as? String == kIOPSUPSType } ? .unreadable : .none
         }
         guard let charge = battery[kIOPSCurrentCapacityKey] as? Int, charge >= 0,
@@ -45,7 +45,7 @@ struct SystemPower: PowerControl {
         return .percent(charge * 100 / full)
     }
 
-    /// `ProcessInfo.thermalState` can't say "unknown", so this asks the system notice behind it.
+    /// `ProcessInfo.thermalState` can't say "unknown", so this reads the system notification behind it.
     private static let heatNotice: Int32? = {
         var token: Int32 = 0
         return notify_register_check("com.apple.system.thermalpressurelevel", &token) == NOTIFY_STATUS_OK ? token : nil
@@ -65,8 +65,8 @@ struct SystemPower: PowerControl {
 
     func lidIsClosed() -> Bool? { Self.rootDomain(kAppleClamshellStateKey) as? Bool }
 
-    /// Both values come from the kernel, so they need no login session. The second already covers an external display:
-    /// macOS sets it to No while closing the lid wouldn't cause sleep.
+    /// Both values come from the kernel, so this also works when nobody is logged in. The second one already covers an
+    /// external display: macOS sets it to No while closing the lid wouldn't cause sleep.
     func shouldSleepWithLid() -> Bool {
         Self.shouldSleep(lidIsClosed: lidIsClosed(),
                          lidCausesSleep: Self.rootDomain(kAppleClamshellCausesSleepKey) as? Bool)
@@ -137,8 +137,8 @@ func isInstalledHelper() -> Bool {
 }
 
 extension CallerRules {
-    /// The app's hash changes with every update, and without a certificate nothing else about it is secret.
-    /// So this only checks its name and place. A program that can replace /Applications/Yawn.app can pass.
+    /// Yawn has no Apple certificate, and its hash changes with every update. So this only checks the app's identifier
+    /// and place. A program that can replace /Applications/Yawn.app would pass too.
     static let real = CallerRules(
         requirement: { "identifier \"\(HelperWire.appIdentifier)\"" },
         consoleUser: { currentConsoleUser() },

@@ -9,7 +9,8 @@ struct RootFiles: Sendable {
     var daemonsFolder: String { top + "/Library/LaunchDaemons" }
     var helper: String { toolsFolder + "/" + HelperWire.installedLabel }
     var plist: String { daemonsFolder + "/" + HelperWire.installedLabel + ".plist" }
-    /// Exists only while Yawn itself has turned normal sleep off, so a restart knows whose block it is.
+    /// Exists only while Yawn itself has turned normal sleep off, so that a restarted helper knows it has to turn it
+    /// back on.
     var marker: String { top + "/private/var/db/" + HelperWire.installedLabel + ".holding" }
 
     /// True if only root could have put the installed helper there, and only root can change it.
@@ -21,7 +22,8 @@ struct RootFiles: Sendable {
         [top + "/", top + "/Library", toolsFolder, daemonsFolder].allSatisfy { isRootOnly($0, S_IFDIR) }
     }
 
-    /// Looks at the thing itself, so a symbolic link never passes. Extra access lists aren't allowed either.
+    /// Checks the path itself and not what it links to, so a symbolic link never passes. An access control list isn't
+    /// allowed either.
     private func isRootOnly(_ path: String, _ type: mode_t) -> Bool {
         var info = stat()
         guard lstat(path, &info) == 0, info.st_mode & S_IFMT == type, info.st_uid == owner,

@@ -1,6 +1,6 @@
-// Everything the app can say to the root helper: one number, and with `hold` also a level of heat, with `keepConnection` the
-// two ends of a connection and with `setWake` a time, all as plain numbers. Yawn's helper answers with true or false and its
-// version.
+// Everything the app can say to the root helper: the number of a `HelperOp`. `hold` also has a heat limit,
+// `keepConnection` the two ends of a connection and `setWake` a time, all as plain numbers. The helper answers with
+// true or false and its version.
 // YawnPower uses this same file through a symbolic link, so both sides always agree.
 
 enum HelperWire {
@@ -15,7 +15,8 @@ enum HelperWire {
 
     static let request = "op"
     static let answer = "ok"
-    /// True beside a "no" that only means the sender isn't the user on screen. A helper before version 2 never says so.
+    /// True beside a "no" if the only reason is that the sender isn't the user on screen. Helpers before version 2
+    /// never send this.
     static let answerNotOnScreen = "away"
     static let answerVersion = "v"
     /// Only with `keepConnection`: all three, or none.
@@ -26,7 +27,8 @@ enum HelperWire {
     static let heat = "heat"
 }
 
-/// How hot the Mac may get while it is held awake. There is nothing above `veryHot`.
+/// How hot the Mac may get while it is held awake. At `veryHot` the helper always ends the hold, whatever the user
+/// chose.
 enum HeatLimit: UInt64, Sendable {
     case hot = 0, veryHot = 1
 }
@@ -38,15 +40,17 @@ enum HelperOp: UInt64, Sendable {
     case hold = 1
     /// Release, then put the Mac to sleep unless its lid is open.
     case sleepNow = 2
-    /// Keep this one connection of the asking Yawn alive while the Mac sleeps, in place of the one before. Without a
-    /// connection it only lets go. A helper before version 3 hangs up on this, so it must not share a hold's connection.
+    /// Keep this connection of Yawn's alive while the Mac sleeps, in place of the previous one. Without a connection,
+    /// only the previous request ends. Helpers before version 3 close the XPC connection when they get this, which
+    /// would end a hold. So never send it over the connection that `hold` uses.
     case keepConnection = 3
-    /// Wake the Mac at this time, in place of the time before. Without a time it stays asleep. It ends with this connection
-    /// to Yawn. A helper before version 5 hangs up on this, so it must not share a hold's connection either.
+    /// Wake the Mac at this time, in place of the time set before. Without a time, the planned wake is cancelled. It is
+    /// also cancelled when this connection closes. Helpers before version 5 close the connection when they get this, so
+    /// never send it over the connection that `hold` uses.
     case setWake = 4
-    /// Turn off whatever keeps normal sleep off, whoever turned it off. Only after the user asked for exactly that. A Mac that
-    /// is held awake now sleeps normally again once that ends. A helper before version 5 hangs up on this, so it must not
-    /// share a hold's connection.
+    /// Turn normal sleep back on, no matter which app turned it off. Only sent if the user asked for exactly that. If
+    /// the Mac is being held awake, normal sleep comes back when that ends. Helpers before version 5 close the
+    /// connection when they get this, so never send it over the connection that `hold` uses.
     case allowSleep = 5
 }
 
@@ -58,7 +62,7 @@ struct ConnectionEnds: Equatable, Sendable {
     var macPort: UInt16
     var server: UInt32
 
-    /// Neither end is empty, this Mac itself, multicast or reserved.
+    /// True if the port isn't 0 and both addresses are ordinary ones: not empty, loopback, multicast or reserved.
     var isOrdinary: Bool {
         macPort != 0 && [mac, server].allSatisfy { 1...223 ~= $0 >> 24 && $0 >> 24 != 127 }
     }
