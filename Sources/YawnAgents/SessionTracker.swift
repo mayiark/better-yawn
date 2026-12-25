@@ -27,6 +27,8 @@ struct SessionTracker {
     private var loads: [Limit: Load] = [:]
     /// The time of each command's last output, and when that was first seen.
     private var outputs: [pid_t: (time: TimeInterval?, seen: TimeInterval)] = [:]
+    /// The same for `Command.steps`.
+    private var steps: [pid_t: (count: UInt64, seen: TimeInterval)] = [:]
     /// Seconds awake at this look.
     private var now = 0.0
     private var lastBusy: [AgentKind: Moment] = [:]
@@ -428,7 +430,10 @@ struct SessionTracker {
             if let unfinishedSince, command.started > unfinishedSince, !(shared && command.listens) { return quiet < 3 * 3600 }
             // Left running in the background: a server nobody uses, or something like `tail -f`.
             if command.listens, quietTime(command.pid, busyServer) >= 300 { return false }
-            return min(silent, quiet) < 3600
+            // Or a watcher that looks for changed files all day, which takes more than `busyCommand`.
+            // Without events nobody knows whether the agent waits for it.
+            let still = silent == .infinity || command.isConnected ? 0 : steps[command.pid].map { now - $0.seen } ?? 0
+            return min(silent, max(quiet, min(quietTime(command.pid, busyServer), lastOutput, still))) < 3600
         }
     }
 
@@ -475,6 +480,9 @@ struct SessionTracker {
         latest = latest.filter { started, _ in processes.contains { $0.started == started } }
         outputs = Dictionary(commands.map { command in
             (command.pid, outputs[command.pid].flatMap { $0.time == command.output ? $0 : nil } ?? (command.output, now))
+        }, uniquingKeysWith: { $1 })
+        steps = Dictionary(commands.map { command in
+            (command.pid, steps[command.pid].flatMap { $0.count == command.steps ? $0 : nil } ?? (command.steps, now))
         }, uniquingKeysWith: { $1 })
     }
 }

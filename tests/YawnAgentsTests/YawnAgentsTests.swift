@@ -96,8 +96,8 @@ private func process(_ agent: AgentKind, pid: pid_t = 1, parent: pid_t = 0, star
 }
 
 /// Started before everything else, unless said otherwise.
-private func command(_ pid: pid_t = 50, started: Double = 0, cpu: Double = 0, listens: Bool = false, output: Double? = nil) -> AgentProcess.Command {
-    .init(pid: pid, started: started, cpu: cpu, listens: listens, output: output)
+private func command(_ pid: pid_t = 50, started: Double = 0, cpu: Double = 0, listens: Bool = false, output: Double? = nil, steps: UInt64 = 0, isConnected: Bool = false) -> AgentProcess.Command {
+    .init(pid: pid, started: started, cpu: cpu, listens: listens, output: output, steps: steps, isConnected: isConnected)
 }
 
 extension SessionTracker {
@@ -329,15 +329,19 @@ extension SessionTracker {
 
     @Test(arguments: AgentKind.allCases) func forgottenCommandsStopHoldingButABuildDoesNot(agent: AgentKind) {
         let reply = event("Stop", 0, agent, shells: agent == .claude ? 1 : nil)
-        func after(_ seconds: Double, cpu: Double, listens: Bool, prints: Bool = false) -> Decision {
+        func after(_ seconds: Double, cpu: Double, listens: Bool, prints: Bool = false, writes: Bool = false, isConnected: Bool = false) -> Decision {
             var tracker = SessionTracker()
-            let sessions = tracker.watch([reply], for: seconds) { [process(agent, commands: [command(cpu: $0 * cpu, listens: listens, output: prints ? $0 : 5)])] }
+            let sessions = tracker.watch([reply], for: seconds) { [process(agent, commands: [command(cpu: $0 * cpu, listens: listens, output: prints ? $0 : 5, steps: writes ? UInt64($0) : 5, isConnected: isConnected)])] }
             return decision(sessions, after: seconds)
         }
         #expect(after(700, cpu: 0.01, listens: true) == .allowSleep(.agentsDone))
         #expect(after(200, cpu: 0.01, listens: true) == .hold(.agentsWorking))
         #expect(after(7000, cpu: 0.5, listens: true) == .hold(.agentsWorking))     // tests that start their own server
-        #expect(after(7000, cpu: 0.01, listens: false) == .hold(.agentsWorking))   // a slow download
+        #expect(after(7000, cpu: 0.01, listens: false, writes: true) == .hold(.agentsWorking))   // a slow download
+        #expect(after(7000, cpu: 0.01, listens: false, isConnected: true) == .hold(.agentsWorking))   // a silent upload
+        #expect(after(7000, cpu: 0.5, listens: false) == .hold(.agentsWorking))
+        #expect(after(3500, cpu: 0.03, listens: false) == .hold(.agentsWorking))
+        #expect(after(3700, cpu: 0.03, listens: false) == .allowSleep(.agentsDone))   // `esbuild --watch`
         #expect(after(7000, cpu: 0, listens: false, prints: true) == .hold(.agentsWorking))
         #expect(after(3500, cpu: 0, listens: false) == .hold(.agentsWorking))
         #expect(after(3700, cpu: 0, listens: false) == .allowSleep(.agentsDone))   // `tail -f`
@@ -382,6 +386,60 @@ extension SessionTracker {
         #expect(ProcessSnapshot.agent(at: "/x/node_modules/@anthropic-ai/claude-code/bin/claude.exe") == .claude)
         #expect(ProcessSnapshot.agent(at: "/nix/store/x-claude-code-2.1.340/bin/.claude-wrapped") == .claude)
         #expect(ProcessSnapshot.agent(at: "/nix/store/x-codex-0.179.0/bin/.codex-wrapped") == .codex)
+    }
+
+    /// macOS still has the file in memory, so nothing comes from the disk.
+    @Test func noticesReadingAndConnections() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "yawn-read-\(UUID().uuidString)")
+        try Data(count: 1 << 20).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        // `cat` stands still when nobody takes what it has read.
+        let cat = Process(), out = Pipe()
+        cat.executableURL = URL(filePath: "/bin/cat"); cat.arguments = [file.path]; cat.standardOutput = out
+        try cat.run()
+        defer { cat.terminate(); cat.waitUntilExit() }
+        usleep(300_000)
+        let before = ProcessSnapshot.steps(of: cat.processIdentifier)
+        usleep(200_000)
+        #expect(ProcessSnapshot.steps(of: cat.processIdentifier) == before)
+        var taken = 0
+        while taken < 400_000 { taken += try out.fileHandleForReading.read(upToCount: 60_000)?.count ?? 400_000 }
+        usleep(300_000)
+        #expect(ProcessSnapshot.steps(of: cat.processIdentifier) > before)
+        #expect(!ProcessSnapshot.isConnected(cat.processIdentifier))
+    }
+
+    /// `esbuild --watch` opens its folders again and again. Seen in between, that isn't reading.
+    @Test func lookingThroughFoldersIsNoReading() throws {
+        let perl = Process()
+        perl.executableURL = URL(filePath: "/usr/bin/perl")
+        perl.arguments = ["-e", "while (1) { opendir D, '/usr/bin'; readdir D; select undef, undef, undef, 0.02; closedir D; select undef, undef, undef, 0.02 }"]
+        try perl.run()
+        defer { perl.terminate(); perl.waitUntilExit() }
+        usleep(500_000)
+        let seen = (0..<40).map { _ in usleep(7000); return ProcessSnapshot.steps(of: perl.processIdentifier) }
+        #expect(perl.isRunning && Set(seen).count == 1)
+    }
+
+    @Test func noticesFilesWrittenAndProgramsThatEnd() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "yawn-steps-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let shell = Process(), ask = Pipe(), said = Pipe()
+        shell.executableURL = URL(filePath: "/bin/sh")
+        shell.arguments = ["-c", "while read -r line; do case $line in write) echo hello >> \"$0\";; run) /bin/ls / >/dev/null;; esac; echo; done", file.path]
+        shell.standardInput = ask; shell.standardOutput = said
+        try shell.run()
+        defer { shell.terminate(); shell.waitUntilExit() }
+        func steps(after order: String) throws -> UInt64 {
+            try ask.fileHandleForWriting.write(contentsOf: Data((order + "\n").utf8))
+            _ = said.fileHandleForReading.availableData
+            return ProcessSnapshot.steps(of: shell.processIdentifier)
+        }
+        let before = try steps(after: "nothing")
+        #expect(try steps(after: "nothing") == before)
+        let written = try steps(after: "write")
+        #expect(written > before)
+        #expect(try steps(after: "run") > written)
     }
 
     @Test func noticesOutput() throws {

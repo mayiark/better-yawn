@@ -12,6 +12,11 @@ struct AgentProcess: Equatable {
         var cpu: TimeInterval
         var listens: Bool
         var output: TimeInterval?
+        /// Changes when one of them reads or writes a file, or a program it started ends. A copy, a script or a loop that asks
+        /// for news does one of these, however little CPU it takes. A program that only looks for changed files does none.
+        var steps: UInt64 = 0
+        /// Whether one of them has a TCP connection, so it may be sending or receiving something.
+        var isConnected = false
     }
     var agent: AgentKind
     var pid: pid_t, parent: pid_t = 0
@@ -63,7 +68,8 @@ enum ProcessSnapshot {
                 var family = [child], next = 0
                 while next < family.count { family += children[family[next]] ?? []; next += 1 }
                 agents[i].commands.append(.init(pid: child, started: started, cpu: family.reduce(0) { $0 + cpu(of: $1, withEnded: true) },
-                                                listens: family.contains(where: listens), output: family.compactMap(output).max()))
+                                                listens: family.contains(where: listens), output: family.compactMap(output).max(),
+                                                steps: family.reduce(0) { $0 &+ steps(of: $1) }, isConnected: family.contains(where: isConnected)))
             }
         }
         return agents
@@ -119,13 +125,26 @@ enum ProcessSnapshot {
         return seconds(info.ri_user_time + info.ri_system_time + (withEnded ? info.ri_child_user_time + info.ri_child_system_time : 0))
     }
 
+    /// See `Command.steps`. What macOS still has in memory isn't read from the disk, but the place in the open file moves on.
+    static func steps(of pid: pid_t) -> UInt64 {
+        let places = files(of: pid).filter { $0.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) }.reduce(UInt64(0)) { sum, file in
+            var info = vnode_fdinfo()
+            let size = Int32(MemoryLayout<vnode_fdinfo>.size)
+            guard proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDVNODEINFO, &info, size) == size,
+                  info.pvi.vi_stat.vst_mode & S_IFMT == S_IFREG else { return sum }     // a watcher keeps opening folders
+            return sum &+ UInt64(bitPattern: Int64(info.pfi.fi_offset))
+        }
+        guard let info = usage(of: pid) else { return places }
+        return places &+ info.ri_logical_writes &+ info.ri_diskio_bytesread &+ info.ri_child_user_time &+ info.ri_child_system_time
+    }
+
     /// See `Command.started`. Nil if it is gone.
     static func started(_ pid: pid_t) -> TimeInterval? { usage(of: pid).map { seconds($0.ri_proc_start_abstime) } }
 
-    private static func usage(of pid: pid_t) -> rusage_info_v1? {
-        var info = rusage_info_v1()
+    private static func usage(of pid: pid_t) -> rusage_info_v4? {
+        var info = rusage_info_v4()
         let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V1, $0) }
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
         }
         return result == 0 ? info : nil
     }
@@ -138,17 +157,24 @@ enum ProcessSnapshot {
     }
 
     /// Whether it waits for TCP connections, as a dev server does.
-    static func listens(_ pid: pid_t) -> Bool {
-        let entry = MemoryLayout<proc_fdinfo>.stride
-        var files = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(max(0, proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0))) / entry)
-        let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &files, Int32(files.count * entry))
-        return files.prefix(Int(max(0, used)) / entry).contains { file in
+    static func listens(_ pid: pid_t) -> Bool { hasSocket(pid, in: TSI_S_LISTEN) }
+    static func isConnected(_ pid: pid_t) -> Bool { hasSocket(pid, in: TSI_S_ESTABLISHED) }
+
+    private static func hasSocket(_ pid: pid_t, in state: Int32) -> Bool {
+        files(of: pid).contains { file in
             guard file.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) else { return false }
             var info = socket_fdinfo()
             let size = Int32(MemoryLayout<socket_fdinfo>.size)
             return proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size
-                && info.psi.soi_kind == Int32(SOCKINFO_TCP) && info.psi.soi_proto.pri_tcp.tcpsi_state == Int32(TSI_S_LISTEN)
+                && info.psi.soi_kind == Int32(SOCKINFO_TCP) && info.psi.soi_proto.pri_tcp.tcpsi_state == state
         }
+    }
+
+    private static func files(of pid: pid_t) -> ArraySlice<proc_fdinfo> {
+        let entry = MemoryLayout<proc_fdinfo>.stride
+        var files = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(max(0, proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0))) / entry)
+        let used = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &files, Int32(files.count * entry))
+        return files.prefix(Int(max(0, used)) / entry)
     }
 
     /// When it last wrote to the file or terminal its output goes to. Pipes don't say.
