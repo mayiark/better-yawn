@@ -20,6 +20,8 @@ export default {
     if (pathname !== "/") return answer(404);
     if (request.method === "GET") return new Response("Counts how many Macs use Yawn. See https://github.com/starlit-sh/yawn\n");
     if (request.method !== "POST") return answer(405);
+    // Any web page can make its visitors' browsers send the message. A browser says where it came from, and Yawn never does.
+    if (request.headers.has("Origin")) return answer(403);
     // The address is only used for this limit. Yawn never stores or logs it.
     const address = request.headers.get("CF-Connecting-IP"), network = networkKey(address);
     if (!(await env.PER_ADDRESS.limit({ key: limitKey(address) })).success) return answer(429);

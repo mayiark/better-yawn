@@ -116,6 +116,12 @@ test("one customer with very many IPv6 addresses can't either", async () => {
   assert.ok(through >= 50 && through <= 100, `${through} went through`);
   assert.equal(await c.send(message(), { headers: { "CF-Connecting-IP": "2001:db8:2::1" } }), 204);
 });
+// Any web page can make every visitor's browser send this message. A browser always says that it came from a page, and Yawn never does.
+test("a web page can't make its visitors count as Macs", async () => {
+  const c = await start();
+  for (const Origin of ["https://example.com", "null"]) assert.equal(await c.send(message(undefined, true), { headers: { Origin } }), 403);
+  assert.deepEqual(await c.sql("SELECT * FROM counts"), []);
+});
 test("the settings: apart from the wake servers, no logs, no second address", () => {
   const relayConfigs = ["relay/wrangler.jsonc", "scripts/wake-server.jsonc"].map((file) => readConfig({ config: root + file }, { hideWarnings: true }));
   assert.equal(config.workers_dev, false);
