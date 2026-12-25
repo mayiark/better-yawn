@@ -24,6 +24,11 @@ The tests of the server, the counter and the website also need Cloudflare's deve
     node --test counter/test/counter.test.mjs
     node --test website/test/website.test.mjs
 
+To try the server on your own Mac, start it in one Terminal window. In a second one, `check.mjs` plays a Mac and an iPhone and says whether a wake request arrives:
+
+    (cd relay && npx wrangler dev)
+    node relay/check.mjs http://127.0.0.1:8787
+
 If you change something in `scripts/`:
 
     scripts/make-release.sh --test && scripts/test-check-app.sh .build/package/Yawn.app
