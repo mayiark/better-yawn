@@ -3,7 +3,7 @@ import Security
 
 /// Bytes in and out of a connected, non-blocking socket, with or without TLS.
 protocol Channel {
-    /// True once ready for use, false to be called again when more has arrived.
+    /// True once ready for use. False means: call again when more has arrived.
     func handshake() throws -> Bool
     /// What has arrived, or an empty list. Never much at once, so a flood cannot fill the memory.
     func read() throws -> [UInt8]
@@ -11,7 +11,7 @@ protocol Channel {
     func write(_ bytes: inout [UInt8]) throws -> Bool
 }
 
-/// For a relay on this Mac only.
+/// Without TLS. `PhoneLink` only allows this for a server on this Mac.
 struct PlainChannel: Channel {
     let fd: Int32
     func handshake() -> Bool { true }
@@ -40,7 +40,7 @@ struct PlainChannel: Channel {
 final class TLSChannel: Channel {
     private let fd: Int32, host: String, anchors: [SecCertificate]?
     private var context: SSLContext?
-    /// Far more than the relay ever has waiting for one Mac.
+    /// If more than this arrives at once, `read` gives up. The server never has nearly that much waiting for one Mac.
     static let mostAtOnce = 65_536
 
     /// `anchors` replaces the system's trusted roots. Only tests use it.

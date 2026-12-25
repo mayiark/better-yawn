@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-/// Finds the relay's addresses on threads of their own, because macOS offers no way to give up on a slow lookup.
+/// Looks up the server's addresses. Each lookup has a thread of its own, because macOS has no way to cancel a slow one.
 final class Resolver: Sendable {
     typealias Find = @Sendable (_ host: String, _ port: Int) -> [Data]
     typealias Answer = OSAllocatedUnfairLock<[Data]?>
@@ -12,10 +12,12 @@ final class Resolver: Sendable {
 
     init(find: @escaping Find = Resolver.ask) { self.find = find }
 
-    /// What the last lookup that worked found. The certificate is checked, so an outdated address can do no harm.
+    /// The addresses from the last lookup that found any. An outdated one does no harm, because the
+    /// server's certificate is checked.
     var known: [Data] { state.withLock { $0.known } }
 
-    /// The answer stays nil until there is one. It is empty when nothing was found.
+    /// Returns at once. The answer is nil until the lookup ends, and empty if it found nothing. `done` is called when
+    /// it ends. If 8 lookups are running already, no new one starts, and the answer stays nil.
     func look(up host: String, port: Int, done: @escaping @Sendable () -> Void) -> Answer {
         let answer = Answer(initialState: nil)
         let mayRun = state.withLock { state in
@@ -37,8 +39,9 @@ final class Resolver: Sendable {
         return answer
     }
 
-    /// The page where a Wi-Fi network asks people to sign in often answers for every name, with an address in that network.
-    /// The server is never there, and macOS would ask the user whether Yawn may connect to devices on their network.
+    /// Some Wi-Fi networks ask people to sign in on a web page. Until then, they often answer every lookup with an
+    /// address in the local network. Yawn's server is never there, and macOS would ask the user whether Yawn may
+    /// connect to devices on the local network.
     static func isLocal(_ address: Data) -> Bool {
         address.withUnsafeBytes { bytes in
             switch bytes.count {

@@ -1,14 +1,16 @@
 import Foundation
 import os
 
-/// Makes Wake Mac with this Mac's key inside and opens it in Shortcuts, where the user adds it. iCloud brings it to the iPhone.
-/// If it doesn't, `file` makes the same one for AirDrop.
-/// The steps come from a template that iphone/make-shortcuts.py made. Here only text is replaced.
+/// Makes the Wake Mac shortcut with this Mac's secrets inside and opens it in the Shortcuts app, where the user adds
+/// it. iCloud then brings it to the iPhone. If iCloud doesn't, `file` makes the same shortcut for AirDrop. The steps of
+/// the shortcut come from a template made by iphone/make-shortcuts.py. The code here only replaces text in it.
 ///
-/// The key is never an argument of a program, because every program on this Mac can read those. The files with it are in a
-/// folder only this user can open, and don't stay: the unsigned one goes right after signing, the signed one with `clean`.
-/// Not in macOS's temporary folder: Codex lets the commands of every project write there, and one of them could put another
-/// shortcut in place of this one before the user adds it.
+/// The secrets are never an argument of a program, because every program on this Mac can read those. The files with the
+/// secrets are in a folder that only this user can open. The unsigned file is deleted right after signing, the signed
+/// one by `delete` or `clean`.
+///
+/// That folder isn't in macOS's temporary folder, because Codex lets the commands of every project write there. One of
+/// them could replace the shortcut before the user adds it.
 public final class OwnShortcut: Sendable {
     /// Runs macOS's `shortcuts` with these arguments. Answers what it printed, or nil if it failed or took longer than `seconds`.
     typealias Run = @Sendable (_ arguments: [String], _ seconds: Double) async -> Data?
@@ -21,7 +23,7 @@ public final class OwnShortcut: Sendable {
 
     private let link: PhoneLink, template: URL, parent: URL, run: Run
     private let open: @Sendable (URL) async -> Bool
-    /// The Wake Macs that were there before this one was opened. Nil if nobody knows.
+    /// The Wake Macs that existed before this one was opened. Nil if Yawn couldn't find out.
     private let before = OSAllocatedUnfairLock<Set<String>?>(initialState: nil)
 
     /// `open` opens a file in Shortcuts and answers whether that worked.
@@ -33,8 +35,8 @@ public final class OwnShortcut: Sendable {
         (self.link, self.template, self.parent, self.run, self.open) = (link, template, parent, run, open)
     }
 
-    /// Needs the keys, see `PhoneLink.makeKeys`. Answers whether there may be a Wake Mac already. If the new one replaces it,
-    /// `wasAdded` may not notice.
+    /// Opens a new Wake Mac in Shortcuts. The secrets must exist already, see `PhoneLink.makeKeys`. Returns whether
+    /// there may have been a Wake Mac before. If the new one replaces that, `wasAdded` may not notice.
     public func add() async throws -> Bool {
         let old = await wakeMacs()
         before.withLock { $0 = old }
@@ -46,7 +48,7 @@ public final class OwnShortcut: Sendable {
         return old?.isEmpty != true
     }
 
-    /// Whoever asks for it has to `delete` it.
+    /// Makes a new file with Wake Mac and deletes all earlier ones. The caller has to `delete` it.
     public func file() async throws -> URL {
         clean()
         let text = try Self.fill(String(contentsOf: template, encoding: .utf8), with: try await link.inside())
@@ -68,13 +70,13 @@ public final class OwnShortcut: Sendable {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    /// Looks whether a Wake Mac came that wasn't there before.
+    /// Whether there is a Wake Mac now that wasn't there before `add`. False if Yawn can't find out.
     public func wasAdded() async -> Bool {
         guard let before = before.withLock({ $0 }), let now = await wakeMacs() else { return false }
         return !now.isSubset(of: before)
     }
 
-    /// Whether the user has any Wake Mac, also one from before. True if nobody knows.
+    /// Whether the user has any Wake Mac, even an old one. True if Yawn can't find out.
     public func isThere() async -> Bool { await wakeMacs()?.isEmpty != true }
 
     /// Deletes every file that was made here, also what is left if Yawn crashed.
@@ -83,7 +85,7 @@ public final class OwnShortcut: Sendable {
         for name in files where name.hasPrefix(Self.prefix) { try? FileManager.default.removeItem(at: parent.appending(path: name)) }
     }
 
-    /// Only the lines about Wake Mac. What else the user has is nobody's business.
+    /// Returns only the lines about Wake Mac, because the user's other shortcuts are private.
     private func wakeMacs() async -> Set<String>? {
         guard let list = await run(["list", "--show-identifiers"], 10) else { return nil }
         return Set(String(decoding: list, as: UTF8.self).split(separator: "\n").map(String.init).filter { $0.hasPrefix(Self.name) })
@@ -92,18 +94,18 @@ public final class OwnShortcut: Sendable {
     private func newFolder() throws -> URL {
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var path = Array(parent.appending(path: Self.prefix + "XXXXXXXX").path.utf8CString)
-        guard mkdtemp(&path) != nil else { throw Problem.signing }       // 700
+        guard mkdtemp(&path) != nil else { throw Problem.signing }       // only this user can open the new folder
         return URL(filePath: String(decoding: path.dropLast().map(UInt8.init(bitPattern:)), as: UTF8.self), directoryHint: .isDirectory)
     }
 
     private func sign(_ text: String, in folder: URL) async throws -> URL {
-        // The name of the file is the name of the shortcut.
+        // Shortcuts names the shortcut after the signed file.
         let unsigned = folder.appending(path: "unsigned.shortcut"), signed = folder.appending(path: Self.name + ".shortcut")
         let file = Darwin.open(unsigned.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard file >= 0 else { throw Problem.signing }
         defer { unlink(unsigned.path) }
         try FileHandle(fileDescriptor: file, closeOnDealloc: true).write(contentsOf: Data(text.utf8))
-        // Never "anyone": that sends the shortcut, and so the key, to Apple.
+        // Never use the mode "anyone": it sends the shortcut, and so the secrets, to Apple.
         let worked = await run(["sign", "--mode", "people-who-know-me", "--input", unsigned.path, "--output", signed.path], 10) != nil
         var info = stat()
         guard worked, lstat(signed.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, chmod(signed.path, 0o600) == 0 else {
@@ -114,8 +116,9 @@ public final class OwnShortcut: Sendable {
 
     // MARK: The template
 
-    /// The words in the template, see PLACES in make-shortcuts.py. The shortcut counts positions in the texts with the key, so
-    /// that one is as long as the real one. The address may have any length.
+    /// The placeholders in the template, see PLACES in make-shortcuts.py. In the shortcut, a text with variables
+    /// stores their positions. So the placeholders for the key and the pass have the same length as the real ones. The
+    /// address may have any length.
     enum Place {
         static let address = "https://yawn-server.invalid"
         static let key = "yawn-key-".padding(toLength: 64, withPad: "x", startingAt: 0)
@@ -123,14 +126,14 @@ public final class OwnShortcut: Sendable {
     }
 
     static func fill(_ template: String, with inside: (address: String, key: String, pass: String)) throws -> String {
-        // Nothing else may get into the shortcut, whoever chose the server.
+        // The user can choose the server. So check the address, or something else could get into the shortcut.
         guard inside.address.count <= 200, inside.address.wholeMatch(of: /https:\/\/[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*(:[0-9]{1,5})?/) != nil else {
             throw Problem.address
         }
         let secret = /[0-9a-f]{64}/
         guard inside.key.wholeMatch(of: secret) != nil, inside.pass.wholeMatch(of: secret) != nil else { throw Problem.template }
         var text = template
-        // The address last, because only that one could hold words like these itself.
+        // Replace the address last, because it is the only one that could itself contain a placeholder.
         for (place, real) in [(Place.key, inside.key), (Place.pass, inside.pass), (Place.address, inside.address)] {
             guard text.contains(place) else { throw Problem.template }
             text = text.replacing(place, with: real)

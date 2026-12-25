@@ -9,7 +9,7 @@ import IOKit
 struct FileStore: SecretStore {
     private struct Saved: Codable {
         let key, pass, mac: String
-        /// False if there is no pairing file. Versions before that existed always had one, and said nothing.
+        /// False if there is no pairing file. Nil means true: older versions always wrote one and didn't save this.
         var file: Bool?
     }
     static let name = "iphone.json"
@@ -68,9 +68,9 @@ struct FileStore: SecretStore {
     }
 }
 
-/// Tells this Mac from the one a file came from. Hashed, so it doesn't give away which Mac it is.
+/// Lets Yawn notice that its files came from another Mac. The mark is a hash, so it doesn't show which Mac it is.
 public enum ThisMac {
-    /// Nil if macOS doesn't say.
+    /// Nil if macOS doesn't give this Mac's hardware ID.
     public static func mark(for purpose: String) -> String? { (try? FileStore.thisMac()).map { Proof.make(purpose, "yawn-mac\n" + $0) } }
 }
 
@@ -78,7 +78,8 @@ public enum ThisMac {
 enum PrivateFile {
     static func unfinished(_ name: String) -> String { name + ".new" }
 
-    /// Writes a second file and swaps it in, so there is always a whole one. `folder` is an open one.
+    /// Writes a second file and then swaps it in, so that the file is never half written. `folder` is the
+    /// descriptor of an open folder.
     static func write(_ data: Data, to name: String, in folder: Int32) throws {
         let unfinished = unfinished(name)
         unlinkat(folder, unfinished, 0)

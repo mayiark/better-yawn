@@ -1,6 +1,7 @@
 import Foundation
 
-/// The two ends of the connection that is up now, as numbers. For whatever keeps it alive while the Mac sleeps.
+/// The addresses and ports of both ends of the connection that is up now. The helper needs them to have macOS keep the
+/// connection alive while the Mac sleeps.
 public struct LiveConnection: Equatable, Sendable {
     public struct End: Equatable, Sendable {
         /// IPv4 or IPv6. Both ends have the same kind.
@@ -16,7 +17,8 @@ extension LiveConnection {
         server = try Self.end(of: fd, getpeername)
     }
 
-    /// False once the Mac has left the network that a connection from this address was made on. macOS doesn't end the connection then.
+    /// Whether this Mac still has the address `own`, which a connection was made from. It is false once the Mac has
+    /// left that network, but macOS doesn't end the connection then.
     static func isOnThisMac(_ own: String) -> Bool {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return true }

@@ -3,12 +3,12 @@ import Security
 
 /// The two secrets this Mac shares with the iPhone. See docs/relay-protocol.md.
 struct Secrets: Codable, Equatable, Sendable {
-    /// K, the wake key. The relay never sees it.
+    /// K, the wake key. The server never sees it.
     let key: String
-    /// R, the relay pass.
+    /// R, called the relay pass in the protocol. The server uses it to find this Mac, and passes nothing on without it.
     let pass: String
-    /// Whether the iPhone reads them from the pairing file in iCloud Drive. If not, its shortcut has them inside, and Yawn
-    /// leaves iCloud Drive alone.
+    /// Whether this Mac has written the secrets into a pairing file in iCloud Drive. If not, they are only inside the
+    /// Wake Mac shortcut that Yawn makes, and Yawn leaves iCloud Drive alone.
     var hasFile = true
 
     static func random() throws -> Secrets {
@@ -16,7 +16,8 @@ struct Secrets: Codable, Equatable, Sendable {
     }
 }
 
-/// What the shared Wake Mac reads from the Shortcuts folder in iCloud Drive. The one that Yawn makes doesn't need it.
+/// The file with the secrets in the Shortcuts folder in iCloud Drive. The shared Wake Mac shortcut, which comes with
+/// the QR code, reads it. The Wake Mac that Yawn makes has the secrets inside and doesn't need it.
 struct PairingFile: Codable, Equatable {
     static let name = "yawn-pairing.json"
     var v = 1
@@ -33,7 +34,7 @@ struct PairingFile: Codable, Equatable {
 
     enum Presence { case here, missing, notDownloaded, unknown }
 
-    /// iCloud Drive may only know the file's name so far, and reading it would wait for the download.
+    /// Doesn't open the file. If iCloud Drive hasn't downloaded it yet, reading it would wait for the download.
     static func presence(in folder: URL) -> Presence {
         var info = stat()
         guard stat(folder.appending(path: name).path, &info) == 0 else { return errno == ENOENT ? .missing : .unknown }
@@ -53,7 +54,7 @@ struct PairingFile: Codable, Equatable {
         } catch PhoneLinkError.cannotSave(EACCES), PhoneLinkError.cannotSave(EPERM) { throw PhoneLinkError.folderNotAllowed }
     }
 
-    /// What is left if Yawn was stopped while it wrote the file.
+    /// Deletes the unfinished file that is left if Yawn was stopped while it wrote the pairing file.
     static func removeUnfinished(in folder: URL) { unlink(folder.appending(path: PrivateFile.unfinished(name)).path) }
 }
 

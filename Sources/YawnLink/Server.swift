@@ -1,18 +1,19 @@
 import Foundation
 import YawnCore
 
-/// A server that passes the iPhone's presses on, other than Yawn's. The code for one is in relay/.
+/// A server other than Yawn's own that passes the iPhone's wake requests on to this Mac. The code for one is in relay/.
 enum Server {
-    /// What somebody typed or pasted, or nil if that is no address of a server. Only https, and nothing after the name. There
-    /// is no port either, because macOS only keeps connections to the usual one during sleep.
+    /// The address in what the user typed or pasted, or nil if that isn't the address of a server. Only https is
+    /// accepted, and nothing after the name but a slash. A port isn't accepted either, because macOS only keeps
+    /// connections to the usual one (443) alive during sleep.
     static func address(_ typed: String) -> URL? {
         let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard typed.count <= 200, let match = typed.wholeMatch(of: /(?:https:\/\/)?((?:[a-z0-9\-]+\.)+[a-z][a-z0-9\-]*)\/?/) else { return nil }
         return URL(string: "https://\(match.1)")
     }
 
-    /// Presses once for a Mac that doesn't exist, with a pass made up for this. Only a Yawn server says that this Mac isn't
-    /// connected, and it only can if all of it works. It learns nothing about this Mac's own keys.
+    /// Sends one wake request for a Mac that doesn't exist, with a random pass. Only a Yawn server that works can
+    /// answer that this Mac isn't connected. The server learns nothing about this Mac's own secrets.
     static func check(_ server: URL, ask: (URLRequest) async throws -> Data = ask) async throws {
         struct Press: Encodable { var v = 1, type = "wake", ts: Int, nonce: String, lane = "main", proof: String }
         struct Answer: Decodable { let ok: Bool, error: String }
@@ -23,7 +24,8 @@ enum Server {
         request.httpBody = try JSONEncoder().encode(Press(ts: Int(Date().timeIntervalSince1970), nonce: randomBytes(16).hex, proof: randomBytes(32).hex))
         let data: Data
         do { data = try await ask(request) } catch URLError.notConnectedToInternet { throw ServerProblem.offline } catch { throw ServerProblem.noAnswer }
-        // The other two: this Mac's clock is wrong, or the server has had too many questions.
+        // The other two answers also come from a Yawn server: `stale` if this Mac's clock is wrong, and `rate_limited`
+        // if the server got too many requests.
         guard let answer = try? JSONDecoder().decode(Answer.self, from: data), !answer.ok,
               ["mac_not_connected", "stale", "rate_limited"].contains(answer.error) else { throw ServerProblem.noAnswer }
     }
@@ -42,14 +44,15 @@ enum Server {
         return data
     }
 
-    /// The connection doesn't follow a server to another address, so this doesn't either.
+    /// Doesn't follow a redirect to another address, because the real connection doesn't either.
     private final class StayThere: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 }
 
 extension PhoneLink {
-    /// The server at an address somebody typed, or nil for Yawn's own. Throws a `ServerProblem` if none answers there.
+    /// The server at an address the user typed, or nil for Yawn's own. Throws a `ServerProblem` if no
+    /// Yawn server answers there.
     public func server(at typed: String) async throws -> URL? {
         guard typed.contains(where: { !$0.isWhitespace }) else {
             try await Server.check(usual)

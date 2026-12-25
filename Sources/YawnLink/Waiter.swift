@@ -1,7 +1,7 @@
 import Foundation
 import notify
 
-/// Lets the connection's thread sleep until something happens, using almost no power.
+/// Lets the connection's thread wait for its sockets, a network change or `poke`, using almost no power.
 final class Waiter {
     enum Readiness { case read, write }
     struct Event {
@@ -13,8 +13,9 @@ final class Waiter {
     private var networkFD: Int32 = -1, networkToken: Int32 = 0
 
     init(hearsNetwork: Bool = true) {
-        // Ticks through sleep, so after a wake it is overdue and fires at once, even with the lid closed.
-        // Asking macOS for sleep and wake notices instead would make it wait for our answer before sleeping.
+        // This timer fires about every 60 s, and time asleep counts. If the Mac slept past the end, the timer fires
+        // right after the wake, even with the lid closed. macOS also has sleep and wake notifications, but then it
+        // would wait for Yawn's answer before each sleep.
         change(1, EVFILT_TIMER, EV_ADD, UInt32(NOTE_SECONDS) | UInt32(NOTE_MACH_CONTINUOUS_TIME) | UInt32(NOTE_LEEWAY), data: 60, leeway: 5)
         change(1, EVFILT_USER, EV_ADD | EV_CLEAR)
         if hearsNetwork, notify_register_file_descriptor(kNotifySCNetworkChange, &networkFD, 0, &networkToken) == NOTIFY_STATUS_OK {
@@ -31,7 +32,8 @@ final class Waiter {
     /// Ends the current or next wait. Safe from any thread.
     func poke() { change(1, EVFILT_USER, 0, UInt32(NOTE_TRIGGER)) }
 
-    /// `seconds` counts only time awake; nil waits for as long as it takes. News on `other` ends the wait too.
+    /// Returns when a socket or `other` is ready, the network changed, `poke` was called, the timer fired (about once a
+    /// minute) or `seconds` are over. Only time awake counts towards `seconds`. Nil sets no such limit.
     func wait(for sockets: [Int32] = [], _ readiness: Readiness = .read, other: Int32? = nil, seconds: Double? = nil) -> Event {
         for fd in sockets { change(fd, readiness == .read ? EVFILT_READ : EVFILT_WRITE, EV_ADD | EV_ONESHOT) }
         if let other { change(other, EVFILT_READ, EV_ADD | EV_ONESHOT) }

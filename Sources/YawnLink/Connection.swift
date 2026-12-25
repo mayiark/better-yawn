@@ -1,23 +1,24 @@
 import Foundation
 import os
 
-/// What happened and when, to find out later why a press didn't work: tests/phone/why.mjs reads it. This is macOS's own
-/// log on this Mac, which macOS clears by itself. No address, key, message or answer ever goes in. People may post
-/// it in an issue.
+/// What happened and when, to find out later why a wake request didn't work: tests/phone/why.mjs reads it. This is
+/// macOS's own log on this Mac, which macOS clears by itself. No address, key, message or answer ever goes in.
+/// People may post it in an issue.
 public let macOSLog: @Sendable (String) -> Void = { [log = Logger(subsystem: "sh.starlit.yawn", category: "iphone")] in log.notice("\($0, privacy: .public)") }
 
 enum LinkFailure: Error, Equatable {
     case stopped, interrupted, timeout, noAddress, closed, refused, badData, untrusted, tls(OSStatus)
-    /// Another connection with the same pairing took over.
+    /// Another connection with the same secrets took over.
     case replaced
-    /// The relay woke this Mac far too often for nothing, or we sent it too much.
+    /// Too much useless data arrived, or this Mac sent the server too many messages.
     case noisy
 }
 
-/// One long, nearly silent connection to the relay, kept up on its own thread until `stop`.
+/// One long, nearly silent connection to the server (the code in relay/). It runs on its own thread, and connects again
+/// whenever it is lost, until `stop` is called.
 ///
-/// It uses an ordinary BSD socket because those are what macOS hands to the Wi-Fi chip to wake a sleeping Mac for
-/// (`inpcb_get_ports_used` in Apple's kernel source).
+/// It uses an ordinary BSD socket, because macOS gives the ports of those to the Wi-Fi chip, which can then wake the
+/// sleeping Mac for them (`inpcb_get_ports_used` in Apple's kernel source).
 final class Connection: @unchecked Sendable {
     enum Event: Equatable { case up(LiveConnection), down, message(String) }
     struct Address: Sendable {
@@ -26,27 +27,29 @@ final class Connection: @unchecked Sendable {
         var anchors: [SecCertificate]?
     }
 
-    /// A forgotten connection comes back 1.5 to 2.5 s after a ping, along with any wake that was stuck in it. Giving up
-    /// sooner would lose that wake.
+    /// If the network had forgotten the connection, it works again 1.5 to 2.5 s after a ping, and a wake request that
+    /// was stuck arrives too. A shorter limit would lose that request.
     static let pingLimit = 4.0
-    /// How long a working IPv6 connection waits for an IPv4 one.
+    /// If a connection over IPv6 works first, IPv4 still gets the rest of this time, counted from the start of connecting.
     static let ipv4HeadStart = 0.5
-    /// After news of the network, a try that has had no answer for this long probably hangs on the old one. A slow network
-    /// answers sooner, also if its first packet gets lost and is sent again after a second.
+    /// If the network changes or `check` is called during an attempt to connect, the attempt fails after this long
+    /// without an answer, because it probably hangs on the old network. A slow network answers sooner, even if its
+    /// first packet gets lost and is sent again after a second.
     static let silenceLimit = 1.5
     static let lookUpLimit = 1.0, connectLimit = 8.0, restTime = 300.0
     /// How long a connection over IPv6 looks for a way over IPv4. A message has to wait meanwhile, and after `check` the Mac
     /// may soon sleep.
     static let ipv4Limit = 1.5
-    /// Anything that arrives can wake a closed Mac, so a relay that sends more useless things than this in an hour is left
-    /// alone for a while. The real one sends almost none.
+    /// Anything that arrives can wake a closed Mac. So a server that sends more useless things than this in an hour is
+    /// left alone for a while. An honest one sends almost none.
     static let junkPerHour = 100
-    /// Many routers and providers forget a silent connection, some after only a few minutes. A message from this Mac prevents
-    /// that, and this often one may get lost. It also finds a dead connection while the Mac is awake.
+    /// Many routers and providers forget a silent connection, some after only a few minutes. So Yawn sends a ping
+    /// once the Mac was awake this long without sending anything. That is often enough that one ping may get lost. It
+    /// also finds a dead connection.
     static let quietLimit = 120.0
-    /// A connection that is replaced this soon may be the victim of our own earlier attempt that reached the relay late.
+    /// If a connection is replaced this soon, the cause may be an earlier attempt of this Mac that reached the server late.
     static let settling = 15.0
-    /// The relay closes a connection that sends more than this in a minute.
+    /// The server closes a connection that sends more than this in a minute.
     static let messagesPerMinute = 20
 
     private struct Shared { var stopped = false, check = false, outbox: [String] = [] }
@@ -58,27 +61,29 @@ final class Connection: @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     /// Whether this Mac still has the address that a connection was made from.
     private let hasAddress: @Sendable (String) -> Bool
-    /// Returns whether a message was a genuine new one.
+    /// For a message, false means that it was useless: not genuine, or a repeat. For the other events the result isn't used.
     private let onEvent: @Sendable (Event) -> Bool
 
     // Only used on the connection's own thread.
     private var lastAsleep: Double
-    /// When the current try last got an answer, and whether there was news of the network since it began. Nil if another
-    /// connection is up meanwhile.
+    /// When the current attempt to connect last got an answer (at first, when it began), and whether the network changed
+    /// or `check` was called since it began. Nil if the attempt is only meant to replace a connection that is still up.
     private var attempt: (answered: Double, hasNews: Bool)?
-    /// The Mac slept or its network changed, so check the connection, or try again now.
+    /// Whether to check the connection, or to try to connect again now. The Mac slept, its network changed, `check` was
+    /// called or nothing was sent for `quietLimit`.
     private var changed = false
     private var sent: [Double] = [], lastSent = 0.0
     private var upSince = 0.0
     /// When something useless arrived, in the last hour and on any connection.
     private var junk: [Double] = []
     private typealias Ready = (channel: any Channel, fd: Int32, early: [UInt8])
-    /// Up already, and next in place of the one that is up now.
+    /// A new connection that is already up, and takes the place of the current one next.
     private var better: Ready?
-    /// The connection to keep if anything arrives on it while a better one is being made.
+    /// The socket of the current connection while a new one is being made that may replace it. If anything arrives
+    /// here, the current connection is kept.
     private var watched: Int32?
-    /// The last attempt got as far as the relay. If it was given up after that, the relay may still have let it replace the
-    /// connection that is up.
+    /// `reachedRelay`: the last attempt got as far as the server. `replacedItself`: that attempt failed afterwards, but
+    /// the server may still let it replace the connection that is up.
     private var reachedRelay = false, replacedItself = false
 
     init(_ address: Address, clock: Clock = Clock(), resolver: Resolver = Resolver(), log: @escaping @Sendable (String) -> Void = macOSLog,
@@ -105,9 +110,9 @@ final class Connection: @unchecked Sendable {
     func poke() { waiter.poke() }
     func send(_ text: String) { shared.withLock { $0.outbox.append(text) }; waiter.poke() }
 
-    /// Seconds to wait after this many failures in a row: none, then 1, 2, 4 and so on up to 5 minutes. Only up to one if the
-    /// server wasn't even reached: macOS doesn't tell when the internet is back behind a Wi-Fi that never went, and a Mac
-    /// that is closed before the next try can't be woken.
+    /// Seconds to wait after this many failures in a row: 0, 1, 2, 4 and so on, up to 5 minutes. If the server wasn't
+    /// even reached, the limit is 1 minute. macOS doesn't tell Yawn when the internet is back behind a Wi-Fi that
+    /// stayed up, and a Mac that is closed before the next attempt can't be woken.
     static func delay(after failures: Int, reachedServer: Bool = true) -> Double {
         failures == 0 ? 0 : min(reachedServer ? 300 : 60, pow(2, Double(min(failures, 10) - 1)))
     }
@@ -121,7 +126,8 @@ final class Connection: @unchecked Sendable {
             do {
                 try connected { channel, fd, early in
                     let live = try LiveConnection(socket: fd)
-                    // macOS's Wi-Fi log names this port as what woke the Mac. An IPv6 connection isn't kept alive in sleep.
+                    // macOS's Wi-Fi log names the port that woke the Mac, so this line has it too. macOS doesn't keep
+                    // IPv6 connections alive during sleep, so those don't need it.
                     log("connected: \(live.mac.address.contains(":") ? "IPv6" : "\(live.mac.port)")")
                     upSince = clock.uptime
                     wasUp = true
@@ -133,7 +139,7 @@ final class Connection: @unchecked Sendable {
                     }
                     do { try listen(channel, fd, early, from: live.mac.address) } catch {
                         if better != nil { throw error }
-                        // Hanging up wakes the Mac too, and so does connecting again.
+                        // A connection that the other side closes wakes the Mac too, and so does connecting again.
                         switch error as? LinkFailure {
                         case .closed, .badData, .tls: try countJunk()
                         default: break
@@ -147,7 +153,9 @@ final class Connection: @unchecked Sendable {
                 log("not connected: \(failure.map { "\($0)" } ?? "error")")
                 switch failure {
                 case .replaced:
-                    // Otherwise another Mac or another copy of Yawn has the same pairing. The newest wins, so don't fight over it.
+                    // The cause was either another attempt of this Mac, or another Mac or a second Yawn with the same
+                    // secrets. The newest connection wins. So in the second case, wait before connecting again, or the
+                    // two would keep replacing each other.
                     let mayBeOurs = replacedItself || clock.uptime - upSince < Self.settling && clock.uptime - lastReplaced > 2 * Self.restTime
                     rest = mayBeOurs ? nil : Self.restTime
                     lastReplaced = clock.uptime
@@ -157,8 +165,9 @@ final class Connection: @unchecked Sendable {
                 }
             }
             if let rest {
-                // Not cut short by a wake or a new network, unlike the wait below: two sleeping Macs would keep waking each
-                // other. Only `check` does that, since this Mac is about to sleep and must be reachable then.
+                // Unlike the wait below, this one isn't cut short by a wake or a new network. Otherwise two sleeping
+                // Macs with the same secrets would keep waking each other. `check` does cut it short, because this Mac
+                // is about to sleep then and must be reachable.
                 let end = clock.uptime + rest * .random(in: 1...1.2)
                 while !isStopped, clock.uptime < end, !pause(seconds: end - clock.uptime).asked {}
                 failures = 0
@@ -184,7 +193,8 @@ final class Connection: @unchecked Sendable {
         return (event.ready, slept, event.networkChanged, asked)
     }
 
-    /// Waits for one step of connecting. A sleep in the middle makes the attempt worthless.
+    /// Waits for one step of connecting. Throws if the Mac slept meanwhile, because the attempt is worthless then. Also
+    /// throws if something arrived on the connection that this attempt should replace.
     private func step(_ sockets: [Int32], _ readiness: Waiter.Readiness, until limit: Double) throws -> [Int32] {
         let silence = attempt.map { $0.hasNews ? $0.answered + Self.silenceLimit : limit } ?? limit
         let left = min(limit, silence) - clock.awake()
@@ -220,7 +230,7 @@ final class Connection: @unchecked Sendable {
         let key = Data(try randomBytes(16)).base64EncodedString()
         try send(WebSocket.upgradeRequest(url: address.url, lane: address.lane, region: address.region, pass: address.pass, key: key), channel, fd)
         reachedRelay = true
-        watched = nil   // the relay is about to hang up on it
+        watched = nil   // the server is about to close that connection
         var bytes: [UInt8] = []
         let blank = Array("\r\n\r\n".utf8)
         while true {
@@ -235,8 +245,8 @@ final class Connection: @unchecked Sendable {
         }
     }
 
-    /// Closes it so that macOS forgets what wasn't delivered yet. Otherwise the relay could get it much later and take this old
-    /// attempt for the newest connection.
+    /// Closes the socket so that macOS also discards what wasn't delivered yet. Otherwise the server could get that
+    /// much later, and take this old attempt for the newest connection.
     private static func drop(_ fd: Int32) {
         var now = linger(l_onoff: 1, l_linger: 0)
         setsockopt(fd, SOL_SOCKET, SO_LINGER, &now, socklen_t(MemoryLayout<linger>.size))
@@ -245,12 +255,14 @@ final class Connection: @unchecked Sendable {
 
     private static func isIPv4(_ address: Data) -> Bool { address.withUnsafeBytes { $0.load(as: sockaddr.self).sa_family } == AF_INET }
 
-    /// Waits for a lookup, but only briefly when an earlier one already found something.
+    /// Looks up the server's addresses. If an earlier lookup found some, this only waits briefly, and returns those if
+    /// it finds no new ones in time.
     private func addresses(of host: String, port: Int, until limit: Double) throws -> [Data] {
         let began = clock.awake()
         let answer = resolver.look(up: host, port: port) { [weak self] in self?.poke() }
         while true {
-            // Looked at only once: what comes between two looks would lose against what was known before.
+            // Read `found` only once per round. A second read could see an answer that came after the first, and the
+            // older `known` would be returned instead of it.
             let known = resolver.known, found = answer.withLock { $0 }
             if let found, !found.isEmpty || known.isEmpty {
                 if found.isEmpty { throw LinkFailure.noAddress }
@@ -289,7 +301,8 @@ final class Connection: @unchecked Sendable {
             if Self.isIPv4(address) { ipv4.insert(status.0) }
         }
         while !trying.isEmpty {
-            // The spare one stays in `trying` until it is used, so it is closed if it isn't.
+            // `spare` is a working IPv6 connection. It stays in `trying` until it is returned, so that it
+            // is closed if it isn't used.
             if let spare, clock.awake() >= patience || ipv4.isDisjoint(with: trying) {
                 trying.remove(spare)
                 return spare
@@ -320,7 +333,8 @@ final class Connection: @unchecked Sendable {
         var reader = WebSocket.Reader()
         reader.buffer = early
         var pongLimit: Double?, unanswered = 0, woken = false, cameInSleep = false
-        /// `clock.asleep` when the first ping was sent that nothing has come after.
+        /// The value of `clock.asleep` when the first ping was sent that nothing has arrived after.
+        /// Nil if there is no such ping.
         var doubtedSince: Double?
         let isIPv4 = !address.contains(":"), knowsAddress = hasAddress(address)
         lastSent = clock.awake()
@@ -342,7 +356,7 @@ final class Connection: @unchecked Sendable {
                 case .close: throw LinkFailure.closed
                 }
             }
-            if woken { try countJunk() }  // by something that isn't a whole frame yet, and may never be
+            if woken { try countJunk() }  // something arrived that isn't a whole frame yet, and may never be
             if isStopped {
                 try send(WebSocket.frame(.close, [3, 232]), channel, fd)  // 1000, a normal goodbye
                 throw LinkFailure.stopped
@@ -358,7 +372,8 @@ final class Connection: @unchecked Sendable {
                     try send(WebSocket.frame(.text, Array("yawn-ping".utf8)), channel, fd)
                     pongLimit = clock.awake() + Self.pingLimit
                     unanswered += 1
-                    // Many wakes are shorter than `pingLimit`, so on a dead connection it may never run out.
+                    // Many wakes are shorter than `pingLimit`, so on a dead connection that time may never run out. So
+                    // a sleep without any answer to the ping counts too.
                     let sleptWithoutAnswer = doubtedSince.map { lastAsleep - $0 > 1 } ?? false
                     doubtedSince = doubtedSince ?? lastAsleep
                     if sleptWithoutAnswer {
@@ -385,13 +400,13 @@ final class Connection: @unchecked Sendable {
         }
     }
 
-    /// Right after joining a network IPv4 may not be there yet, or its first packet may get lost. Without this the
-    /// connection would stay on IPv6, which macOS doesn't keep alive while the Mac sleeps. The old one stays until the new
-    /// one is up, so nothing changes if there is no IPv4 here or if the Mac falls asleep in the middle.
+    /// Tries to replace an IPv6 connection with one over IPv4, because macOS doesn't keep IPv6 connections alive while the
+    /// Mac sleeps. Right after joining a network, IPv4 may not work yet, or its first packet may get lost. The old connection
+    /// stays until the new one is up, so nothing is lost if there is no IPv4 here or the Mac falls asleep meanwhile.
     private func moveToIPv4() throws { try change(until: clock.awake() + Self.ipv4Limit, onlyIPv4: true) }
 
-    /// The connection may be dead, or only slow. So it stays until a new one is up, and if anything arrives on it before the
-    /// new one gets as far as the relay, it stays for good.
+    /// Makes a new connection because this one may be dead. It may also just be slow, so it stays until the new one is
+    /// up. If anything arrives on it before the new one gets as far as the server, the old one is kept.
     private func replace(_ fd: Int32, onlyIPv4: Bool = false) throws {
         watched = fd
         defer { watched = nil }
@@ -412,8 +427,9 @@ final class Connection: @unchecked Sendable {
         if junk.count > Self.junkPerHour { throw LinkFailure.noisy }
     }
 
-    /// Counts one message, unless that would go over the limit. `leaving` keeps room for answers. Time asleep counts, as it
-    /// does for the relay: a minute awake can be a whole night of short wakes, each with a ping of its own.
+    /// Counts one message and returns true, unless that would go over `messagesPerMinute`. `leaving` keeps room for
+    /// answers. Time asleep counts, as it does for the server: one minute awake can be spread over a whole night of
+    /// short wakes, each with a ping of its own.
     private func mayTalk(leaving room: Int = 0) -> Bool {
         let now = clock.uptime
         sent.removeAll { now - $0 > 60 }

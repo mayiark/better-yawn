@@ -3,15 +3,15 @@ import os
 import YawnCore
 
 public enum PhoneLinkError: LocalizedError, Equatable {
-    /// The relay must use https, except on this Mac itself.
+    /// The server must use https, unless it runs on this Mac.
     case badRelay
-    /// The secrets can't be read or saved, with the reason macOS gave.
+    /// The secrets can't be read, saved or made. The number is macOS's error code.
     case cannotSave(Int32)
     /// The pairing file in iCloud Drive holds another Mac's key. Only `pair(takingOver: true)` replaces it.
     case pairedWithAnotherMac
     /// There is no Shortcuts folder in iCloud Drive.
     case noShortcutsFolder
-    /// macOS or the user keeps Yawn out of iCloud Drive.
+    /// macOS doesn't let Yawn into iCloud Drive, for example because the user said no.
     case folderNotAllowed
 
     /// Shown to the user as it is.
@@ -26,7 +26,7 @@ public enum PhoneLinkError: LocalizedError, Equatable {
     }
 }
 
-/// The Mac's side of "Wake from iPhone": pairing, the connection to the relay and the checks on what arrives.
+/// This Mac's side of waking it from the iPhone: pairing, the connection to the server and the checks on what arrives.
 public final class PhoneLink: PhoneLinking {
     /// A message that was accepted, and what was answered once that is known.
     private struct Answered {
@@ -36,10 +36,10 @@ public final class PhoneLink: PhoneLinking {
 
     private struct State {
         var connection: Connection?
-        /// The key of that connection.
+        /// The key that `connection` was started with.
         var key: String?
         var answer: (@Sendable (PhoneEvent) async -> PhoneReply)?
-        /// Nil until it was read from disk.
+        /// Nil until it is read from disk, and after unpairing.
         var check: MessageCheck?
         var answered: [Answered] = []
         /// Nil while disconnected.
@@ -61,7 +61,7 @@ public final class PhoneLink: PhoneLinking {
     /// Yawn's server. The user may have chosen another one.
     let usual: URL
     private let own: OSAllocatedUnfairLock<URL?>
-    /// Missing or empty for Yawn's.
+    /// The address of the user's own server. Missing or empty while Yawn's is used.
     private let ownFile: URL
     private var relay: URL { ownServer ?? usual }
     private let region: String?, folder: URL, history: URL
@@ -72,12 +72,13 @@ public final class PhoneLink: PhoneLinking {
     /// Pairing, starting and stopping, one after the other.
     private let queue = DispatchQueue(label: "Yawn iPhone link", qos: .userInitiated)
     private static let lane = "main"
-    /// For how long, and how many. The relay asks again within 20 s and passes on 6 messages a minute.
+    /// How long answers are kept to repeat them, and how many. The server may send a request again within 20 s, and it
+    /// passes on at most 6 a minute.
     private static let keepAnswers = (seconds: 60.0, count: 10)
 
-    /// Without a `region`, the relay settles near whoever connects first, which is this Mac.
-    /// `pairingFolder` is the Shortcuts folder in iCloud Drive. It must already exist.
-    /// `supportFolder` is Yawn's own, for the secrets and for which messages it has had.
+    /// Without a `region`, the server's part for this Mac runs near whoever connects first, which is this Mac.
+    /// `pairingFolder` is the Shortcuts folder in iCloud Drive. It must already exist. `supportFolder` is Yawn's own
+    /// folder, for the secrets, the user's own server and the state of `MessageCheck`.
     public convenience init(relay: URL, region: String? = nil, pairingFolder: URL,
                             supportFolder: URL = .applicationSupportDirectory.appending(path: "Yawn")) throws {
         try self.init(relay: relay, region: region, pairingFolder: pairingFolder, supportFolder: supportFolder,
@@ -100,7 +101,7 @@ public final class PhoneLink: PhoneLinking {
 
     // MARK: Pairing
 
-    /// Reads the file only the first time.
+    /// Reads the saved secrets from disk until that has worked once.
     public var isPaired: Bool {
         if let known = state.withLock({ $0.isPaired }) { return known }
         guard let found = try? store.load() != nil else { return false }
@@ -111,9 +112,11 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    /// Writes the file the iPhone shortcut reads, making the secrets first if there are none.
-    /// `replacing` makes new ones. The shortcut reads the file each time it runs, so the user's own iPhone goes on working,
-    /// while a copy of the old ones is refused from the moment this starts.
+    /// Writes the pairing file, which the shared Wake Mac shortcut reads, and makes the secrets first if there are none.
+    ///
+    /// `replacing` makes new secrets. The user's own iPhone goes on working if it has the shared shortcut, because that
+    /// reads the file each time it runs. A copy of the old secrets is refused from the moment this starts.
+    ///
     /// Throws `pairedWithAnotherMac` if the file belongs to another Mac, unless `takingOver`.
     public func pair(replacing: Bool = false, takingOver: Bool = false) async throws {
         try await inOrder { [self] in
@@ -134,18 +137,21 @@ public final class PhoneLink: PhoneLinking {
                 if isNew { connect() }      // with whichever secrets the file has now
                 throw error
             }
-            // `current` may just have found that newer secrets count than the ones it connected with.
+            // `current` may just have found that newer secrets count than the ones of the open
+            // connection. Then this connects again.
             connect(for: secrets)
         }
     }
 
-    /// Makes the secrets if there are none, for a shortcut that has them inside. It writes no pairing file.
-    /// `replacing` makes new ones. If this Mac has written a file before, that gets them too. Answers whether there is one.
+    /// Makes the secrets if there are none, for a Wake Mac shortcut that has them inside. `replacing` makes new ones.
+    ///
+    /// This doesn't add a pairing file. But if this Mac already has one, new secrets go in there too.
+    /// Returns whether there is one.
     @discardableResult public func makeKeys(replacing: Bool = false) async throws -> Bool {
         let hasFile = try await inOrder { [self] in
             guard let old = try current(), old.hasFile else { return false }
             return switch PairingFile.presence(in: folder) {
-            case .here: (try? PairingFile.key(in: folder)) == old.key       // or another Mac took it over
+            case .here: (try? PairingFile.key(in: folder)) == old.key       // false if it is damaged or another Mac has taken it over
             case .missing: false
             case .notDownloaded, .unknown: true
             }
@@ -176,12 +182,13 @@ public final class PhoneLink: PhoneLinking {
     /// Nil while this Mac uses Yawn's server.
     public var ownServer: URL? { own.withLock { $0 } }
 
-    /// Moves to another server, or with nil back to Yawn's. See `server(at:)`. Wake Mac has the old address inside, so the keys
-    /// go too, and the iPhone has to be set up again. If this fails, the server stays as it was.
+    /// Moves to another server, or back to Yawn's if `server` is nil. Check the address with `server(at:)` first. This
+    /// also deletes the secrets: Wake Mac has the old server's address inside, so the iPhone has to be set up again. If
+    /// this fails, the server stays as it was.
     public func use(_ server: URL?) async throws {
         try await inOrder { [self] in
-            // On the disk before anything goes, but in place only after the keys are gone. Otherwise, if Yawn was stopped in
-            // between, it would wait at the new server for an iPhone that still asks the old one.
+            // Save the new address before the secrets are deleted, but only put that file in place afterwards. Otherwise,
+            // if Yawn was stopped in between, it would wait at the new server for an iPhone that still uses the old one.
             let new = ownFile.appendingPathExtension("new")
             do {
                 try FileManager.default.createDirectory(at: ownFile.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -210,7 +217,7 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    /// What was accepted with other secrets says nothing about these.
+    /// The messages that were accepted with the old secrets say nothing about new ones.
     private func forgetMessages() {
         state.withLock { state in
             state.check = MessageCheck(now: clock.now())
@@ -219,8 +226,10 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    /// The secrets that count. If Yawn was stopped while it made new ones, the pairing file decides: the iPhone has what
-    /// is in there. Without a file, for example while iCloud Drive is off, the new ones are kept until there is one again.
+    /// The secrets that count now. If Yawn was stopped while it replaced them, the pairing file decides, because the
+    /// iPhone uses what is in there. If there is no file, for example because iCloud Drive is off, the old secrets
+    /// count, and the new ones are kept until there is a file again.
+    ///
     /// Only used inside `inOrder`.
     private func current() throws -> Secrets? {
         if let new = try next.load() {
@@ -235,16 +244,18 @@ public final class PhoneLink: PhoneLinking {
         return try store.load()
     }
 
-    /// Disconnects and removes everything `pair` made, but never another Mac's file. Safe to call again. Answers whether
-    /// the iPhone button was this Mac's until now, or nil if there is no telling, for example because iCloud Drive is off.
+    /// Disconnects and deletes the secrets and this Mac's pairing file, but never another Mac's file. Safe to call
+    /// again. Returns whether the iPhone was set up for this Mac until now, or nil if Yawn can't tell, for example
+    /// because iCloud Drive is off.
     @discardableResult public func unpair() async throws -> Bool? { try await inOrder { [self] in try removePairing() } }
 
-    /// Like `unpair`, unless a press has arrived since the keys were made. Answers whether they are gone.
+    /// Like `unpair`, but does nothing if a wake request was accepted since the secrets were made.
+    /// Returns whether they are gone.
     public func unpairIfUnused() async throws -> Bool {
         try await inOrder { [self] in
-            // Decided together with `handle`: a press either came first and keeps the keys, or gets no answer.
+            // `handle` uses the same lock. So a wake request either came first, and the secrets stay, or it is ignored.
             let (isUsed, check) = state.withLock { state in
-                // Not read yet if Yawn was only just opened.
+                // `check` is still nil if Yawn was only just opened.
                 let check = state.check ?? MessageCheck(saved: try? Data(contentsOf: history), now: clock.now())
                 guard !check.hasAccepted else { return (true, check) }
                 state.check = nil
@@ -261,8 +272,8 @@ public final class PhoneLink: PhoneLinking {
 
     /// Only used inside `inOrder`.
     @discardableResult private func removePairing() throws -> Bool? {
-        // The file goes first: without the key there is no telling whose it is. Without one, iCloud Drive is left alone,
-        // because macOS may ask the user about that.
+        // Delete the pairing file first: without the saved key, Yawn couldn't tell whose file it is. If this Mac has no
+        // pairing file, leave iCloud Drive alone, because macOS may ask the user for permission.
         let secrets = try current(), ours = secrets?.key, hasFile = secrets?.hasFile == true
         let now = try hasFile ? PairingFile.key(in: folder) : ours
         if hasFile, let now, now == ours {
@@ -277,13 +288,16 @@ public final class PhoneLink: PhoneLinking {
         return now.map { $0 == ours }
     }
 
-    /// Another Mac may have taken over the iPhone button since this one was paired. `missing` also counts a damaged file.
-    /// `unknown` if it isn't downloaded yet, or this Mac's own new secrets still wait for it. Changes nothing.
+    /// Whether the iPhone still wakes this Mac, because another Mac may have taken over the pairing file. `missing`
+    /// also means a damaged file.
+    ///
+    /// `unknown` means that Yawn can't tell, for example because the file isn't downloaded yet, or because this Mac's
+    /// new secrets aren't in it yet. In the first case this starts the download. It changes nothing else.
     public func owner() async -> ButtonOwner { await owner(presence: PairingFile.presence) }
 
     func owner(presence: @escaping @Sendable (URL) -> PairingFile.Presence) async -> ButtonOwner {
         (try? await inOrder { [self] in
-            // Without secrets of its own, this Mac leaves iCloud Drive alone. See `unpair`.
+            // Without secrets of its own, this Mac leaves iCloud Drive alone. See `removePairing`.
             guard let secrets = try store.load(), try next.load() == nil else { return .unknown }
             guard secrets.hasFile else { return .thisMac }
             let ours = secrets.key
@@ -323,7 +337,7 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    /// The connection that is up, now and whenever it changes, or nil while there is none.
+    /// The connection that is up, or nil while there is none. Sends the current value first, then every change.
     public func liveConnections() -> AsyncStream<LiveConnection?> {
         AsyncStream { continuation in
             let id = UUID()
@@ -335,7 +349,7 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    /// Before pairing this waits, and connects as soon as `pair` is called.
+    /// If there are no secrets yet, Yawn connects as soon as `pair` or `makeKeys` has made them.
     public func start(answer: @escaping @Sendable (PhoneEvent) async -> PhoneReply) async {
         try? await inOrder { [self] in
             state.withLock { $0.answer = answer }
@@ -350,7 +364,7 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    /// Makes sure the connection still works, for right before the Mac is allowed to sleep.
+    /// Starts a check of the connection, or a new attempt if it is down. For right before the Mac is allowed to sleep.
     public func check() { state.withLock { $0.connection?.check() } }
 
     /// For tests: looks at the clock now instead of at the next tick.
@@ -361,7 +375,8 @@ public final class PhoneLink: PhoneLinking {
         try? JSONEncoder().encode(check).write(to: history, options: .atomic)
     }
 
-    /// Replaces the current connection with one for the current secrets, or with none when stopped. Only used inside `inOrder`.
+    /// Replaces the current connection with one for the current secrets, or with none after `stop` or without secrets.
+    /// Only used inside `inOrder`.
     private func connect(failures: Int = 0) {
         let secrets: Secrets?, failed: Bool
         do { (secrets, failed) = (try current(), false) } catch { (secrets, failed) = (nil, true) }
@@ -369,10 +384,10 @@ public final class PhoneLink: PhoneLinking {
             state.turn += 1
             return state.turn
         }
-        // Not being able to read them is not the same as not being paired. And with new ones still waiting for the pairing
-        // file, the old ones may be what the iPhone no longer has.
+        // Try again later in two cases. If the secrets couldn't be read, there may still be some. And if new ones still
+        // wait for the pairing file, the iPhone may no longer have the old ones.
         if failed || (try? next.load()) != nil {
-            // Wall time, so a wake after a long sleep tries at once.
+            // Time asleep counts towards this wait, so after a long sleep this runs right away.
             queue.asyncAfter(wallDeadline: .now() + min(3600, readAgain * pow(2, Double(failures)))) { [weak self] in
                 guard let self, self.state.withLock({ $0.turn == turn && $0.answer != nil }) else { return }
                 connect(failures: failures + 1)
@@ -395,17 +410,17 @@ public final class PhoneLink: PhoneLinking {
         }
     }
 
-    /// From here on, nothing that is still on its way over the old connection counts, and no answer to it goes out.
+    /// From here on, messages that still arrive over the old connection are ignored.
     private func disconnect(_ state: inout State) {
         state.connection?.stop()
         state.connection = nil
         if state.live != nil { state.set(nil) }
     }
 
-    /// Returns whether a message was a genuine new one.
+    /// For a message, returns false if it was useless: not genuine, or a repeat.
     private func handle(_ event: Connection.Event, from id: Box, key: String) -> Bool {
         state.withLock { state in
-            // A connection that was just replaced has nothing more to say.
+            // This connection was just replaced, so nothing that comes from it counts.
             guard let connection = state.connection, connection === id.connection else { return true }
             switch event {
             case .up(let live): state.set(live)
@@ -414,7 +429,8 @@ public final class PhoneLink: PhoneLinking {
                 let now = clock.now(), uptime = clock.uptime, message = Data(text.utf8)
                 state.answered.removeAll { uptime - $0.at > Self.keepAnswers.seconds }
                 if let repeated = state.answered.first(where: { $0.message == message }) {
-                    // After a reconnect the relay asks again, because the first answer may be lost. That is no new wake.
+                    // After a reconnect the server sends the request again, because the first answer may
+                    // be lost. That is no new wake.
                     log("the same press again")
                     if let text = repeated.answer { connection.send(text) }  // otherwise it is still being made
                     return false
@@ -433,7 +449,7 @@ public final class PhoneLink: PhoneLinking {
                 Task { [weak self, log] in
                     guard let text = answer(to: request.nonce, with: await ask(wake), key: key) else { return }
                     self?.state.withLock { state in
-                        guard state.key == key else { return }      // there is a new one since
+                        guard state.key == key else { return }      // there are new secrets now
                         if let index = state.answered.firstIndex(where: { $0.message == message }) { state.answered[index].answer = text }
                         state.connection?.send(text)
                         log("answered")

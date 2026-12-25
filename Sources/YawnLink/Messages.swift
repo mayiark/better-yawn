@@ -26,27 +26,30 @@ struct Request: Decodable, Equatable {
 
     var text: String { "yawn1\n\(type.rawValue)\n\(ts)\n\(nonce)\n\(lane)" }
 
-    /// Whether Wake Mac says that the user pressed it. Then the second half of the nonce follows from the first, but only with the key.
+    /// True if Wake Mac says that the user tapped it. Then the second half of the nonce is made from the first
+    /// half and the key, so nobody can add this without the key.
     func isByHand(key: String) -> Bool { Proof.same(String(nonce.suffix(16)), String(Proof.make(key, "yawn1-by-hand\n\(nonce.prefix(16))").prefix(16))) }
 }
 
 /// Lets each genuine, recent message through once. Saved after every message, so a restart forgets nothing.
 struct MessageCheck: Codable, Equatable {
     private static let window = 60
-    /// The newest `ts` accepted. `forwarded` may be a lie, and this stops it from bringing back old messages.
+    /// The newest `ts` accepted so far. The server could send a false `forwarded` to make an old message look
+    /// recent, and `newest` stops that.
     private var newest: Int
-    /// True while `newest` is only this Mac's own time from when it started, or lost, its memory.
+    /// True until the first message is accepted. Until then, `newest` is only this Mac's own time from when the check
+    /// started without a saved state.
     private var guessed = true
-    /// Whether anything was accepted since then.
+    /// Whether any message was accepted since the check started without a saved state.
     var hasAccepted: Bool { !guessed }
-    /// Nonces from the minute before `newest`, with their `ts`.
+    /// The accepted nonces with their `ts`. Those that are a minute or more older than `newest` are removed.
     private var seen: [String: Int] = [:]
 
     /// `now` is Unix time by this Mac's own clock.
     init(now: Double) { newest = Int(now) }
 
-    /// What was saved, or a new start if that is missing or cannot be right. One from the future is kept, because it is
-    /// more likely that this Mac's clock is behind.
+    /// Continues with the saved state, or starts anew if that is missing or can't be right. A saved time in the future
+    /// is kept, because it is more likely that this Mac's clock is behind.
     init(saved: Data?, now: Double) {
         self.init(now: now)
         guard let saved = saved.flatMap({ try? JSONDecoder().decode(Self.self, from: $0) }),
@@ -54,12 +57,14 @@ struct MessageCheck: Codable, Equatable {
         self = saved
     }
 
-    /// No phone's clock is this far ahead, so either `newest` is wrong or this Mac's clock is behind.
+    /// True if `newest` is more than an hour ahead of this Mac's clock. No iPhone's clock is that far ahead, so either
+    /// `newest` is wrong or this Mac's clock is behind.
     private func isTooNew(at now: Double) -> Bool { Double(newest) > now + 3600 }
 
     mutating func accept(_ message: String, key: String, now: Double) -> Request? {
         guard let m = try? JSONDecoder().decode(Request.self, from: Data(message.utf8)), m.t == "msg",
-              // Without these two, text could move between nonce and lane and give a used proof a new nonce.
+              // Check the format of the nonce and the lane. Otherwise text could be moved from one to the other, and a
+              // used proof would be valid with a new nonce.
               m.nonce.wholeMatch(of: /[0-9a-f]{32}/) != nil, m.lane.wholeMatch(of: /[a-z0-9\-]{1,32}/) != nil,
               Proof.same(m.proof, Proof.make(key, m.text)) else { return nil }
         let near = { (time: Double) in abs(time - Double(m.ts)) <= Double(Self.window) }
@@ -67,7 +72,7 @@ struct MessageCheck: Codable, Equatable {
         if m.ts > newest - Self.window {
             newest = max(newest, m.ts)
         } else if near(now), guessed || isTooNew(at: now) {
-            newest = m.ts  // the clock was wrong when `newest` was set, and agrees with the iPhone now
+            newest = m.ts  // this Mac's clock was wrong when `newest` was set, and agrees with the iPhone now
         } else {
             return nil
         }
