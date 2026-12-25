@@ -4,7 +4,8 @@ import MachO
 import ServiceManagement
 import YawnCore
 
-/// Copies the helper to folders only root can change, after macOS has asked for an admin password.
+/// Installs and removes the helper. macOS asks for an admin password first, because the
+/// helper's folders can only be changed by root.
 struct AdminInstaller: HelperInstalling {
     var files = RootFiles()
     var app = Bundle.main.bundlePath
@@ -40,12 +41,13 @@ struct AdminInstaller: HelperInstalling {
         [files.helper, files.plist, files.marker].contains(where: isPresent)
     }
 
-    /// Apple made this for helpers that are installed like this one.
+    /// Apple made this function for helpers that are installed with a plist in LaunchDaemons, like this one.
     func isSwitchedOff() -> Bool { SMAppService.statusForLegacyPlist(at: URL(filePath: files.plist)) == .requiresApproval }
 }
 
 struct AdminRequest: Sendable {
-    /// Only tests have nothing to explain, and then macOS doesn't ask.
+    /// `explaining` is shown in macOS's password window. It is only nil in tests, and then
+    /// macOS doesn't ask for a password.
     var job: AdminJob, script: String, explaining: String?
     var source: String { PasswordWindow.source(script, explaining: explaining) }
 }
@@ -57,7 +59,7 @@ protocol AdminRunning: Sendable {
 /// macOS's own admin password window. The password goes to macOS and never to Yawn.
 struct PasswordWindow: AdminRunning {
     @MainActor private(set) static var isOpen = false
-    /// Yawn asks by itself, and nothing else gets its turn on the main thread.
+    /// Yawn runs the script itself, without a second Yawn. Until that ends, nothing else runs on the main thread.
     @MainActor private(set) static var standsStill = false
     @MainActor static var around: (() -> () -> Void)?
     var child = PasswordChild()
@@ -92,7 +94,7 @@ struct PasswordWindow: AdminRunning {
 
     static func error(for code: Int) -> HelperError {
         switch code {
-        // Pressed Cancel, or gave up after some wrong passwords.
+        // The user pressed Cancel, or macOS stopped asking after some wrong passwords.
         case -128, -60005: .cancelled
         case 10: .unsafeFolder
         case 11: .wrongHelper
@@ -104,9 +106,9 @@ struct PasswordWindow: AdminRunning {
         }
     }
 
-    /// AppleScript hands the script to a shell, along with this program's environment. Whoever started Yawn chose that
-    /// environment, and some of it (SHELLOPTS with PS4, exported functions) is run by the shell as commands, before
-    /// the script itself can clean up. So for this moment there is no environment at all.
+    /// AppleScript runs the script in a shell, which gets this program's environment. Whoever started Yawn chose that
+    /// environment, and the shell runs some of it (SHELLOPTS with PS4, exported functions) as commands, before the
+    /// script itself can clean up. So the environment is empty while the script runs.
     @MainActor private static func withoutEnvironment(_ body: () -> Void) {
         let environment = _NSGetEnviron()!
         let saved = environment.pointee
@@ -127,13 +129,15 @@ struct PasswordWindow: AdminRunning {
 extension HelperSleepBlocker {
     /// macOS is asking for the password, or the helper is being installed or removed.
     @MainActor public static var isAskingForPassword: Bool { PasswordWindow.isOpen }
-    /// The same, but without a second Yawn, so until that ends, nothing else gets its turn on the main thread.
+    /// The same, but only if Yawn runs the script itself, without a second Yawn. Until that ends,
+    /// nothing else runs on the main thread.
     @MainActor public static var standsStill: Bool { PasswordWindow.standsStill }
-    /// Called right before macOS asks, whoever wanted that. What it returns is called right after.
+    /// `work` is called right before macOS asks for the password, whatever the reason. The
+    /// closure it returns is called right after.
     @MainActor public static func aroundPassword(_ work: @escaping () -> () -> Void) { PasswordWindow.around = work }
 }
 
-/// Everything that runs as root while installing or removing. All of it is fixed text from Yawn's signed code: the one
+/// The scripts that run as root to install or remove the helper. They are fixed text from Yawn's signed code. The one
 /// thing taken from outside is the helper file, and that is copied to a root-only folder before its hash is checked.
 struct AdminScript {
     /// Tests change these to a temporary folder, their own user and pretend tools.
@@ -193,9 +197,11 @@ struct AdminScript {
             """)
     }
 
-    /// `only_root` refuses links, other owners, folders others can write to, and extra access lists.
-    /// `stop` makes the helper put sleep back and delete its marker. If it couldn't, `restore_sleep` does it instead,
-    /// and nothing is deleted or replaced until that is confirmed.
+    /// What the shell functions do:
+    /// - `only_root` refuses links, other owners, folders that others can write to, and access control lists.
+    /// - `stop` has launchd stop the helper, which then turns normal sleep back on and deletes its marker file.
+    /// - `restore_sleep` does that instead if the marker file is still there.
+    /// The installed files are only deleted or replaced after that has worked.
     private var start: String {
         """
         set -eu
@@ -228,7 +234,8 @@ struct AdminScript {
         """
     }
 
-    /// What an install left in the root-only folder when it was cut off. Of a link only the link goes.
+    /// Deletes what an interrupted install left in the root-only folder. If one of the
+    /// names is a link, only the link is deleted.
     private var tidy: String { #"rm -rf "$tools"/.yawn.???????? || :"# }
 
     private var owner: String { "\(files.owner):\(group)" }

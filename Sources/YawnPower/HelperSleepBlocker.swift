@@ -1,12 +1,13 @@
 import Foundation
 import YawnCore
 
-/// Gets the helper onto the Mac and off it again. Tests use a fake.
+/// Installs the helper and removes it. Tests use a fake.
 protocol HelperInstalling: Sendable {
-    /// `ready` means macOS has it and may run it, not that it works.
+    /// `ready` means that the helper is installed and only root could have changed it. It
+    /// doesn't mean that the helper works.
     func status() -> BlockerStatus
     func install() async throws
-    /// Throws if Yawn's block might still be on afterwards.
+    /// Throws if Yawn's helper might still keep normal sleep off afterwards.
     func remove() async throws
     /// Anything of the helper still on this Mac, working or not.
     func leftovers() -> Bool
@@ -16,20 +17,20 @@ protocol HelperInstalling: Sendable {
 
 extension HelperInstalling { func isSwitchedOff() -> Bool { false } }
 
-/// Sees broken links too.
+/// Whether there is anything at this path. A broken link counts too.
 func isPresent(_ path: String) -> Bool {
     var info = stat()
     return lstat(path, &info) == 0
 }
 
-/// Keeps the Mac awake through the root helper, which macOS installs after the user gave their password once.
-/// Renew holds from the main actor: if the app hangs, renewals stop and the helper restores normal sleep.
+/// Keeps the Mac awake through Yawn's root helper, which is installed once the user has given an admin password. Renew
+/// holds from the main actor: if the app hangs, the renewals stop and the helper restores normal sleep.
 public actor HelperSleepBlocker: SleepBlocking {
     private let installer: any HelperInstalling
     private let link: any HelperLinking
-    /// Its own connection to the helper, so nothing that goes wrong with this can end a hold.
+    /// A separate connection to the helper for `keep`. If something goes wrong with it, that can't end a hold.
     private let keepLink: any HelperLinking
-    /// Two more, for the same reason.
+    /// Two more for `allowSleep` and `setWake`, for the same reason.
     private let allowLink: any HelperLinking, wakeLink: any HelperLinking
     static let holdTries = 3
 
@@ -37,7 +38,8 @@ public actor HelperSleepBlocker: SleepBlocking {
     /// Counts what was asked for, so an old hold is never tried again after a release.
     private var request = 0
     private var helperAnswered = true, helperIsOld = false
-    /// What the helper was last asked for besides holding, for the next helper.
+    /// The connection and the wake that Yawn last asked the helper for, so that a newly
+    /// installed helper can get them too.
     private var kept: KeptConnection?, wake: Date?
 
     public init() {
@@ -55,7 +57,8 @@ public actor HelperSleepBlocker: SleepBlocking {
         self.wakeLink = wakeLink ?? keepLink
     }
 
-    /// Whether the helper's note is there that it turned sleep off, or can't be looked for.
+    /// Whether the marker file exists, with which the helper notes that it turned normal sleep
+    /// off. Also true if Yawn can't check that.
     public static func mayHaveTurnedSleepOff() -> Bool { mayHaveTurnedSleepOff(RootFiles()) }
     static func mayHaveTurnedSleepOff(_ files: RootFiles) -> Bool {
         var info = stat()
@@ -80,7 +83,7 @@ public actor HelperSleepBlocker: SleepBlocking {
     public func prepare() async throws {
         let status = installer.status()
         if case .unavailable(let reason) = status { throw HelperUnavailable(reason: reason) }
-        // One that is old or silent, usually after an app update, is replaced.
+        // A helper that is old or silent, usually after an app update, is replaced.
         if status == .ready {
             let found = await check()
             if found == .works { return }
@@ -88,24 +91,25 @@ public actor HelperSleepBlocker: SleepBlocking {
             if found == .silent, installer.isSwitchedOff() { throw HelperError.switchedOff }
         }
         try await installer.install()
-        helperIsOld = false     // during a hold, only the next one asks again
-        Task { await tellNewHelper() }      // if it doesn't start, the user hears that sooner
+        helperIsOld = false     // during a hold, only its next renewal asks the helper again
+        Task { await tellNewHelper() }      // not awaited: if the new helper doesn't start, the user hears that sooner
     }
 
-    /// The old one took the iPhone's connection and the planned wake with it. Yawn would repeat both within a minute, but the user
-    /// may close the lid right after the password, and then nothing could wake the Mac.
+    /// Gives the new helper the connection to keep alive and the planned wake, which ended with the old
+    /// one. Yawn would repeat both within a minute. But the user may close the lid right after the
+    /// password, and then nothing could wake the Mac.
     private func tellNewHelper() async {
-        for _ in 0..<2 {        // it may hang up once, see `setWake`
+        for _ in 0..<2 {        // the first try may fail, see `setWake`
             guard let kept else { break }
             do { try await keep(kept); break } catch {}
         }
         if let wake { try? await setWake(wake) }
     }
 
-    /// Throws `BlockerError.refused` if the helper's own limits forbid it: battery at 10% or less, even on
-    /// the charger, `heat`, or battery or heat unreadable for 10 s. The app should then release, and sleep if the
-    /// lid is closed.
-    /// Throws `BlockerError.notOnScreen` if another user is on screen now.
+    /// Throws `BlockerError.refused` if one of the helper's safety limits is reached: battery at 10% or less, even
+    /// on the charger, this `heat`, or battery or heat unreadable for 10 s. Also if the helper couldn't turn normal
+    /// sleep off. Yawn should then release, and ask for sleep if the lid is closed. Throws
+    /// `BlockerError.notOnScreen` if Yawn's user isn't on screen now.
     public func hold(until heat: Heat) async throws { try await setBlocked(true, heat >= .critical ? .veryHot : .hot) }
 
     public func setBlocked(_ blocked: Bool) async throws { try await setBlocked(blocked, .hot) }
@@ -114,7 +118,8 @@ public actor HelperSleepBlocker: SleepBlocking {
         wantsHold = blocked
         request += 1
         guard blocked else {
-            // Without a running helper nothing is held. It restores normal sleep when it is stopped.
+            // Without an installed helper there is no hold to end. A helper that is
+            // stopped restores normal sleep first.
             if isInstalled { try await link.send(.release) }
             return
         }
@@ -133,9 +138,9 @@ public actor HelperSleepBlocker: SleepBlocking {
         }
     }
 
-    /// Every try gets a new connection, and the helper keeps a lost connection's hold for a few seconds. So a try that
-    /// worked but answered too late is simply taken over by the next one. Release and sleep are never tried twice:
-    /// a late sleep could undo a wake.
+    /// After a try without an answer, the next one uses a new connection, and the helper keeps the hold of a lost
+    /// connection for a few seconds. So if a try worked but its answer came too late, the next one simply takes the
+    /// hold over. Release and sleep are never tried twice here, because a late sleep could undo a wake.
     private func hold(_ mine: Int, _ heat: HeatLimit) async throws {
         for left in (0..<Self.holdTries).reversed() {
             do {
@@ -152,23 +157,24 @@ public actor HelperSleepBlocker: SleepBlocking {
         try await link.send(.sleepNow)
     }
 
-    /// Has the helper keep this connection alive while the Mac sleeps, in place of the one before, or let go. Ask again
-    /// now and then, because the helper may have been restarted. It ends by itself if Yawn does. A failure means the
-    /// iPhone may not wake this Mac, and nothing else.
+    /// Has the helper keep this connection alive while the Mac sleeps, in place of the one before. Nil ends that.
+    /// Repeat this now and then, because the helper may have been restarted. It ends by itself if Yawn quits or dies.
+    /// If this fails, the iPhone may not be able to wake this Mac, but nothing else is affected.
     public func keep(_ connection: KeptConnection?) async throws {
         kept = connection
         if isInstalled { try await keepLink.send(.keepConnection, connection?.ends) } else if connection != nil { throw HelperError.noAnswer }
     }
 
-    /// Turns normal sleep back on, whoever turned it off. Only for a user who asked for that. While somebody's agent works, the
-    /// Mac stays awake until that ends.
+    /// Turns normal sleep back on, no matter which app turned it off. Only call this if the user asked for exactly
+    /// that. If Yawn is holding the Mac awake, normal sleep comes back when that ends.
     public func allowSleep() async throws {
         guard isInstalled else { throw HelperError.noAnswer }
-        // The helper may have been replaced since the last time, which only shows when it is asked. Asking twice does no harm.
+        // If the helper was replaced since the last time, the first try may fail, and the second one then reaches the
+        // new helper. Asking twice does no harm.
         do { try await allowLink.send(.allowSleep) } catch HelperError.noAnswer { try await allowLink.send(.allowSleep) }
     }
 
-    /// A helper that was replaced or restarted hangs up once, and then the second try reaches the new one.
+    /// If the helper was replaced or restarted, the first try may fail, and the second one then reaches the new helper.
     public func setWake(_ date: Date?) async throws {
         wake = date
         guard isInstalled else {
@@ -179,8 +185,9 @@ public actor HelperSleepBlocker: SleepBlocking {
         do { try await wakeLink.setWake(at: time) } catch HelperError.noAnswer { try await wakeLink.setWake(at: time) }
     }
 
-    /// For removing Yawn. Releases first, and throws if Yawn's block might still be on or anything is left behind.
-    /// Asks for the password again, so say that beside the button. Does nothing if there is nothing to remove.
+    /// Removes the helper, for removing Yawn. Ends the hold first. Throws if normal sleep might still be off because of
+    /// Yawn, or if something is left behind. Asks for the password again, so say that beside the button. If nothing of
+    /// the helper is on this Mac, nothing is removed.
     public func uninstall() async throws {
         try? await setBlocked(false)
         try? await setWake(nil)
@@ -191,7 +198,8 @@ public actor HelperSleepBlocker: SleepBlocking {
 
     private enum Check { case works, old, silent }
 
-    /// Asking for a release is a harmless way to check, but only while nothing is meant to be held.
+    /// Asking for a release is a harmless way to check the helper, but only while Yawn doesn't want a hold. During a
+    /// hold, the helper's last answer counts.
     private func check() async -> Check {
         if wantsHold { return !helperAnswered ? .silent : helperIsOld ? .old : .works }
         do {
@@ -203,7 +211,8 @@ public actor HelperSleepBlocker: SleepBlocking {
     }
 }
 
-/// A connection the helper can keep alive during sleep: IPv4, to port 443. That is all that was ever seen to work.
+/// A connection that the helper can keep alive during sleep. It has to be IPv4 to port 443,
+/// because nothing else was ever seen to work.
 public struct KeptConnection: Equatable, Sendable {
     let ends: ConnectionEnds
 

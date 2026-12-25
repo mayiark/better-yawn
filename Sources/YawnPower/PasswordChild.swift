@@ -1,28 +1,29 @@
 import Foundation
 import Security
 
-/// What Yawn asks for the password for.
+/// What Yawn needs the password for.
 enum AdminJob: String, Sendable { case install, remove }
 
-/// AppleScript only works on the main thread, and that one stands still until the user has answered and the script has ended.
-/// So Yawn starts its own program a second time, and only the second one stands still. macOS shows it as Yawn too, because
-/// it is the same file.
+/// AppleScript only works on the main thread, which stands still until the user has answered and the script has
+/// ended. So Yawn starts its own program a second time, and only that second Yawn stands still. macOS shows it as
+/// Yawn too, because it is the same file.
 ///
-/// Any program on this Mac can start the second one, just as it can start Yawn. All it can say is "install" or "remove".
-/// What macOS then runs as root is made by the second one from its own signed code, as it is without it. It only works from
-/// Yawn's place in Applications and only for a Yawn that waits for it. A program could pretend to be that one, and would get
-/// the same window with the same script.
+/// Any program on this Mac can start the second Yawn, just as it can start Yawn itself. But it can only pass "install"
+/// or "remove". The script that runs as root is made by the second Yawn from its own signed code, just as the first one
+/// would make it. The second Yawn only works from Yawn's place in Applications, and only for a Yawn that waits for it.
+/// A program could pretend to be that Yawn, but it would get the same window with the same script.
 public struct PasswordChild: Sendable {
     private static let mark = "--ask-for-password", asking = "asking"
-    /// AppleScript's number for Cancel. If the second Yawn is ended before it has an answer, nobody said yes either.
+    /// AppleScript's error number for Cancel. It also counts if the second Yawn ends before it has an
+    /// answer, because then nobody said yes either.
     private static let cancelled = -128
 
-    /// Yawn's own program, or nil if it might not be the same any more. Tests have a pretend one.
+    /// Yawn's own program. Nil if it might have been changed or replaced. Tests use a stand-in.
     var program: @Sendable () -> URL? = { ownProgram() }
 
     // MARK: - In the first Yawn
 
-    /// AppleScript's number for what went wrong, or 0. Nil if macOS was never asked.
+    /// AppleScript's error number, or 0 if it worked. Nil if macOS was never asked.
     func ask(_ job: AdminJob) async -> Int? {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: start(job)) }
@@ -36,13 +37,13 @@ public struct PasswordChild: Sendable {
         child.arguments = [Self.mark, job.rawValue]
         child.environment = [:]
         child.currentDirectoryURL = URL(filePath: "/")
-        child.standardInput = alive       // open as long as this Yawn runs, so nobody else may have it
+        child.standardInput = alive       // the second Yawn quits when this closes, so no other process may have it
         child.standardOutput = said
         child.standardError = FileHandle.nullDevice
         guard fcntl(alive.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC) == 0, (try? child.run()) != nil else { return nil }
         child.waitUntilExit()
         withExtendedLifetime(alive) {}
-        // It has said everything by now, and this must never wait for anything else.
+        // The second Yawn has ended, so everything it said is already here. Reading must never wait for anything else.
         let end = said.fileHandleForReading.fileDescriptor
         var bytes = [UInt8](repeating: 0, count: 100)
         let count = fcntl(end, F_SETFL, O_NONBLOCK) == 0 ? read(end, &bytes, bytes.count) : 0
@@ -51,13 +52,14 @@ public struct PasswordChild: Sendable {
         return words.count == 2 ? Int(words[1]) ?? Self.cancelled : Self.cancelled
     }
 
-    /// The program that runs now is still the one in Applications, and nothing in the app was changed since it was signed.
-    /// Otherwise somebody else's program would ask in Yawn's name, right when the user expects that.
+    /// Yawn's program, if the one that runs now is still the one in Applications and nothing in the app
+    /// was changed since it was signed. Otherwise another program could ask for the password in Yawn's
+    /// name, right when the user expects that.
     private static func ownProgram() -> URL? {
         var running: SecCode?, inFile: SecStaticCode?, place: CFURL?
         guard Bundle.main.bundlePath == HelperWire.appPath, let program = Bundle.main.executableURL,
               SecCodeCopySelf([], &running) == errSecSuccess, let running,
-              SecCodeCheckValidity(running, [], nil) == errSecSuccess,      // the same as in the file
+              SecCodeCheckValidity(running, [], nil) == errSecSuccess,      // the running code still matches its signature
               SecCodeCopyStaticCode(running, [], &inFile) == errSecSuccess, let inFile,
               SecStaticCodeCheckValidity(inFile, SecCSFlags(rawValue: kSecCSCheckNestedCode), nil) == errSecSuccess,
               // The file may have been moved, and then another one can be in its place.
@@ -67,7 +69,7 @@ public struct PasswordChild: Sendable {
 
     // MARK: - In the second one
 
-    /// Call this before anything else. It only returns if this is the usual Yawn.
+    /// Call this before anything else at launch. It only returns if this isn't the second Yawn.
     @MainActor public static func runIfAsked(_ arguments: [String] = CommandLine.arguments) {
         guard arguments.dropFirst().first == mark else { return }
         guard let job = job(arguments), Bundle.main.bundlePath == HelperWire.appPath, isStartedByYawn,
@@ -91,7 +93,8 @@ public struct PasswordChild: Sendable {
         return program(getppid()).map { $0 == program(getpid()) } ?? false
     }
 
-    /// If Yawn quits or crashes, macOS's window goes too. A script that already runs as root goes on to its end.
+    /// Ends the second Yawn when the first one quits or crashes, so that macOS's window goes too. A script that
+    /// already runs as root still runs to its end.
     private static func endWithYawn() {
         Thread.detachNewThread {
             var byte: UInt8 = 0

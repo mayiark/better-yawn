@@ -30,9 +30,9 @@ public enum HelperError: LocalizedError, Equatable {
 /// Sends one request to the helper. Throws unless the helper says it worked. Returns the helper's version.
 protocol HelperLinking: Sendable {
     @discardableResult func send(_ op: HelperOp, _ connection: ConnectionEnds?) async throws -> UInt64
-    /// `hold`, up to this heat.
+    /// Sends `hold`. The helper refuses it from this heat on.
     func hold(until heat: HeatLimit) async throws -> UInt64
-    /// `setWake`, with seconds since 1970 or without a wake.
+    /// Sends `setWake`. `time` is in seconds since 1970. Nil cancels the wake.
     func setWake(at time: UInt64?) async throws
 }
 
@@ -41,7 +41,8 @@ extension HelperLinking {
     func hold(until heat: HeatLimit) async throws -> UInt64 { try await send(.hold) }
 }
 
-/// The helper releases the Mac soon after this connection closes, which macOS does for us if Yawn dies.
+/// The connection to the helper. The helper ends a hold a few seconds after this connection
+/// closes. If Yawn dies, macOS closes it.
 final class XPCHelperLink: HelperLinking, @unchecked Sendable {
     private let queue = DispatchQueue(label: "sh.starlit.yawn.link")
     private let connect: @Sendable (DispatchQueue) -> xpc_connection_t
@@ -53,8 +54,8 @@ final class XPCHelperLink: HelperLinking, @unchecked Sendable {
     static let holdTimeout = 1.2
 
     /// The normal timeout is longer than the helper's slowest change (5 s). A hold gives up much sooner, because it can
-    /// be tried again without harm, and after a wake the Mac may sleep again within 5 s. So does a timed wake, because
-    /// the Mac isn't let go before that.
+    /// be repeated without harm, and after a wake the Mac may sleep again within 5 s. A timed wake gives up as soon as
+    /// a hold does, because Yawn doesn't release the Mac before it has the answer.
     init(timeout: Double = 7, holdTimeout: Double = XPCHelperLink.holdTimeout, connect: @escaping @Sendable (DispatchQueue) -> xpc_connection_t) {
         self.timeout = timeout
         self.holdTimeout = holdTimeout
