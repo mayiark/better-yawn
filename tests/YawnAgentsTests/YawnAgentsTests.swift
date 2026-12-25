@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Testing
 import YawnCore
 @testable import YawnAgents
@@ -1753,6 +1754,39 @@ extension SessionTracker {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
     }
 
+    /// An old one that npm once put in /usr/local/bin, or that nvm left with an older Node, comes before the one the user runs.
+    @Test func anOldCodexBesideTheOneInUse() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let old = box.root.appending(path: "usr/local/bin/codex"), new = box.root.appending(path: ".nvm/versions/node/v24.1.0/bin/codex")
+        let finder = AgentFinder(home: box.root, root: box.root, path: "", apps: { _ in [] })
+        func isChosen(_ file: URL) -> Bool { finder.codex()?.resolvingSymlinksInPath() == file.resolvingSymlinksInPath() }
+        #expect(finder.codex() == nil)
+        try script("#!/bin/sh\necho codex-cli 0.150.0\n", at: old)
+        #expect(isChosen(old), "the only one, so the user is told to update it")
+        try script("#!/bin/sh\necho codex-cli 0.180.0\n", at: new)
+        #expect(finder.installed().map(\.command?.path) == [old.path])
+        #expect(isChosen(new))
+        try script("#!/bin/sh\nexit 1\n", at: old)
+        #expect(isChosen(new), "one that doesn't work any more")
+        try script("#!/bin/sh\nexit 1\n", at: new)
+        #expect(isChosen(old), "a version that can't be read is no reason to give up")
+    }
+
+    /// Adding Yawn asks for the program at each step. What else is called codex may do anything, and must not hold setup up each time.
+    @Test func otherCodexesRunOnlyOnce() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let old = box.root.appending(path: "usr/local/bin/codex"), new = box.root.appending(path: ".nvm/versions/node/v24.1.0/bin/codex")
+        let finder = AgentFinder(home: box.root, root: box.root, path: "", apps: { _ in [] }), chosen = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let runs = box.root.appending(path: "runs"), began = Date.now
+        try script("#!/bin/sh\necho x >> '\(runs.path)'\nsleep 30 &\nexit 0\n", at: old)       // leaves something running that never answers
+        try script("#!/bin/sh\necho codex-cli 0.180.0\n", at: new)
+        for _ in 0..<5 { #expect(finder.codex(chosen)?.path.contains(".nvm") == true) }
+        #expect(try String(contentsOf: runs, encoding: .utf8) == "x\n")
+        #expect(Date.now.timeIntervalSince(began) < 20, "it doesn't wait for that one")
+        try FileManager.default.removeItem(at: new)
+        #expect(finder.codex(chosen)?.path.contains(".nvm") == false, "gone again")
+    }
+
     @Test func codexFromNpmFindsItsNode() throws {
         let box = try Sandbox(); defer { box.remove() }
         let codex = box.root.appending(path: "Library/pnpm/codex")
@@ -1872,7 +1906,7 @@ extension SessionTracker {
         #expect(installer.status(of: .codex) == .installed)
         #expect(try Data(contentsOf: box.config) == settings)
     }
-    private static let realCodex = CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex })
+    private static let realCodex = AgentFinder().codex()
 
     @Test(arguments: files) func addsAndRemovesWithoutTouchingAnythingElse(before: String) throws {
         let box = try Sandbox(); defer { box.remove() }
@@ -2344,7 +2378,7 @@ extension SessionTracker {
             return app
         }
         let stray = try codex(in: place), apps = ["com.openai.codex": [stray]]
-        #expect(CodexPlugin.program(finder(box, apps: apps).installed().first).flatMap(CodexPlugin.version) == nil)
+        #expect(finder(box, apps: apps).codex().flatMap(CodexPlugin.version) == nil)
         #expect(!FileManager.default.fileExists(atPath: stray.appending(path: "Contents/Resources/ran").path), "it was run")
         #expect(finder(box, apps: apps).app(of: .codex) == nil && finder(box, apps: apps).codexUpdated() == nil)
         // Also not if macOS names it before the real one.

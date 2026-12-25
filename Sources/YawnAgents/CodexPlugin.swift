@@ -268,9 +268,6 @@ struct CodexPlugin: Sendable {
 
     // MARK: Codex's program
 
-    /// The one inside ChatGPT, or else the Terminal command.
-    static func program(_ agent: InstalledAgent?) -> URL? { (agent?.app).flatMap(program(in:)) ?? agent?.command }
-
     static func program(in app: URL) -> URL? {
         ["codex-cli/bin/codex", "codex"].map { app.appending(path: "Contents/Resources/" + $0) }
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -282,8 +279,12 @@ struct CodexPlugin: Sendable {
         defer { try? FileManager.default.removeItem(at: home) }
         guard (try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)) != nil,
               (try? run(program, ["--version"], home: home, patience: 5, output: output)) != nil else { return nil }
-        try? output.fileHandleForWriting.close()
-        return String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).split(whereSeparator: \.isWhitespace)
+        // Never waits for more: another program called codex may have left one of its own running, with this still open.
+        var said = [UInt8](repeating: 0, count: 4096)
+        let reading = output.fileHandleForReading.fileDescriptor
+        guard fcntl(reading, F_SETFL, O_NONBLOCK) == 0 else { return nil }
+        let count = read(reading, &said, said.count)
+        return String(decoding: said.prefix(max(0, count)), as: UTF8.self).split(whereSeparator: \.isWhitespace)
             .lazy.compactMap { AgentVersion($0) }.first
     }
 

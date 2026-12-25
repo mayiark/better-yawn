@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A version such as 2.1.335.
 struct AgentVersion: Comparable, Sendable {
@@ -61,6 +62,20 @@ extension AgentFinder {
 }
 
 extension AgentFinder {
+    /// The one inside ChatGPT, or else the Terminal command. nvm keeps the Codex of each older Node, and Homebrew's and npm's can be
+    /// there together. All of them read the same settings, so one that is too old for Yawn is only asked if there is no other.
+    /// Adding Yawn takes several steps. `chosen` keeps the one that was new enough, so that the others don't run again for each.
+    func codex(_ chosen: OSAllocatedUnfairLock<URL?> = .init(initialState: nil)) -> URL? {
+        let programs = [app(of: .codex).flatMap(CodexPlugin.program(in:))].compactMap { $0 } + folders().map { $0.appending(path: "codex") }.filter(isProgram)
+        var seen: Set<URL> = []
+        let different = programs.filter { seen.insert($0.resolvingSymlinksInPath()).inserted }
+        guard different.count > 1 else { return different.first }
+        if let before = chosen.withLock({ $0 }), different.contains(before) { return before }
+        let new = different.first { CodexPlugin.version(of: $0).map { $0 >= CodexPlugin.oldest } ?? false }
+        chosen.withLock { $0 = new }
+        return new ?? different.first
+    }
+
     /// When one of the Codex programs here was last put in place. Their versions would only be known by running them.
     func codexUpdated() -> Date? {
         let commands = folders().map { $0.appending(path: "codex") }.filter(isProgram)

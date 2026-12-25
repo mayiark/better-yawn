@@ -1,4 +1,5 @@
 import Foundation
+import os
 import YawnCore
 
 public enum HookError: LocalizedError, Equatable {
@@ -98,7 +99,8 @@ public struct HookInstaller: HookInstalling {
 
     /// `program` is the YawnHook inside the app.
     public init(paths: AgentPaths = .standard(), program: URL) {
-        self.init(paths: paths, program: program, findCodex: { CodexPlugin.program(AgentFinder().installed().first { $0.agent == .codex }) })
+        let chosen = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        self.init(paths: paths, program: program, findCodex: { AgentFinder().codex(chosen) })
     }
 
     init(paths: AgentPaths, program: URL, findCodex find: @escaping @Sendable () -> URL?) {
