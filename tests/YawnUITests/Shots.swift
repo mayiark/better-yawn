@@ -46,7 +46,7 @@ import YawnCore
             Moment(picture: "password", view: setup(.password, scale: scale)),
             Moment(picture: "typing", view: setup(.password, looksAway: true, scale: scale)),
             Moment(picture: "allowed", view: setup(.password, [.keepAwake: .done], movesOn: true, scale: scale)),
-            Moment(picture: "wrong", view: setup(.password, [.keepAwake: .failed("macOS didn’t start or stop Yawn’s helper.")], scale: scale)),
+            Moment(picture: "wrong", view: setup(.password, [.keepAwake: .failed(refused)], scale: scale)),
             Moment(picture: "wrongplace", view: setup(.password, [.keepAwake: .failed(wrongPlace)], scale: scale)),
             Moment(picture: "wrongsomehow", view: setup(.password, [.keepAwake: .failed("")], scale: scale)),
             Moment(picture: "noadmin", view: setup(.password, isAdmin: false, scale: scale)),
@@ -79,6 +79,7 @@ import YawnCore
         ]
     }
 
+    static let refused = "macOS didn’t start Yawn’s helper. If Yawn is turned off in System Settings, under General > Login Items, turn it on there, then try again."
     static let wrongPlace = "Quit Yawn, move it to the Applications folder and open it there."
 
     static func menu(_ status: YawnStatus, setUp: Bool = true) -> AnyView {

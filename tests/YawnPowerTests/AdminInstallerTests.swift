@@ -205,6 +205,19 @@ import Testing
         #expect(!isPresent(files.helper) && !isPresent(files.plist))
     }
 
+    /// macOS doesn't start a helper that is turned off in System Settings. The old one that doesn't stop is another matter.
+    @Test func onlyAHelperThatDoesNotStartLeadsToSystemSettings() throws {
+        defer { clean() }
+        #expect(try run(script.install(hash: hash)) == 0)
+        for job in [script.install(hash: hash), script.remove()] {
+            set("slow")
+            let number = try run(#require(job).replacing("-lt 150", with: "-lt 1"))
+            #expect(PasswordWindow.error(for: Int(number)) == .notStopped && isPresent(files.helper))
+        }
+        let refused = try #require(HelperError.macOSRefused.errorDescription), stays = try #require(HelperError.notStopped.errorDescription)
+        #expect(refused.contains("System Settings, under General > Login Items") && !stays.contains("System Settings"))
+    }
+
     @Test func theUsersEnvironmentNeverReachesRootCommands() throws {
         defer { clean() }
         let trap = ["PERL5OPT": "-Mno_such_module", "PATH": top + "/nowhere", "ENV": "/dev/null/x"]

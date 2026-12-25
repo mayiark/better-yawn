@@ -5,7 +5,7 @@ import YawnCore
 
 public enum HelperError: LocalizedError, Equatable {
     case refused, notOnScreen, noAnswer
-    case switchedOff, cancelled, noHelperInApp, wrongPlace, unsafeFolder, wrongHelper, macOSRefused, sleepStillOff, diskFull, leftBehind, failed(Int)
+    case switchedOff, cancelled, noHelperInApp, wrongPlace, unsafeFolder, wrongHelper, macOSRefused, notStopped, sleepStillOff, diskFull, leftBehind, failed(Int)
     public var errorDescription: String? {
         switch self {
         case .refused: "Yawn's helper couldn't do that."
@@ -17,7 +17,8 @@ public enum HelperError: LocalizedError, Equatable {
         case .wrongPlace: "Quit Yawn, move it to the Applications folder and open it there."
         case .unsafeFolder: "A system folder on this Mac can be changed by other programs, so Yawn didn't touch it."
         case .wrongHelper: "The helper inside Yawn was changed or damaged. Download Yawn again."
-        case .macOSRefused: "macOS didn't start or stop Yawn's helper."
+        case .macOSRefused: "macOS didn't start Yawn's helper. If Yawn is turned off in System Settings, under General > Login Items, turn it on there, then try again."
+        case .notStopped: "macOS didn't stop Yawn's helper."
         case .sleepStillOff: "Normal sleep couldn't be turned back on. Restart the Mac, then try again."
         case .diskFull: DiskIsFull.text
         case .leftBehind: "Part of Yawn's helper is still on this Mac. Try removing it again."

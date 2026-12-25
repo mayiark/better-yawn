@@ -373,13 +373,13 @@ import YawnCore
         func card(_ problem: String) -> MenuCard {
             MenuCard(controller(.init(), [.keepAwake: .failed(problem)]), enterPassword: {}, openSetup: {}, openSettings: {})
         }
-        let refused = card("macOS didn't start or stop Yawn's helper.")
-        #expect(refused.words == .init(title: "Yawn can’t keep your Mac awake", text: "macOS didn’t start or stop Yawn’s helper."))
+        let refused = card(Shots.refused)
+        #expect(refused.words == .init(title: "Yawn can’t keep your Mac awake", text: Shots.refused))
         #expect(refused.choices.map(\.title) == ["Try again", "Finish setup", "Settings", "Quit Yawn"] && refused.face == .problem)
         #expect(card(Shots.wrongPlace).words.text == Shots.wrongPlace)
         #expect(card(Shots.wrongPlace).choices.map(\.title) == ["Settings", "Quit Yawn"], "no button helps there")
         // The longest ones there are.
-        for text in [Shots.wrongPlace, "macOS didn't start Yawn's helper. Try again, or restart your Mac first.",
+        for text in [Shots.wrongPlace, Shots.refused, "macOS didn't start Yawn's helper. Try again, or restart your Mac first.",
                      "A system folder on this Mac can be changed by other programs, so Yawn didn't touch it.",
                      "The helper inside Yawn was changed or damaged. Download Yawn again.",
                      "Normal sleep couldn't be turned back on. Restart the Mac, then try again."] {

@@ -99,6 +99,7 @@ struct PasswordWindow: AdminRunning {
         case 12: .macOSRefused
         case 13: .sleepStillOff
         case 14: .diskFull
+        case 15: .notStopped
         default: .failed(code)
         }
     }
@@ -209,7 +210,7 @@ struct AdminScript {
           "$launchctl" bootout system/\(HelperWire.installedLabel) >/dev/null 2>&1 || :
           tries=0
           while "$launchctl" print system/\(HelperWire.installedLabel) >/dev/null 2>&1; do
-            tries=$((tries + 1)); [ $tries -lt 150 ] || exit 12; sleep 0.1
+            tries=$((tries + 1)); [ $tries -lt 150 ] || exit 15; sleep 0.1
           done
         }
         restore_sleep() {

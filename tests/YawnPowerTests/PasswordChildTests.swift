@@ -53,7 +53,7 @@ import Testing
         private static func request(_ job: AdminJob = .install, _ script: String = "exit 77") -> AdminRequest { .init(job: job, script: script, explaining: nil) }
 
         @Test(arguments: [(0, nil), (-128, .cancelled), (-60005, .cancelled), (10, .unsafeFolder), (11, .wrongHelper), (12, .macOSRefused),
-                          (13, .sleepStillOff), (14, .diskFull), (1, .failed(1))] as [(Int, HelperError?)])
+                          (13, .sleepStillOff), (14, .diskFull), (15, .notStopped), (1, .failed(1))] as [(Int, HelperError?)])
         func everyAnswerHasItsMeaning(number: Int, error: HelperError?) async throws {
             let pretend = try Pretend("echo asking; echo \(number)")
             defer { pretend.clean() }
