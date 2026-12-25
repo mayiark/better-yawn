@@ -494,6 +494,15 @@ class OwnWakeTests(WakeTests):
         phone = own_press(Relay({**AWAKE, "first": True}, change=lambda r: {**r, "proof": "0" * 64}))
         self.assertEqual((phone.shown, phone.pages), ([("alert", "Couldn't wake your Mac", make.BAD_REPLY)], []))
 
+    def test_an_answer_with_the_key_shows_no_words_of_its_own(self):
+        """Somebody with a copy of Wake Mac can answer in the Mac's place."""
+        for words, battery in (('Call 555 0100. "awake":false', ""), ('Call "awake":false\nme', ""),
+                               ('Call "awake":false\n"battery":5550100 me', "555")):
+            def answer(reply):
+                return {**reply, "body": words, "proof": proof(K, f"yawn1-reply\n{reply['nonce']}\n{words}")}
+            self.assertEqual(self.press(Relay(change=answer), opened="Claude").shown,
+                             [("note", "Your Mac is going back to sleep", f"Battery {battery}%. " + make.CANT_STAY)])
+
     def test_the_automation_never_uses_up_the_first_press(self):
         for start in ({"opened": "Claude"}, {"opened": "ChatGPT"}, {"given": "opened"}):
             for awake in (True, False):

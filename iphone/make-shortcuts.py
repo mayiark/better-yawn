@@ -370,7 +370,8 @@ def wake_mac(name, inside=None):
             # Nothing is said about a Mac that is awake. One that can't stay awake says itself whether that is news.
             news = s.match("Can't stay", named("Reply body"), r'^(?!.*"again":true).*"awake":false')
             with s.when(news, "has value"):
-                battery = s.replace("Battery now", named("Reply body"), r'^.*?"battery":([0-9]+).*$', "$1")
+                # Only the number, or nothing. Somebody with a copy of the key could answer with words of their own.
+                battery = s.match("Battery now", s.match("Up to the battery", named("Reply body"), r'^[\s\S]*?"battery":[0-9]{1,3}'), "[0-9]{1,3}$")
                 s.set_text("Title", STATUS["awake=false"])
                 s.set_text("News", "Battery ", battery, "%. ", CANT_STAY)
                 s.set_text("Notify", "yes")
