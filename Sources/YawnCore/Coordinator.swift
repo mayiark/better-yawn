@@ -178,6 +178,8 @@ public struct SystemClock: TimeKeeping {
     @ObservationIgnored private var lastCheck = -Double.infinity
     /// The last check before the Mac last slept, if it did since Yawn was opened.
     @ObservationIgnored private var lastSlept: Double?
+    /// The same sleep as dates: the last check before it and the first one after it.
+    @ObservationIgnored private var lastNap: (from: Date, until: Date)?
     @ObservationIgnored private var screenOn: Double?       // when it last turned on
     @ObservationIgnored private var asleepAtLastCheck = 0.0
     @ObservationIgnored private var lidWasOpen = false      // at the last check
@@ -494,7 +496,10 @@ public struct SystemClock: TimeKeeping {
     private func noticeSleep() {
         if clock.timeAsleep - asleepAtLastCheck > 1 {
             problems[.sleep] = nil
-            if lastCheck > -.infinity { lastSlept = lastCheck; saved.wokenBy = [] }     // not at the first look after opening
+            if lastCheck > -.infinity {     // not at the first look after opening
+                lastSlept = lastCheck; saved.wokenBy = []
+                lastNap = (clock.now + (lastCheck - clock.steady), clock.now)
+            }
             if midHold {
                 // At one of the helper's own safety limits, the helper had already ended
                 // the hold, so nobody chose that sleep.
@@ -528,7 +533,10 @@ public struct SystemClock: TimeKeeping {
             // If the clock was set, the dates move with it. Otherwise a wait would end early or start again.
             let moved = clockIs - clockThen
             if abs(moved) > 1 { for i in sessions.indices { sessions[i].since += moved }; clockThen += moved }
-            plans = settings.enabled ? Plans(sessions.flatMap(\.runs).filter { !saved.skipped.contains($0) }) : Plans()
+            // If the Mac slept through the time of a run, Claude Code can only continue after the wake. So Yawn waits for
+            // the run from then on. Otherwise it would send the Mac back to sleep at that moment.
+            func sinceTheWake(_ run: Date) -> Date { lastNap.map { $0.from < run && run < $0.until ? $0.until : run } ?? run }
+            plans = settings.enabled ? Plans(sessions.flatMap(\.runs).filter { !saved.skipped.contains($0) }.map(sinceTheWake)) : Plans()
             if let slept = sleptAnyway, let screenOn, screenOn > slept { sleptAnyway = nil }
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }

@@ -2610,6 +2610,24 @@ private extension World {
         #expect(w.yawn.status.decision == .hold(.plannedRun))
     }
 
+    /// The planned wake failed or was over too soon, and macOS only woke the Mac by itself much later. Claude Code goes on then.
+    @Test func aRunThatTheMacSleptThroughStillCounts() async throws {
+        let w = await asleep()
+        let wake = try #require(w.blocker.wake)
+        w.blocker.calls = []
+        w.clock.nap(wake.timeIntervalSince(w.clock.now) + 900)      // 14 minutes after the run
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.calls.last == .block && w.blocker.count(.sleep) == 0)
+        await w.wait(400)
+        #expect(w.yawn.status.decision == .hold(.plannedRun))
+        await w.wait(60)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone) && w.blocker.count(.sleep) == 1)
+        w.clock.nap(900)
+        w.change { $0.batteryPercent -= 1 }
+        await w.settle()
+        #expect(!w.holds, "it waits only once for a run that never comes")
+    }
+
     @Test func itStaysAwakeIfTheNextRunIsNear() async {
         let w = await World()
         await w.workWithLidClosed()
