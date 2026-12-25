@@ -75,8 +75,8 @@ struct SessionTracker {
                 state?.working = false; state?.over = true
             }
             // The agent's program or the chat is gone. A script may start the next one in a moment, so the grace period goes on,
-            // except if the program crashed in the middle of a turn or the user ended the chat. An hour is longer than every
-            // grace period in Settings.
+            // except if the program crashed in the middle of a turn or the user ended the chat, see `AgentEvent.byHand`. An hour
+            // is longer than every grace period in Settings.
             guard let state, process != nil || last.pid == nil else {
                 if let left = state.map({ $0.over ? $0.since : nil }) ?? last.leftSince, clock.age(of: left) < 3600 {
                     finished.append(AgentSession(id: id, agent: last.agent, state: .waitingForUser, since: clock.date(of: left), hasEnded: true))

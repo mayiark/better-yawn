@@ -982,7 +982,7 @@ extension SessionTracker {
         #expect(try names(box).contains("claude_new_UserPromptSubmit.json"))
     }
 
-    /// A script's run leaves how long it had been done, for the wait after it. Quitting by hand ends that wait.
+    /// A script's run leaves how long it had been done, for the wait after it. Quitting by hand after the answer ends that wait.
     @Test func tellsHowASessionEnded() throws {
         let box = try Sandbox(); defer { box.remove() }
         box.paths.noteApp(box.program)
@@ -996,6 +996,29 @@ extension SessionTracker {
         for reason in ["prompt_input_exit", "clear", "resume", "logout"] {
             #expect(try end(reason, after: ["UserPromptSubmit", "Stop"]).leftSince == nil)
         }
+    }
+
+    /// Seen with 2.1.358: `/background` ends the chat with the same reason as `/exit`, and Claude Code goes on in a new chat. That one
+    /// sends no event before its next step, and a closed Mac slept in the middle of the answer.
+    @Test func backgroundInTheMiddleOfATurnStartsTheUsualWait() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func look(_ events: [String], _ reason: String = "prompt_input_exit", after seconds: TimeInterval = 20) throws -> Decision {
+            for name in events + ["SessionEnd"] { try fire(box, #"{"session_id":"s","prompt_id":"1","hook_event_name":"\#(name)","reason":"\#(reason)"}"#) }
+            var tracker = SessionTracker(), clock = Clock.read()
+            clock.now = Moment(time: clock.now.time + seconds, total: clock.now.total + seconds, awake: clock.now.awake + seconds)
+            let sessions = tracker.sessions(events: AgentEvent.read(from: box.paths.events).map(\.event), processes: [], hooked: [.claude], clock: clock)
+            return decide(sessions: sessions, phoneSeen: nil, mac: MacState(), settings: YawnSettings(), now: Date(timeIntervalSince1970: clock.now.time))
+        }
+        // In the last one, the second message was sent during the first turn. It begins the next turn, and no event says so.
+        for events in [["UserPromptSubmit"], ["UserPromptSubmit", "PostToolBatch"], ["Stop", "UserPromptSubmit"], ["UserPromptSubmit", "UserPromptSubmit", "Stop"]] {
+            #expect(try look(events) == .hold(.agentEnded))
+            #expect(AgentEvent.read(from: box.paths.events).first?.event.idle == nil, "the wait begins when the chat ends")
+            #expect(try look(events, after: 301) == .allowSleep(.agentsDone))
+        }
+        #expect(try look(["UserPromptSubmit", "Interrupt"]) == .allowSleep(.agentsDone), "Ctrl-C until Claude Code quits")
+        #expect(try look(["UserPromptSubmit", "Stop"]) == .allowSleep(.agentsDone), "`/exit` after the answer")
+        #expect(try look(["UserPromptSubmit"], "clear") == .allowSleep(.agentsDone))
     }
 
     /// Seen with 2.1.355: `claude --continue` in a second window goes on with the same chat. Closing the first one said that the chat

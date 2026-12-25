@@ -299,7 +299,14 @@ if event == "SessionEnd" {
     // saved too, and `begun` adds the subagents that the list can lack, such as one started by another subagent.
     if left?["subagents"] != nil { saved["listed"] = left?["time"]; saved["begun"] = begun() }
     let done = last("Stop", "StopFailure", "Interrupt")
-    if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
+    // A message that the user sent ahead may have begun another turn since, see `begins` above. But no turn began if
+    // Claude Code has said since then that it is idle.
+    let turnBegan = last("UserPromptSubmit") > done || last("IdleReminder") < done
+        && [before("Stop"), before("StopFailure"), before("Interrupt")].contains { $0?["begins"] as? Bool == true && $0?["awake"] as? Double == done }
+    if !turnBegan, done > 0, done < awake { saved["idle"] = awake - done }
+    // `/background` gives the same reason as `/exit`, but Claude Code goes on in a new chat. In the middle of a turn, that
+    // chat sends no event before its next step. This event doesn't tell the two apart, so then both start the usual wait.
+    if hook["reason"] as? String == "prompt_input_exit", turnBegan { saved["byHand"] = false }
     // A chat that was only opened and closed did no work, so there is nothing to wait for. Codex also ends a chat again
     // half an hour after the user looked at it. If that chat had ended before, Yawn goes on with the wait from back
     // then.

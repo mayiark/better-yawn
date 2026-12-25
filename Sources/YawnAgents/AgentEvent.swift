@@ -79,15 +79,16 @@ struct AgentEvent: Codable, Equatable {
     /// The end of a used-up limit that ended the turn. Claude Code goes on after it.
     var limitEnds: TimeInterval?
 
-    /// Only when a session ends. `byHand` is true if the user ended it, and for most sessions that did nothing at all. `idle` is
-    /// for how many seconds its last turn had been over by then.
+    /// Only when a session ends. `byHand` is true if the user ended it, and for most sessions that did nothing at all. But it is
+    /// false after `/exit` in the middle of a turn, because that looks the same as `/background`, after which Claude Code goes on.
+    /// `idle` is for how many seconds its last turn had been over by then.
     var byHand: Bool?
     var idle: TimeInterval?
 
     var moment: Moment { Moment(time: time, total: total, awake: awake) }
 
-    /// When a session that the user didn't end finished its last turn, or when it ended if that was in the middle of one.
-    /// Otherwise nil.
+    /// When a session finished its last turn, or when it ended if that was in the middle of one. Nil if `byHand` is true or the
+    /// session hasn't ended.
     var leftSince: Moment? {
         guard event == "SessionEnd", byHand != true else { return nil }
         let idle = idle ?? 0

@@ -58,7 +58,7 @@ private struct Mac {
         #expect(mac.slept == Array(stride(from: mac.slept[0], through: 3700, by: 2)))
     }
 
-    /// Quitting Claude by hand, or an agent that crashed in the middle of its work, leaves nothing to wait for.
+    /// Quitting Claude by hand after its answer, or an agent that crashed in the middle of its work, leaves nothing to wait for.
     @Test func quittingByHandEndsTheWait() {
         var mac = Mac()
         var end = Mac.event("SessionEnd", 70)
