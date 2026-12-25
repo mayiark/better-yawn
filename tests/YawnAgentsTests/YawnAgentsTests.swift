@@ -992,6 +992,33 @@ extension SessionTracker {
         }
     }
 
+    /// Seen with 2.1.355: `claude --continue` in a second window goes on with the same chat. Closing the first one said that the chat
+    /// had ended, and a closed Mac slept in the middle of the answer.
+    @Test(arguments: ["UserPromptSubmit", "PermissionRequest", "Stop"]) func aChatThatIsOpenTwiceEndsWithTheLastWindow(news: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        /// What another process of the chat sent last. A window that is still there is played by these tests, so its start is looked up.
+        func other(_ pid: pid_t, started: Double) throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(news)"}"#)
+            var event = try #require(try saved(box, "claude_s_\(news)"))
+            event["pid"] = Int(pid); event["started"] = started
+            try JSONSerialization.data(withJSONObject: event).write(to: box.paths.events.appending(path: "claude_s_\(news).json"))
+        }
+        func close() throws -> Set<String> {
+            try fire(box, #"{"session_id":"s","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#)
+            return try names(box)
+        }
+        var info = proc_bsdinfo()
+        _ = proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size))
+        let started = Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6
+        try other(getpid(), started: started)
+        #expect(try close() == ["claude_s_\(news).json"], "the other window goes on")
+        try other(getpid(), started: started - 60)
+        #expect(try close() == ["claude_s_SessionEnd.json"], "a later program with the same number")
+        try other(99_999_999, started: started)
+        #expect(try close() == ["claude_s_SessionEnd.json"], "the other one is gone too")
+    }
+
     @Test func clearKeepsHowManySubagentsGoOn() throws {
         let box = try Sandbox(); defer { box.remove() }
         box.paths.noteApp(box.program)

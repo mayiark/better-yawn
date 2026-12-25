@@ -61,20 +61,27 @@ func startedPath(_ pid: pid_t) -> String {
     return String(decoding: block[4..<end], as: UTF8.self)
 }
 
+/// Nil if there is no such process.
+func info(_ pid: pid_t) -> (parent: pid_t, started: Double)? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+    return (pid_t(info.pbi_ppid), Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
+}
+
 /// The agent that ran this hook, usually with a shell in between.
 func findAgent() -> (pid: pid_t, started: Double, file: String)? {
     var pid = getppid()
     for _ in 0..<6 where pid > 1 {
-        var info = proc_bsdinfo(), path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        var path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard let info = info(pid) else { return nil }
         let length = Int(proc_pidpath(pid, &path, UInt32(path.count)))
         let file = length > 0 ? String(decoding: path.prefix(length), as: UTF8.self) : startedPath(pid)
         // The same test as ProcessSnapshot.agent(at:).
         if ["/claude", "/claude.exe", "/.claude-wrapped", "/codex", "/.codex-wrapped"].contains(where: file.hasSuffix) || file.contains("/claude/versions/") {
-            return (pid, Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6, file)
+            return (pid, info.started, file)
         }
-        pid = pid_t(info.pbi_ppid)
+        pid = info.parent
     }
     return nil
 }
@@ -244,6 +251,13 @@ if event == "StopFailure", subagent == nil, ["server_error", "overloaded", "unkn
 }
 
 if event == "SessionEnd" {
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    // A chat can be open twice, for example after `claude --continue` in a second window. If one of them is closed while the other
+    // works, the chat goes on, and what is known about it stays.
+    let latest = files.filter { $0.hasPrefix(prefix) }.compactMap { parse((try? Data(contentsOf: folder.appending(path: $0))) ?? Data()) }
+        .filter { $0["boot"] as? String == bootID() }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
+    if let pid = latest?["pid"] as? Int, pid != saved["pid"] as? Int, let started = latest?["started"] as? Double,
+       let other = info(pid_t(pid)), abs(other.started - started) < 0.001 { exit(0) }
     // Claude says "other" when a script's run is over. Codex always does.
     saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)
     // The other files go below, so what Yawn needs from them is kept here. Subagents go on after `/clear`.
@@ -260,7 +274,6 @@ if event == "SessionEnd" {
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
     // A chat that was only opened and closed again did nothing, so there is nothing new to wait for. Codex also ends one half
     // an hour after somebody looked at it. If it ended before, the wait of that time goes on.
-    let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
     if !files.contains(where: { $0.hasPrefix(prefix) && $0 != "\(prefix)SessionEnd.json" }) {
         let earlier = before("SessionEnd")
         if earlier?["byHand"] as? Bool == false, let ended = earlier?["awake"] as? Double, ended < awake {
