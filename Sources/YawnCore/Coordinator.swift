@@ -42,8 +42,11 @@ public struct SystemClock: TimeKeeping {
     /// When the iPhone last did that without a press, as far as it says.
     public private(set) var lastAutomation: Date?
 
-    /// A new Wake Mac was made. The next press by hand is its first one, and opens the list of automations on the iPhone.
+    /// A new Wake Mac was made. The next press by hand that setup waits for is its first one, and opens the list of automations on
+    /// the iPhone.
     public func madeWakeMac() { saved.awaitsFirstPress = true }
+    /// Anybody else only wants to hear that the Mac is awake.
+    @ObservationIgnored public var setupWaitsForPress: () -> Bool = { true }
     @ObservationIgnored private var firstPress: Date?
     /// Whether the last press by hand was such a first one.
     public private(set) var lastWasFirst = false
@@ -362,7 +365,7 @@ public struct SystemClock: TimeKeeping {
         case .wake(let date, let byHand):
             phoneUsed(at: date)
             if !byHand { lastAutomation = date; return }
-            if saved.awaitsFirstPress { saved.awaitsFirstPress = false; firstPress = date }
+            if saved.awaitsFirstPress, setupWaitsForPress() { saved.awaitsFirstPress = false; firstPress = date }
             lastWasFirst = date == firstPress       // the same press may come twice, see `phoneUsed`
         case .connected(let online): connectionChanged(online)
         }

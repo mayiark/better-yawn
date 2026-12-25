@@ -1240,6 +1240,21 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// Without setup's page beside it, the iPhone says that the Mac is awake instead of opening its list.
+    @Test(arguments: [true, false]) func onlySetupHasTheIPhoneOpenItsList(isOpen: Bool) async {
+        let (w, phone, own) = await withOwn()
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
+        own.isAdded = true
+        w.app.shortcutWasAdded()
+        if !isOpen { run.cancel(); await run.value }
+        phone.press(byHand: true)
+        #expect(await w.until { w.app.cameToFront(); return w.app.phoneIsPaired })
+        #expect(w.app.phoneShowsList == isOpen)
+        await run.value
+        await w.end()
+    }
+
     /// Its Wake Mac doesn't say that it was pressed, because there is no automation to turn on.
     @Test func beforeIOS27SetupDoesNotAskForTheSwitch() async {
         let (w, phone, own) = await withOwn()

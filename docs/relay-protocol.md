@@ -105,7 +105,7 @@ Anything that arrives can wake a closed Mac. So after more than 100 useless arri
 
 A `wake` keeps the Mac awake for the usual time, or starts that time again if it was awake already.
 `body` is a JSON string with only: `awake` (bool, false if a limit like a low battery sends the Mac back to sleep), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown). More reasons may be added, so ignore one you don't know.
-It also has `first` (true) in the answer to the first press with the mark since the Mac app made a Wake Mac. The shortcut then opens the iPhone's list of automations, where the switch is, instead of the pop-up. Every later answer leaves it out, except when the relay asks for the same one again. The Mac remembers this, so no time limit is needed. If the first answer gets lost, setup on the Mac says how to get to the list as soon as the next press arrives. The relay can read it, so it learns that somebody has just set up an iPhone with iOS 27 or newer.
+It also has `first` (true) in the answer to the first press with the mark that comes while setup waits for one, since the Mac app made a Wake Mac. The shortcut then opens the iPhone's list of automations, where the switch is, instead of the pop-up. Every later answer leaves it out, except when the relay asks for the same one again. The Mac remembers this, so no time limit is needed. If the first answer gets lost, setup on the Mac says how to get to the list as soon as the next press arrives. The relay can read it, so it learns that somebody has just set up an iPhone with iOS 27 or newer.
 
 ## What the server stores and sees
 

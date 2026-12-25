@@ -289,6 +289,7 @@ struct NoPhone: PhoneLinking {
             self?.updatePopUp()
             self?.missHelper()
         }
+        coordinator.setupWaitsForPress = { [weak self] in self?.running[.phone, default: 0] ?? 0 > 0 }
         popUps?.start()
         reachable = pieces.keepPhoneReachable.map { keep in Task { await keep { await self.phoneHas($0) } } }
         counting = pieces.sendCount.map { send in Task { await countDaily(send) } }

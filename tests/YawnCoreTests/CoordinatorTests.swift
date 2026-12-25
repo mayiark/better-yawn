@@ -375,6 +375,19 @@ private struct FakeSensors: MacSensing {
         }
     }
 
+    /// Somebody left setup before the first press, closed the Mac and tries it. A list without a word would look like a mistake.
+    @Test func withoutSetupEveryPressSaysThatTheMacIsAwake() async throws {
+        let w = await World(), ask = try #require(w.phone.ask)
+        w.yawn.madeWakeMac()
+        await w.lid(closed: true)
+        for waits in [false, false, true, true] {
+            w.yawn.setupWaitsForPress = { waits }
+            await w.wait(1)
+            let isFirst = waits && !w.yawn.lastWasFirst, reply = await ask(.wake(w.clock.now, byHand: true))
+            #expect(reply.awake && reply.first == (isFirst ? true : nil) && w.yawn.lastWasFirst == isFirst)
+        }
+    }
+
     /// Wake Mac may be pressed days after it was made.
     @Test func theFirstPressSurvivesARestart() async throws {
         let w = await World()
