@@ -329,6 +329,18 @@ extension SessionTracker {
         #expect(after(3700, cpu: 0, listens: false) == .allowSleep(.agentsDone))   // `tail -f`
     }
 
+    /// A subagent fails while the chat works on a message that was written ahead. Its events are left out then, and the chat isn't an older one.
+    @Test func whatASubagentLeavesDoesNotMakeItsChatOld() {
+        var tracker = SessionTracker(), stop = event("Stop", 0, tasks: 2), step = event("PostToolBatch", -100)
+        stop.begins = true; step.by = "one"
+        func look(_ events: [AgentEvent], from: Double, for seconds: Double) -> [Bool] {
+            tracker.watch(events, from: from, for: seconds) { [process(.claude, cpu: $0 * 0.01)] }.map(\.isBusy)
+        }
+        #expect(look([stop, step], from: 100, for: 100) == [true])
+        stop.tasks = 1
+        #expect(look([stop], from: 202, for: 1200) == [true], "the chat and the other one work")
+    }
+
     @Test(arguments: AgentKind.allCases, [true, false]) func agentWithoutEvents(agent: AgentKind, hooksInstalled: Bool) {
         var tracker = SessionTracker()
         let hooked: Set<AgentKind> = hooksInstalled ? [.claude, .codex] : []

@@ -33,8 +33,8 @@ struct SessionTracker {
     /// The session each command belongs to, by its process id. `left` is one that a closed session left running.
     private typealias Owner = (started: TimeInterval, session: String, left: Bool)
     private var owners: [pid_t: Owner] = [:]
-    /// When each process with sessions last had news of one, also if that one has ended since.
-    private var latest: [TimeInterval: TimeInterval] = [:]
+    /// When each process with sessions last had news of one, and of which, also if that one has ended since.
+    private var latest: [TimeInterval: (awake: TimeInterval, session: String)] = [:]
     /// The commands that counted at the last look, by session. One that was given up on is no longer in here.
     private var counted: [String: [AgentProcess.Command]] = [:]
     /// When a session's last command ended, and how many did since its last event (`after`).
@@ -59,7 +59,7 @@ struct SessionTracker {
             let process = processes.first(where: last.isFrom)
             if let process {
                 covered.insert(process.pid)
-                latest[process.started] = max(last.awake, latest[process.started] ?? 0)
+                if last.awake > latest[process.started]?.awake ?? 0 { latest[process.started] = (last.awake, id) }
             }
             var state = Self.replay(sorted)
             // The user may have taken that message back. Claude draws every second while it works.
@@ -89,7 +89,7 @@ struct SessionTracker {
         }
 
         // What Claude left running goes on after `/clear`, `/resume` and `/branch`. The new chat sends nothing before its first prompt.
-        for (session, last, process) in left where last.awake == latest[process.started] {
+        for (session, last, process) in left where last.awake == latest[process.started]?.awake {
             var session = session
             let silent = clock.age(of: last.moment)
             session.runningCommands = worthwhile(process, silent: silent, unfinishedSince: nil, shared: false).count + (silent < 3600 ? last.tasks ?? 0 : 0)
@@ -189,8 +189,9 @@ struct SessionTracker {
             if running ?? 0 == 0, session.state == .working, session.question == nil, min(silent, clock.age(of: last)) > 3 * 3600 { continue }
             let patience = item.state.reviewed || item.state.shortens || item.state.unannounced ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
-            // That one may have been closed, which doesn't make it the work of another.
-            if running ?? 0 == 0, item.process.map({ item.last.awake < latest[$0.started] ?? 0 || quietTime($0.pid, busyAgent) > patience }) ?? true {
+            // That one may have been closed, which doesn't make it the work of another. A session's own news can be gone, see `withoutStopped`.
+            if running ?? 0 == 0, item.process.map({ process in
+                latest[process.started].map { $0.session != session.id && item.last.awake < $0.awake } ?? false || quietTime(process.pid, busyAgent) > patience }) ?? true {
                 // A question stays, or its answer would be noticed late and the closed Mac might be asleep by then. A day is enough, and only while its agent runs.
                 if min(silent, clock.age(of: last)) > (session.question == nil || item.process == nil ? 2 : 24) * 3600,
                    session.runs.isEmpty || item.process == nil { continue }     // a planned run may be days away
