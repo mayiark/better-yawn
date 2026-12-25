@@ -157,3 +157,55 @@ private func until(_ done: () async -> Bool) async -> Bool {
     #expect(lines.withLock { $0 } == ["kept in sleep", "helper: noAnswer", "not kept in sleep: macOS", "not kept in sleep: VPN or cable",
                                       "not kept in sleep: this network", "helper: error"])
 }
+
+/// Everywhere else setup only asks a pretend link. This is the way from there to the real one.
+@Test func whatSetupAsksForReachesTheRealLink() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-test-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    func mac(_ name: String) throws -> PhoneLink {
+        try PhoneLink(relay: URL(string: "http://127.0.0.1:9")!, pairingFolder: folder, supportFolder: folder.appending(path: name))
+    }
+    func key() throws -> String? { try PairingFile.key(in: folder) }
+    try await mac("other").pairIfNeeded(replacing: false, newKey: false)
+    let theirs = try key(), link = try mac("this")
+    await #expect(throws: PhoneIsTaken.self) { try await link.pairIfNeeded(replacing: false, newKey: false) }
+    #expect(try theirs != nil && key() == theirs, "never without asking")
+    try await link.pairIfNeeded(replacing: true, newKey: false)
+    let first = try key()
+    #expect(first != theirs)
+    try await link.pairIfNeeded(replacing: false, newKey: false)
+    #expect(try key() == first)
+    try await link.pairIfNeeded(replacing: false, newKey: true)
+    #expect(try key() != first, "the old key is refused from now on")
+
+    // The same for the shortcut that has its key inside.
+    let own = try mac("own")
+    _ = try await own.makeKeys(new: false)
+    let old = try await own.inside().key
+    _ = try await own.makeKeys(new: false)
+    #expect(try await own.inside().key == old)
+    _ = try await own.makeKeys(new: true)
+    #expect(try await own.inside().key != old, "the old key is refused from now on")
+}
+
+private actor Asked: SleepBlocking {
+    var asked: [String] = []
+    func status() -> BlockerStatus { .ready }
+    func prepare() { asked.append("prepare") }
+    func setBlocked(_ blocked: Bool) { asked.append("blocked \(blocked)") }
+    func sleepNow() { asked.append("sleep") }
+    func setWake(_ date: Date?) { asked.append("wake \(date?.timeIntervalSince1970 ?? 0)") }
+}
+
+/// `SleepBlocking` has an empty `setWake`. So if this one went missing, everything would build, and no Mac would wake for a loop.
+@Test func whatYawnDecidesReachesTheHelper() async throws {
+    let helper = Asked(), blocker = RealBlocker(helper: helper) {}
+    try await blocker.prepare()
+    try await blocker.setBlocked(true)
+    try await blocker.setBlocked(false)
+    try await blocker.sleepNow()
+    try await blocker.setWake(Date(timeIntervalSince1970: 60))
+    try await blocker.setWake(nil)
+    #expect(await helper.asked == ["prepare", "blocked true", "blocked false", "sleep", "wake 60.0", "wake 0.0"])
+}
