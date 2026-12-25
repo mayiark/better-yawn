@@ -156,6 +156,8 @@ struct SessionTracker {
             // A subagent in the background that waits for an answer is one of them, but does nothing.
             let asking = approved ? 0 : item.state.open(clock).keys.count { !["", "?"].contains($0) && !item.state.tools.contains($0) }
             session.runningCommands = (running ?? 0) + max(0, (item.state.tasks ?? 0) - asking)
+            // No answer takes this long, so its end got lost.
+            session.runningCommands += item.state.thinking.values.count { clock.age(of: $0) < 1800 }
             if item.state.open(clock).isEmpty, !item.state.questions.isEmpty, !approved { session.state = .working }
             // On a network that swallows everything a turn fails so late that the loop's next one begins at once, faster than any user
             // could write. After two such turns only one that gets through counts. Without a loop it is the user, who tries again at
@@ -241,6 +243,8 @@ struct SessionTracker {
         var unannounced = false
         /// The user asked Claude to make the chat shorter. Nothing says when that fails or is stopped.
         var shortens = false
+        /// Since when each of Codex's subagents waits for the model. They go on when the chat's turn is over, and Codex sends no list.
+        var thinking: [String: Moment] = [:]
         /// When each subagent that is still there started or last finished a step, and when the chat itself did.
         var steps: [String: TimeInterval] = [:]
 
@@ -310,6 +314,8 @@ struct SessionTracker {
         for e in events {
             let by = e.by ?? ""
             if e.by == nil { now.unannounced = false }
+            let thought = now.thinking[by] != nil
+            if e.by != nil { now.thinking[by] = e.event == "PreModelRequest" ? e.moment : nil }
             /// Whoever goes on got its answer. Nobody knows whose question a reminder alone was about ("?").
             func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by); now.unsure.remove(by) }
             switch e.event {
@@ -369,7 +375,7 @@ struct SessionTracker {
                 // Codex was at work when Yawn was approved, and the start of this answer got lost. If it was the last one, Stop comes at once.
                 if working == nil, !hasEnded, e.event != "CompactionDone" { set(true, e) }
                 if e.by == nil, e.event == "ModelRequestDone" { isAnswering = true }
-                if turnOver, working == true { set(false, e) }
+                if turnOver, working == true || thought { set(false, e) }
             case "SessionEnd":
                 set(nil, e); hasEnded = true; now.later = nil; now.questions = [:]; now.tools = []; now.steps = [:]
             default: break

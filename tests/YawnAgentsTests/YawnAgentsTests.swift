@@ -148,6 +148,20 @@ extension SessionTracker {
         }
     }
 
+    /// A subagent of Codex may wait for its model for more than 5 minutes after the chat's reply or Esc. Seen with 26.1218.
+    @Test(arguments: ["Stop", "Interrupt", "PermissionRequest"]) func codexsSubagentsThinkOnAfterTheReply(end: String) {
+        func by(_ id: String, _ name: String, _ secondsAgo: Double) -> AgentEvent { var e = event(name, secondsAgo, .codex); e.by = id; return e }
+        let both = [event("UserPromptSubmit", 700, .codex), by("a", "PreModelRequest", 690), by("b", "PreModelRequest", 690)], reply = event(end, 600, .codex)
+        #expect(decision(look(both + [reply])) == .hold(.agentsWorking))
+        #expect(decision(look(both + [reply, by("a", "ModelRequestDone", 500)])) == .hold(.agentsWorking), "the other one goes on")
+        for over in ["ModelRequestDone", "ModelRequestFailed", "SubagentStop"] {
+            #expect(decision(look(both + [reply, by("a", over, 500), by("b", over, 400)])) == .allowSleep(.agentsDone))
+        }
+        #expect(decision(look(both + [event("Stop", 600, .codex), by("a", "ModelRequestDone", 500), by("b", "ModelRequestDone", 60)])) == .hold(.waitingForYou), "the wait begins at its end")
+        // Its end got lost.
+        #expect(decision(look([event("UserPromptSubmit", 1900, .codex), by("a", "PreModelRequest", 1890), event(end, 1880, .codex)])) == .allowSleep(.agentsDone))
+    }
+
     @Test func requestTriedAgainAfterAFailure() {
         let failed = [event("UserPromptSubmit", 90, .codex), event("ModelRequestFailed", 60, .codex)]
         #expect(look(failed).map(\.state) == [.waitingForUser])
