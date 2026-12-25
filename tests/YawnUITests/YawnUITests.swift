@@ -216,7 +216,7 @@ import YawnCore
     @Test func anAgentThatHangsCanWait() async throws {
         let fake = fake()
         fake.steps = [.keepAwake: .done, .claude: .done, .codex: .waiting, .phone: .notNeeded]
-        fake.delay = .seconds(60)
+        fake.delay = .seconds(3600)
         var pace = quick
         pace.patience = .milliseconds(30)
         let flow = SetupFlow(controller: fake, pace: pace)
