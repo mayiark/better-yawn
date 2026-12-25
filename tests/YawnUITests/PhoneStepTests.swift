@@ -187,6 +187,29 @@ import YawnCore
         flow.close()
     }
 
+    /// "Next" is all Yawn knows, so there may only be an older Wake Mac. There is one button for both, and never two of them.
+    @Test func whatYawnDidNotSeeIsAddedAgainFirst() async throws {
+        let (flow, fake) = try await start(slow) { $0.sawShortcut = false; $0.shortcuts = [.open(mayReplace: true)]; $0.sendings = [.sent] }
+        flow.next()
+        try await wait { flow.phonePart == .press }
+        #expect(words(flow).contains(PhoneWords.addAgain) && !words(flow).contains(PhoneWords.notThere))
+        try await wait { flow.isSlow }
+        #expect(words(flow).contains(PhoneWords.addAgain) && !words(flow).contains(PhoneWords.notThere))
+        flow.addAgain()
+        #expect(flow.phonePart == .add && fake.openedAgain == 1 && fake.sent == 0)
+        try await wait { flow.hasNext }
+        #expect(fake.ran == [.phone, .phone])
+        flow.next()
+        try await wait { flow.phonePart == .press }
+        #expect(words(flow).contains(PhoneWords.notThere) && !words(flow).contains(PhoneWords.addAgain))
+        flow.addAgain()
+        #expect(flow.phonePart == .press && fake.openedAgain == 1, "once is enough")
+        flow.sendShortcut()
+        try await wait { fake.sent == 1 && flow.phonePart == .press }
+        #expect(words(flow).contains(PhoneWords.notThere))
+        flow.close()
+    }
+
     /// The iPhone wasn't in macOS's window. What it needs is there at once.
     @Test func aClosedAirDropWindowLeadsBack() async throws {
         let (flow, fake) = try await start { $0.sendings = [.closed, .sent] }
@@ -497,10 +520,11 @@ import YawnCore
 
     static func view(_ part: SetupFlow.PhonePart, works: Bool = false, isSlow: Bool = false, code: Bool = false, sent: PhoneSending? = nil, mayReplace: Bool = false, taken: Bool = false,
                      onlyCodex: Bool = false, failed: String? = nil, trouble: PhoneTrouble? = nil, again: Bool = false, newKey: SetupFlow.NewKey = .none,
-                     showsList: Bool = false, scale: Double = 1) -> some View {
+                     showsList: Bool = false, seen: Bool = true, scale: Double = 1) -> some View {
         let state: StepState = works ? .done : failed.map { .failed($0) } ?? .needsYou("")
         let fake = FakeController(steps: [.keepAwake: .done, .claude: onlyCodex ? .notNeeded : .done, .codex: .done, .phone: state], phoneLink: FakeController.link)
         fake.phoneShortcut = .open(mayReplace: mayReplace)
+        fake.sawShortcut = seen
         fake.phoneIsTaken = taken
         fake.phoneIsPaired = again
         fake.phoneTrouble = trouble
@@ -520,6 +544,8 @@ import YawnCore
             ("2c press, no server", Self.view(.press, isSlow: true, trouble: .noServer, scale: scale)),
             ("2d I don't see it", Self.view(.send, scale: scale)), ("2e I don't see it, later", Self.view(.send, isSlow: true, scale: scale)),
             ("2f AirDrop was closed", Self.view(.press, isSlow: true, sent: .closed, scale: scale)),
+            ("2g press, only the user said it was added", Self.view(.press, seen: false, scale: scale)),
+            ("2h press, only the user said it was added, later", Self.view(.press, isSlow: true, seen: false, scale: scale)),
             ("3 works", Self.view(.press, works: true, scale: scale)),
             ("4 automation", Self.view(.automate, scale: scale)), ("4b automation, later", Self.view(.automate, isSlow: true, scale: scale)),
             ("4b2 automation, later, the list was open", Self.view(.automate, isSlow: true, showsList: true, scale: scale)),

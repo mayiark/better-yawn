@@ -64,6 +64,8 @@ import YawnCore
     private(set) var airDrop: PhoneSending?
     /// The user has already opened it a second time.
     private var openedAgain = false
+    /// Added again from the part after that.
+    private var addedAgain = false
     /// The iPhone opened its list of automations after the press on this page.
     @ObservationIgnored private var showsList = false
     /// Progress stars that were earned.
@@ -219,6 +221,9 @@ import YawnCore
     /// Wake Mac may not be on the iPhone. The button is there from the start, because nobody can know how long iCloud takes.
     var canSend: Bool { phonePart == .press && !usesCode }
 
+    /// Only the user said that it was added. There may just be an older one, so the button adds it again first and sends it after that.
+    var addsAgain: Bool { canSend && !controller.sawShortcut && !addedAgain && airDrop == nil }
+
     /// The agents that are on this Mac, or both if none is. Nobody needs to hear about the other one.
     var present: [AgentKind] {
         let found = AgentKind.allCases.filter { controller.steps[$0 == .claude ? .claude : .codex] != .notNeeded }
@@ -351,6 +356,14 @@ import YawnCore
         if phonePart == .add { openedAgain = true }
         show(.add)
         run()
+    }
+
+    /// With the same key, so one that was added after all still works.
+    func addAgain() {
+        guard page == .phone, addsAgain, !movesOn else { return }
+        addedAgain = true
+        addShortcut()
+        controller.openShortcutAgain()
     }
 
     /// The backup if iCloud is slow or off: the same Wake Mac with AirDrop. A second one on the iPhone does no harm.
@@ -534,7 +547,7 @@ import YawnCore
         entered = .now
         if page == .finish { controller.finishSetup() }
         if page == .phone {
-            (usesCode, phoneBegan, openedAgain, showsList, airDrop) = (false, false, false, false, nil)
+            (usesCode, phoneBegan, openedAgain, addedAgain, showsList, airDrop) = (false, false, false, false, false, nil)
             // Added in an earlier visit, only the press is missing.
             if mayMakeNewKey { phonePart = .again } else { show(controller.phoneShortcut == .added && !isDone(.phone) ? .press : .add) }
         }

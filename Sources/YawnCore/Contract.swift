@@ -347,6 +347,10 @@ public enum PhoneTrouble: Sendable {
     var phoneShortcut: PhoneShortcut? { get }
     /// The user says so. Yawn can't always notice it.
     func shortcutWasAdded()
+    /// Whether Yawn itself noticed that, since it was opened. If not, there may only be an older one.
+    var sawShortcut: Bool { get }
+    /// The next run of the iPhone step opens it in Shortcuts, also if there seems to be one.
+    func openShortcutAgain()
     /// If iCloud doesn't bring it: opens macOS's AirDrop window with the same Wake Mac, and waits until that is closed. The
     /// iPhone step goes on meanwhile, and its press counts.
     func sendShortcut() async -> PhoneSending

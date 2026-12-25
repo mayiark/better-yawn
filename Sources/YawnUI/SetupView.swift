@@ -233,8 +233,9 @@ struct SetupView: View {
                     if flow.phonePart == .again { main(PhoneWords.add) { flow.addShortcut() } }
                     if flow.hasNext { main("Next") { flow.next() }.transition(.opacity) }
                     if flow.canSend {
-                        if sendsNow { main(PhoneWords.notThere) { flow.sendShortcut() }.transition(.opacity) } else {
-                            Button(PhoneWords.notThere) { flow.sendShortcut() }.buttonStyle(QuietButton()).fixedSize().transition(.opacity)
+                        let (words, act) = flow.addsAgain ? (PhoneWords.addAgain, flow.addAgain) : (PhoneWords.notThere, flow.sendShortcut)
+                        if sendsNow { main(words, act).transition(.opacity) } else {
+                            Button(words, action: act).buttonStyle(QuietButton()).fixedSize().transition(.opacity)
                         }
                     }
                     notNow
@@ -436,7 +437,7 @@ enum PhoneWords {
     static let pressAgain = "Can’t find the switch? Tap Wake Mac again."
     static let nothing = "Nothing has arrived yet. If your iPhone asks, tap Allow. It needs this Mac’s Apple Account and iCloud Drive on."
 
-    static let add = "Add Wake Mac", openAgain = "Open it again", scanAgain = "Scan again", notThere = "I don’t see it"
+    static let add = "Add Wake Mac", openAgain = "Open it again", addAgain = "Add it again", scanAgain = "Scan again", notThere = "I don’t see it"
     /// Without the same Apple Account, the iPhone may not open what this Mac made.
     static let needs = "Your iPhone needs this Mac’s Apple Account, and Wi-Fi and Bluetooth on."
 

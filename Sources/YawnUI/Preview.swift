@@ -23,6 +23,9 @@ import YawnCore
     var opensClaude = false
     private(set) var usedCode = 0
     func shortcutWasAdded() { phoneShortcut = .added }
+    var sawShortcut = true
+    private(set) var openedAgain = 0
+    func openShortcutAgain() { openedAgain += 1; phoneShortcut = .making }
     /// How each `sendShortcut` ends. With none left, macOS's window stays open until the user leaves the page.
     var sendings: [PhoneSending] = []
     private(set) var sent = 0

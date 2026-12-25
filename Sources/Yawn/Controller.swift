@@ -133,6 +133,7 @@ struct NoPhone: PhoneLinking {
     private(set) var helperIsOutdated = false
     private(set) var phoneLink: URL?
     private(set) var phoneShortcut: PhoneShortcut?
+    private(set) var sawShortcut = false
     var lastPhoneAutomation: Date? { coordinator.lastAutomation }
     var phoneShowsList: Bool { coordinator.lastWasFirst }
     var sendsAutomation: Bool { pieces.macOS >= 27 }
@@ -252,6 +253,8 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var mayReplacePhone = false
     /// For the next try only: the user asked for the code.
     @ObservationIgnored private var usesPhoneCode = false
+    /// For the next try only: Wake Mac opens in Shortcuts, also if there seems to be one.
+    @ObservationIgnored private var addsShortcut = false
     /// The iPhone step is open again although it may be done already, so it isn't put back to done in the meantime.
     @ObservationIgnored private var phoneStepIsOpen = false
     /// When that page switched waking from the iPhone back on. Without a press since, it goes off again.
@@ -438,7 +441,13 @@ struct NoPhone: PhoneLinking {
 
     /// Looks whether the user has added Wake Mac.
     private func checkShortcut() async {
-        if case .open = phoneShortcut, running[.phone, default: 0] > 0, await pieces.ownShortcut?.wasAdded() == true { shortcutWasAdded() }
+        guard running[.phone, default: 0] > 0 else { return }
+        switch phoneShortcut {
+        case .open: break
+        case .added where !sawShortcut: break       // so far only the user said so
+        default: return
+        }
+        if await pieces.ownShortcut?.wasAdded() == true { sawShortcut = true; shortcutWasAdded() }
     }
 
     /// A window may have been open all along. iCloud Drive needs a moment for what changed meanwhile.
@@ -708,7 +717,7 @@ struct NoPhone: PhoneLinking {
         // Its window in Shortcuts stays open when the user leaves the page here, and they may still add it for ten minutes.
         for look in 0...20 {
             if await pieces.ownShortcut?.isThere() == true {
-                if wasOpened, await pieces.ownShortcut?.wasAdded() == true { shortcutWasAdded() }
+                if wasOpened, await pieces.ownShortcut?.wasAdded() == true { sawShortcut = true; shortcutWasAdded() }
                 return
             }
             guard wasOpened, look < 20 else { break }
@@ -898,10 +907,11 @@ struct NoPhone: PhoneLinking {
         phoneShortcut = nil
         defer { if running[.phone] == 1 { pieces.ownShortcut?.clean() } }     // a newer try has a file of its own
         let replacing = mayReplacePhone, usesCode = usesPhoneCode || replacing, isFirst = !phone.link.isPaired
+        let addsShortcut = addsShortcut
         var newKey = makesNewKey
-        (mayReplacePhone, usesPhoneCode, makesNewKey) = (false, false, false)
+        (mayReplacePhone, usesPhoneCode, makesNewKey, self.addsShortcut) = (false, false, false, false)
         // Another shortcut would only be in the way. But "Next" was maybe pressed without adding it, or it was deleted since.
-        let isAdded = lacksOnlyPress && !newKey && !usesCode ? await pieces.ownShortcut?.isThere() == true : false
+        let isAdded = lacksOnlyPress && !addsShortcut && !newKey && !usesCode ? await pieces.ownShortcut?.isThere() == true : false
         try Task.checkCancellation()
         var since: Date?        // only a press after this counts
 
@@ -926,6 +936,7 @@ struct NoPhone: PhoneLinking {
                 hasKeys(areNew: isFirst || newKey && !hasFile)
                 newKey = false
                 if !isAdded {
+                    sawShortcut = false
                     phoneShortcut = .open(mayReplace: try await own.add())
                     if sendsAutomation { coordinator.madeWakeMac() }       // otherwise the iPhone's list would be empty
                 }
@@ -997,6 +1008,11 @@ struct NoPhone: PhoneLinking {
         phoneShortcut = .added
         coordinator.madePhoneKeys = false
         pieces.ownShortcut?.clean()
+    }
+
+    func openShortcutAgain() {
+        addsShortcut = true
+        phoneShortcut = .making
     }
 
     /// The file has the key inside, so it goes as soon as macOS's window is closed or the user leaves the page. Only one that

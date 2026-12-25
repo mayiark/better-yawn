@@ -1472,6 +1472,53 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// An older one is there, and "Next" came without adding the new one. Yawn can't tell them apart, but the page has a way out.
+    @Test(arguments: [true, false]) func withAnOlderWakeMacItCanBeAddedAgain(laterFromSettings: Bool) async {
+        let (w, phone, own) = await withOwn()
+        await w.app.run(.keepAwake)
+        own.mayReplace = true
+        let pace = SetupFlow.Pace(look: .zero, done: .milliseconds(20))
+        var flow = SetupFlow(controller: w.app, pace: pace)
+        flow.start(at: .phone)
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 1 && flow.hasNext })
+        flow.next()
+        #expect(await w.until { flow.phonePart == .press })
+        if laterFromSettings {
+            flow.close()
+            flow = SetupFlow(controller: w.app, pace: pace, phoneAgain: true)
+            flow.start()
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(flow.phonePart == .press && flow.addsAgain && own.opened == 1 && !w.app.sawShortcut)
+        flow.addAgain()
+        #expect(await w.until { own.opened == 2 && flow.phonePart == .add && flow.hasNext })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(flow.phonePart == .add, "it stays until it is added")
+        own.isAdded = true
+        #expect(await w.until { flow.phonePart == .press && w.app.sawShortcut })
+        #expect(!flow.addsAgain && flow.canSend && phone.newKeys == 0 && phone.unpaired == 0)
+        phone.press(byHand: true)
+        #expect(await w.until { flow.phonePart == .automate })
+        flow.close()
+        await w.end()
+    }
+
+    /// "Next" right after adding it, before Yawn looked.
+    @Test func nextBeforeYawnLookedIsNoticedToo() async {
+        let (w, _, own) = await withOwn(clock: StoppedClock())
+        own.mayReplace = true
+        let run = Task { await w.app.run(.phone) }
+        #expect(await w.until { w.needsYou(.phone) })
+        w.app.shortcutWasAdded()
+        #expect(w.app.phoneShortcut == .added && !w.app.sawShortcut)
+        own.isAdded = true
+        w.app.cameToFront()
+        #expect(await w.until { w.app.sawShortcut } && w.app.phoneShortcut == .added)
+        run.cancel()
+        await run.value
+        await w.end()
+    }
+
     /// Its window in Shortcuts is still open then.
     @Test func addedOnlyAfterLeavingItWorksToo() async {
         let (w, phone, own) = await withOwn()
