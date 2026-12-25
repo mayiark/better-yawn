@@ -1026,6 +1026,31 @@ extension SessionTracker {
         #expect(try look() == nil)
     }
 
+    /// The chat or a subagent asks for a command, and the user is away. One that waits for its own answer does nothing.
+    @Test(arguments: ["", "asks"]) func otherSubagentsGoOnWhileACommandNeedsAnAnswer(by: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func note(_ id: String, _ text: String) throws { try Data(text.utf8).write(to: folder.appending(path: "agent-\(id).meta.json")) }
+        func send(_ event: String, by: String = "") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"\#(by)","tool_name":"Bash","transcript_path":"\#(chat.path).jsonl"}"#)
+        }
+        func look() throws -> AgentSession? {
+            let events = AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map { var e = $0.event; e.pid = 7; e.started = 1; return e })
+            var tracker = SessionTracker(), clock = Clock.read()
+            clock.now = Moment(time: clock.now.time + 1200, total: clock.now.total + 1200, awake: clock.now.awake + 1200)
+            return tracker.sessions(events: events, processes: [process(.claude, pid: 7, started: 1)], hooked: [.claude], clock: clock).first
+        }
+        try send("UserPromptSubmit")
+        for id in ["works", by] where !id.isEmpty { try send("SubagentStart", by: id); try note(id, "{}") }
+        try send("PermissionRequest", by: by)
+        let one = try #require(try look())
+        #expect(one.runningCommands == 1 && one.question != nil)
+        try note("works", #"{"stoppedByUser":true}"#)
+        #expect(try look()?.runningCommands == 0)
+    }
+
     /// It says that it is done while it waits for the one it started, and that one may be missing in the chat's own list.
     @Test func aSubagentOfASubagentStillCounts() throws {
         let box = try Sandbox(); defer { box.remove() }
