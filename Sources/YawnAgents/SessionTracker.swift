@@ -279,6 +279,14 @@ struct SessionTracker {
         var runs = stop?.runs ?? []
         if waits, let end = failure?.limitEnds, end < clock.now.time + 86_400 { runs.append(end) }
         if waits { runs += failure?.runs ?? [] }
+        // A workflow waits for the end of the limit too. It is only in the chat's list as long as it is there, and an agent of it that goes on
+        // says so. After another subagent that failed, the chat hears of it, and its next answer comes without one in the list.
+        let left = max(latest("Interrupt")?.awake ?? 0, stop.map { $0.tasks == 0 ? $0.awake : 0 } ?? 0)
+        runs += Set(events.compactMap { e in
+            guard e.event == "StopFailure", let by = e.by, let end = e.limitEnds, end < clock.now.time + 86_400, e.awake > left, (e.pid, e.started) == (last.pid, last.started),
+                  !events.contains(where: { $0.by == by && $0.awake > e.awake }) else { return nil }
+            return end
+        })
         return runs.filter { $0 > clock.now.time - 3600 }
     }
 

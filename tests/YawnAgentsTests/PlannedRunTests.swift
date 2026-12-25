@@ -4,10 +4,11 @@ import YawnCore
 @testable import YawnAgents
 
 private func clock(_ awake: Double) -> Clock { Clock(now: Moment(time: 1_800_000_000 + awake, total: 5000 + awake, awake: 5000 + awake), boot: "b") }
-private func event(_ name: String, _ at: Double, pid: pid_t? = 7, session: String = "s", by: String? = nil, runs: [Double]? = nil, limitEnds: Double? = nil) -> AgentEvent {
+private func event(_ name: String, _ at: Double, pid: pid_t? = 7, session: String = "s", by: String? = nil, tasks: Int? = nil, runs: [Double]? = nil,
+                   limitEnds: Double? = nil) -> AgentEvent {
     let now = clock(at).now
     return AgentEvent(agent: .claude, session: session, event: name, time: now.time, total: now.total, awake: now.awake, boot: "b",
-                      pid: pid, started: pid.map(Double.init), by: by, runs: runs, limitEnds: limitEnds)
+                      pid: pid, started: pid.map(Double.init), by: by, tasks: tasks, runs: runs, limitEnds: limitEnds)
 }
 private let claude = AgentProcess(agent: .claude, pid: 7, parent: 0, started: 7, cpu: 0, commands: [])
 /// In 40 hours.
@@ -72,6 +73,23 @@ private let later = 1_800_000_000 + 40 * 3600.0
         #expect(look(failed, [], at: 7 * 3600).isEmpty, "Claude Code is gone")
         #expect(look([event("StopFailure", 20, pid: 6, limitEnds: end), event("UserPromptSubmit", 30)], at: 50).map(\.runs) == [[]])
         #expect(look([event("StopFailure", 20, limitEnds: 1e300)], at: 30).map(\.runs) == [[]])
+    }
+
+    /// Its agents wait and go on by themselves, while the chat rests. Seen with 2.1.355: nothing but these events says so.
+    @Test func aWorkflowThatWaitsForTheEndOfALimitIsPlannedToo() {
+        let end = 1_800_000_000 + 4 * 3600.0, ends = [Date(timeIntervalSince1970: end)]
+        let begun = [event("UserPromptSubmit", 10), event("Stop", 20, tasks: 1, runs: [])]
+        let failed = begun + [event("StopFailure", 60, by: "a", limitEnds: end), event("StopFailure", 61, by: "b", limitEnds: end)]
+        #expect(look(failed, at: 70).map(\.runs) == [ends] && look(failed, at: 70).map(\.state) == [.waitingForUser])
+        #expect(look(failed, at: 3 * 3600).map(\.runs) == [ends])
+        #expect(look(failed + [event("PostToolBatch", 80, by: "a")], at: 90).map(\.runs) == [ends], "the other one still waits")
+        #expect(look(failed + [event("PostToolBatch", 80, by: "a"), event("PostToolBatch", 80, by: "b")], at: 90).map(\.runs) == [[]], "they went on")
+        // The chat answers with another model, or the user stopped the workflow.
+        #expect(look([begun[0], failed[2], event("Stop", 100, tasks: 1, runs: [])], at: 110).map(\.runs) == [ends])
+        #expect(look([begun[0], failed[2], event("Stop", 100, tasks: 0, runs: [])], at: 110).map(\.runs) == [[]])
+        #expect(look(failed + [event("Interrupt", 100)], at: 110).map(\.runs) == [[]])
+        #expect(look(failed, [], at: 110).flatMap(\.runs).isEmpty, "Claude Code is gone")
+        #expect(look(begun + [event("StopFailure", 60, by: "a", limitEnds: end + 3 * 86_400)], at: 70).map(\.runs) == [[]], "too far away, it doesn't wait")
     }
 
     /// With `/goal`, Claude Code tries again by itself after an error.

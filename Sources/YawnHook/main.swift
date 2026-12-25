@@ -169,7 +169,7 @@ if let tasks = background as? [[String: Any]] {
 if event == "Stop", let planned = hook["session_crons"] as? [Any], let background {
     saved["goesOn"] = !planned.isEmpty || !background.isEmpty
 }
-if event == "StopFailure", subagent == nil, hook["error"] as? String == "rate_limit" {
+if event == "StopFailure", hook["error"] as? String == "rate_limit" {
     saved["limitEnds"] = limitEnds(hook["last_assistant_message"], now: Date(timeIntervalSince1970: time))?.timeIntervalSince1970
 }
 

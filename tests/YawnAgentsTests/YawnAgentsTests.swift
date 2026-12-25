@@ -566,7 +566,7 @@ extension SessionTracker {
                     "limit · resets 15:00 (UTC)"] { #expect(try end(odd) == nil, "\(odd)") }
         try fire(box, #"{"session_id":"t","hook_event_name":"StopFailure","error":"rate_limit","agent_id":"x","last_assistant_message":"You've hit your 5-hour limit · \#(later)"}"#)
         let bySubagent = try saved(box, "claude_t_StopFailure_x")
-        #expect(bySubagent != nil && bySubagent?["limitEnds"] == nil, "only the chat waits")
+        #expect(bySubagent?["limitEnds"] as? Double == minute + 7200, "the agents of a workflow wait too")
     }
 
     /// The texts are those of Claude Code 2.1.355. With `/goal` it tries again 1, 5 and 15 minutes after an error, and then gives up.
