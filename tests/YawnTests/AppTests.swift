@@ -1726,6 +1726,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         #expect(FileManager.default.fileExists(atPath: w.folder.path))
         await w.app.remove()
         #expect(w.app.removal == .done("Your Mac goes to sleep as usual again.") && w.hooks.onMain.isEmpty)
+        #expect(w.app.opensSettings, "opening Yawn again shows that it is removed, not setup")
         #expect(w.trashed == 1 && w.quits == 0, "in the Trash before the user reads it, whatever happens to the window")
         #expect(await w.blocker.removed)
         #expect(w.login.state == .off)
