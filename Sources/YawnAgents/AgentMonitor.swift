@@ -74,13 +74,14 @@ private final class Watch: @unchecked Sendable {
     private var pace: AgentMonitor.Pace { monitor.pace }
     private let report: @Sendable ([AgentSession]) -> Void
 
+    /// Low, because that keeps the many looks while an agent works on the cores that need little energy.
     private let queue = DispatchQueue(label: "yawn.agents", qos: .utility)
     private let timer: DispatchSourceTimer
     private var folders: [URL: (source: DispatchSourceFileSystemObject, inode: UInt64)] = [:]
     private var tracker = SessionTracker(), previous: [AgentSession]?, reported = 0.0
     private var hooked: Set<AgentKind> = [], checkedHooks = -Double.infinity, worked: [AgentKind: Double] = [:], lastHour: Double?
     private var updated: [AgentKind: Date] = [:], checkedUpdates = -Double.infinity
-    private var changed = false, lastLook = DispatchTime(uptimeNanoseconds: 0), stopped = false
+    private var changed = false, isWorking = false, lastLook = DispatchTime(uptimeNanoseconds: 0), stopped = false
 
     init(_ monitor: AgentMonitor, report: @escaping @Sendable ([AgentSession]) -> Void) {
         self.monitor = monitor; self.report = report
@@ -149,7 +150,8 @@ private final class Watch: @unchecked Sendable {
             report(current); previous = current; reported = clock.now.awake
         }
 
-        let busy = current.contains { $0.isBusy || $0.question != nil }
+        isWorking = current.contains(where: \.isBusy)
+        let busy = isWorking || current.contains { $0.question != nil }
         // An hour is longer than anyone's grace period.
         let waiting = current.contains { clock.now.time - $0.since.timeIntervalSince1970 < 3600 }
         let next = busy ? pace.working : waiting || tracker.isUnsure ? pace.waiting : pace.idle
@@ -168,10 +170,16 @@ private final class Watch: @unchecked Sendable {
         let file = open(folder.path, O_EVTONLY)
         guard file >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: file, eventMask: [.write, .delete, .rename], queue: queue)
-        source.setEventHandler { [weak self] in
+        source.setEventHandler(qos: .userInitiated, flags: .enforceQoS) { [weak self] in
             guard let self, !changed else { return }
             changed = true
-            timer.schedule(deadline: max(.now(), lastLook + pace.working / 4))   // many events at once need only one look
+            let next = max(.now(), lastLook + pace.working / 4)     // many events at once need only one look
+            if isWorking { return timer.schedule(deadline: next) }
+            // Ahead of other work: maybe nothing keeps the Mac awake yet. On one with more to do than it can, this look came up to
+            // 14 seconds after a prompt, and a Mac that is closed meanwhile falls asleep in the middle of the turn.
+            queue.asyncAfter(deadline: next, qos: .userInitiated, flags: .enforceQoS) { [weak self] in
+                if let self, changed { look() }
+            }
         }
         source.setCancelHandler { close(file) }
         source.activate()

@@ -59,6 +59,45 @@ import YawnCore
     #expect(looks.noted == (startedAfterwards ? [.claude] : []))
 }
 
+/// Somebody sends a prompt and closes the lid. With a low priority, a busy Mac would let Yawn notice the prompt too late.
+/// While an agent works the Mac is held anyway, and there are many looks: a high priority would cost them several times the energy.
+@Test func aPromptIsNoticedAheadOfOtherWork() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-tests-\(UUID())"), seen = Priorities()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let paths = AgentPaths(claude: folder, codex: folder, yawn: folder)
+    try FileManager.default.createDirectory(at: paths.events, withIntermediateDirectories: true)
+    // By itself it would look again after hours.
+    var monitor = AgentMonitor(paths: paths, pace: .init(waiting: 9999, idle: 9999), hooksWork: { _ in true }) { seen.look(); return [] }
+    monitor.note = { agent, _, _ in seen.hears(agent); return false }
+    var updates = monitor.sessions().makeAsyncIterator()
+    #expect(await updates.next() == [])
+    func send(_ agent: AgentKind, _ name: String) throws {
+        let now = Clock.read()
+        let event = AgentEvent(agent: agent, session: "s", event: name, time: now.now.time, total: now.now.total, awake: now.now.awake, boot: now.boot)
+        try JSONEncoder().encode(event).write(to: paths.events.appending(path: "\(agent.rawValue)_s_\(name).json"), options: .atomic)
+    }
+    // Only the look that first hears of an agent counts. The next ones come by themselves, and may be there before this goes on.
+    try send(.claude, "UserPromptSubmit")
+    #expect(await updates.next()?.map(\.state) == [.working])
+    #expect(seen.first[.claude] == QOS_CLASS_USER_INITIATED)
+    try send(.claude, "Stop")
+    #expect(await updates.next()?.map(\.state) == [.waitingForUser])
+    #expect(seen.looks.contains(QOS_CLASS_UTILITY), "it worked until then")
+    try send(.codex, "UserPromptSubmit")
+    #expect(await updates.next()?.filter(\.isBusy).map(\.agent) == [.codex])
+    #expect(seen.first[.codex] == QOS_CLASS_USER_INITIATED)
+}
+
+private final class Priorities: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [qos_class_t] = [], heard: [AgentKind: qos_class_t] = [:]
+    var looks: [qos_class_t] { lock.withLock { all } }
+    /// Of the look that heard of each agent first.
+    var first: [AgentKind: qos_class_t] { lock.withLock { heard } }
+    func look() { lock.withLock { all.append(qos_class_self()) } }
+    func hears(_ agent: AgentKind) { lock.withLock { heard[agent] = heard[agent] ?? qos_class_self() } }
+}
+
 private final class Looks: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0.0, unheard: Set<AgentKind> = []
