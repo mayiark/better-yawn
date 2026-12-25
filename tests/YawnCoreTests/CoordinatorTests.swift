@@ -2200,6 +2200,24 @@ private extension World {
         #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.count(.sleep) == 0)
     }
 
+    /// Such a short wake may be over right when Yawn begins to hold the Mac. Nobody chose that sleep, so the run still counts.
+    @Test(arguments: [true, false]) func aHoldThatCameTooLateDoesNotLoseTheRun(wakesAgainBefore: Bool) async throws {
+        let w = await asleep()
+        let date = try #require(w.blocker.wake)
+        w.clock.nap(date.timeIntervalSince(w.clock.now) - 400)      // 460 s before the run
+        w.blocker.during[.block] = { [clock = w.clock] in clock.nap(100) }
+        w.agents.input.yield([AgentSession(id: "loop", agent: .claude, state: .waitingForUser, since: w.clock.now - 1700, runs: [date + 60])])
+        await w.settle()
+        #expect(w.blocker.count(.block) > 0)
+        if wakesAgainBefore { w.clock.nap(100); w.change { $0.batteryPercent -= 1 }; await w.settle() }
+        w.clock.nap(date.timeIntervalSince(w.clock.now) + 1)
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.plannedRun))
+        let sleeps = w.blocker.count(.sleep)
+        await w.wait(61)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.count(.sleep) == sleeps)
+    }
+
     @Test func itStaysAwakeIfTheNextRunIsNear() async {
         let w = await World()
         await w.workWithLidClosed()

@@ -140,6 +140,8 @@ public struct SystemClock: TimeKeeping {
     // What it is doing.
     @ObservationIgnored private var held = false            // a block may be in place
     @ObservationIgnored private var midHold = false         // so sleeping now would be in the middle of one
+    /// When it last began to hold a Mac with a closed lid, in `awake` time. macOS may already have been falling asleep.
+    @ObservationIgnored private var heldClosed: Double?
     /// The last check before the Mac slept in the middle of a hold. That ends the hold: a Mac that was put to sleep must
     /// not stay awake in a bag because an agent never finished. It holds again once someone is back at the Mac, or
     /// uses the iPhone.
@@ -434,7 +436,8 @@ public struct SystemClock: TimeKeeping {
             if midHold {
                 // At the blocker's own limit it had let go already, and nobody chose that sleep.
                 if let limit = whyHoldingFailed() { sleeps(because: limit, at: clock.now + lastCheck - clock.steady, asleep: asleepAtLastCheck) }
-                else { sleptAnyway = lastCheck }
+                // Nobody chose a sleep that the hold came too late for, so it goes on.
+                else if heldClosed.map({ awake - $0 >= Self.timeToBeSure }) ?? true { sleptAnyway = lastCheck }
                 midHold = false
             }
             // With the lid open nothing else notes it. The menu would still blame the sleep before this one.
@@ -584,6 +587,7 @@ public struct SystemClock: TimeKeeping {
     private func hold() async {
         stopSleeper()
         let isNew = !held
+        if isNew { heldClosed = mac?.lidClosedSince == nil ? nil : awake }
         held = true; releaseConfirmed = false
         // Without this, macOS slows down the timers of an app with no windows, and renewals could come too late.
         activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
