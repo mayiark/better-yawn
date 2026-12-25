@@ -3,6 +3,9 @@ import Foundation
 // Claude Code and Codex run this program from their hooks: `yawn-hook <agent> [events folder]`, with the hook's JSON on
 // stdin. It saves the latest event of each kind in each session to a small file, which Yawn reads. It never prints
 // anything and always exits with 0, because both agents act on a hook's output and exit code.
+//
+// The JSON can contain prompts, code, commands and output. None of that is saved or sent anywhere: `saved` below has
+// everything that goes into the file.
 
 /// Deletes the session's other files once it has ended. Otherwise deletes the oldest files if there are more than 500:
 /// Yawn clears old ones itself, but it may not have been opened for a long time.
