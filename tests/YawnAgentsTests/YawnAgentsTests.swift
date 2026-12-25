@@ -347,6 +347,19 @@ extension SessionTracker {
         #expect(after(3700, cpu: 0, listens: false) == .allowSleep(.agentsDone))   // `tail -f`
     }
 
+    /// Neither what it takes of the processor nor that it reads and writes nothing ends that sooner. The second is a subagent whose chat is done.
+    @Test(arguments: AgentKind.allCases, [false, true]) func aCommandThatAnAgentWaitsForKeepsItsHours(agent: AgentKind, bySubagent: Bool) {
+        var step = event("PostToolBatch", 0, agent); step.by = "one"
+        let turn = bySubagent ? [event("UserPromptSubmit", 20, agent), event("Stop", 10, agent, tasks: agent == .claude ? 1 : nil), step] : [event("UserPromptSubmit", 0, agent)]
+        func after(_ seconds: Double, cpu: Double) -> Decision {
+            var tracker = SessionTracker()
+            let sessions = tracker.watch(turn, for: seconds) { [process(agent, commands: $0 < 2 ? [] : [command(started: start.awake + 2, cpu: $0 * cpu)])] }
+            return decision(sessions, after: seconds)
+        }
+        for cpu in [0, 0.0005, 0.03] { #expect(after(10_700, cpu: cpu) == .hold(.agentsWorking), "\(cpu)") }
+        #expect(after(11_200, cpu: 0) == .allowSleep(.agentsDone))
+    }
+
     /// A subagent fails while the chat works on a message that was written ahead. Its events are left out then, and the chat isn't an older one.
     @Test func whatASubagentLeavesDoesNotMakeItsChatOld() {
         var tracker = SessionTracker(), stop = event("Stop", 0, tasks: 2), step = event("PostToolBatch", -100)
