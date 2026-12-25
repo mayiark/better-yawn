@@ -1,7 +1,7 @@
 // Message rules shared by the relay, the counter and the tests. See docs/relay-protocol.md.
-// Anything else is refused.
+// The relay refuses every type that isn't in this list.
 export const TYPES = ["wake"];
-// Every place Cloudflare lets us ask for.
+// All the places Cloudflare accepts as a location hint.
 export const REGIONS = ["wnam", "enam", "sam", "weur", "eeur", "apac", "apac-ne", "apac-se", "oc", "afr", "me"];
 export const WINDOW = 60;
 // How long the iPhone waits for the Mac's answer.
@@ -48,6 +48,6 @@ export function limitKey(ip) {
   return all.slice(0, 4).map((x) => parseInt(x || "0", 16).toString(16)).join(":");
 }
 
-// Many providers give one customer up to 65,536 such /64, a whole /48. So those together have a limit too, a higher one.
-// Null for IPv4.
+// Many providers give one customer up to a whole /48, which is 65,536 of these /64. So all requests from one /48 share
+// a second, higher limit. Null for IPv4.
 export const networkKey = (ip) => ip?.includes(":") ? limitKey(ip).split(":").slice(0, 3).join(":") : null;

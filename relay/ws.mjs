@@ -1,5 +1,5 @@
-// A very small WebSocket client on ordinary sockets, so the test controls exactly how the
-// connection behaves while the Mac sleeps. Only short, unsplit text messages are supported.
+// A very small WebSocket client on ordinary sockets, for check.mjs and the tests. Some of them need full control over
+// what the connection does while the Mac sleeps. It only supports text messages of up to 64 KB that come in one piece.
 import net from "node:net";
 import tls from "node:tls";
 import crypto from "node:crypto";

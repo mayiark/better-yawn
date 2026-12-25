@@ -10,10 +10,11 @@
   "observability": { "enabled": false },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MacObject"] }],
   "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },
-  // Requests a minute, counted roughly and by each Cloudflare location for itself.
-  // An address can be a whole office. A Mac and its iPhone need a few, also when the connection is bad. iPhones have a limit of
-  // their own, so many Macs that connect again at once don't use up the presses. A network is a whole IPv6 /48.
-  // The numbers only have to differ from those of other workers in the same Cloudflare account.
+  // Limits per minute. Cloudflare counts them roughly, and separately in each of its locations.
+  // An address can be a whole office. A Mac and its iPhone only need a few requests, even on a bad connection. Requests
+  // from iPhones have a limit of their own, so many Macs that reconnect at the same time don't use it up. PER_NETWORK
+  // is for a whole IPv6 /48.
+  // Each namespace_id only has to differ from those of the other workers in the same Cloudflare account.
   "ratelimits": [
     { "name": "PER_ADDRESS", "namespace_id": "929601", "simple": { "limit": 60, "period": 60 } },
     { "name": "PRESSES_PER_ADDRESS", "namespace_id": "929603", "simple": { "limit": 60, "period": 60 } },

@@ -71,7 +71,7 @@ test("old, future and repeated messages never reach the Mac", async () => {
   assert.equal((await r.post({ nonce })).status, 200);
   assert.equal((await r.post({ nonce })).body.error, "replayed");
   assert.equal(r.sent.length, 1);
-  // From an iPhone whose clock is a minute ahead. That one is recent for two minutes.
+  // A message from an iPhone whose clock is a minute ahead stays valid for two minutes.
   const early = { nonce: "e".repeat(32), ts: now + 60 };
   assert.equal((await r.post(early)).status, 200);
   r.clock += 119_000;
@@ -185,7 +185,7 @@ test("connecting alone is no answer", async () => {
   await r.core.fromMac("main", JSON.stringify({ t: "reply", nonce: "0".repeat(32), body: "{}", proof: "p" }));
   assert.equal(await opens(r, "off", HOUR), "quiet");
 });
-// Somebody who takes the Mac along: no network on the way, and at the desk nobody opens Claude on the iPhone.
+// The user takes the Mac along: no network on the way, and at the desk nobody opens Claude on the iPhone.
 test("a Mac that was back for a while and is away again is news, also if nobody pressed meanwhile", async () => {
   const r = relay({ testMode: false });
   assert.equal(await opens(r, "off"), "says so");
@@ -210,7 +210,7 @@ test("an old or refused press doesn't count as told", async () => {
 test("a Mac that never comes back is said once, and forgotten a week after the iPhone last asked", async () => {
   const r = relay({ testMode: false });
   assert.equal(await opens(r, "off"), "says so");
-  // Its alarm runs whenever it is due.
+  // Moves the clock on and runs the alarm whenever it is due.
   const pass = async (ms) => {
     for (const end = r.clock + ms; ;) {
       if (r.alarms.length && r.alarms.at(-1) <= end) { r.clock = Math.max(r.clock, r.alarms.at(-1)); r.alarms.length = 0; await r.core.alarm(); } else { r.clock = end; return; }
@@ -241,7 +241,7 @@ test("a wake is forgotten an hour later, also if the Mac went away since", async
   r.clock = r.alarms.at(-1);
   await r.core.alarm();
   assert.deepEqual([...r.store.keys()], ["missed"]);
-  // And one that comes while only the other note is there.
+  // The same for a wake that comes while only the "missed" note is stored.
   await opens(r, "on", HOUR);
   assert.equal(r.alarms.at(-1), r.clock + HOUR);
 });
@@ -293,7 +293,7 @@ function deadRelay(t) {
   return Object.assign(relay({ answer: false, wait: 1000 }), { pass: (ms) => t.mock.timers.tick(ms) });
 }
 const reply = (m, body = "{}") => JSON.stringify({ t: "reply", nonce: m.nonce, body, proof: "p" });
-// Presses, and goes on once the Mac was told.
+// Sends a wake request, and returns once the Mac got it or the relay refused it.
 async function press(r, over) {
   const count = r.sent.length, waiting = r.post(over);
   let refused = false;

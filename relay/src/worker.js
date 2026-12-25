@@ -1,4 +1,5 @@
-// The Cloudflare side: checks the pass, finds that Mac's object and hands the work to RelayCore.
+// The Cloudflare side: checks the pass, finds that Mac's Durable Object ("the object" in these files) and hands the
+// work to RelayCore.
 import { DurableObject } from "cloudflare:workers";
 import { LANE, REGIONS, REPLY_WAIT, limitKey, macId, networkKey, parseRequest } from "./protocol.js";
 import { FROM_MAC_PER_MINUTE, RelayCore } from "./core.js";
@@ -7,14 +8,15 @@ const json = (status, body) => Response.json(body, { status, headers: { "Cache-C
 const MAX_BODY = 32_768;
 const ROUTES = ["GET /mac", "POST /send"];
 const TEST_ROUTES = ["GET /time", "POST /rounds", "GET /rounds"];
-// What somebody with a server of their own sees in the browser. It says nothing about who uses it.
+// What people with their own server see when they open its address in a browser. It doesn't say who uses the server.
 const OWN = `Yawn relay
 
 It's running. In Yawn's Settings on your Mac, click "Use your own server" and paste this address.
 `;
-// Marks an object's lines to waiting iPhones. No lane of a Mac can have this name.
+// Marks the object's WebSockets that stand for waiting iPhones. No lane of a Mac can have this name, because of the
+// slash.
 const PRESS = "/press";
-// Only from here to an object. Nobody else can ask for it, see ROUTES.
+// A path that only this worker calls on the object. It isn't in ROUTES, so nobody can reach it from outside.
 const MISSED = "/missed";
 // This many messages in a minute on one line, or in all once it was told to go, only come from somebody who ignores that.
 const CUT_OFF_AFTER = 3 * FROM_MAC_PER_MINUTE;
@@ -35,14 +37,16 @@ async function smallBody(request) {
   return text + decoder.decode();
 }
 
-// Passes a press on and waits for the Mac's answer. The wait is here, because waiting costs a worker nothing. An object
-// would be charged for every second, and a stranger could use up everybody's share. So it only keeps a line open to here and sleeps.
+// Passes a wake request on and waits for the Mac's answer. The wait is in the worker, because waiting costs nothing
+// here. An object would be charged for every second, and a stranger could use up what everybody shares. So the object
+// only keeps a WebSocket to this worker open and can sleep.
 async function press(object, url, text) {
   const received = Date.now(), m = parseRequest(text);
   if (!m) return json(400, { ok: false, error: "bad_request" });
   const answer = await object.fetch(url, { headers: { Upgrade: "websocket", "Yawn-Press": JSON.stringify({ v: 1, ...m }) } });
   const line = answer.webSocket;
-  // Checked above already, so an object that can't read it still has the code from before a deploy, or already the next one.
+  // The request was already checked above. So if the object can't read it, a deploy is under way and the two run
+  // different versions of the code.
   if (!line) return answer.status === 400 ? json(503, { ok: false, error: "unavailable" }) : answer;
   let timer;
   const got = new Promise((done) => {
@@ -160,9 +164,9 @@ export class MacObject extends DurableObject {
   }
 
   alarm() { return this.core.alarm(); }
-  // `close` only asks. Cloudflare charges for each message that comes after it, and its spending limit doesn't stop messages on a
-  // line that is open already. `abort` really hangs up, on every line of this Mac. The count stays with the line, because the
-  // object forgets everything when it sleeps.
+  // `close` only asks the other side to hang up. Cloudflare charges for each message that still comes, and its spending
+  // limit doesn't stop messages on an open connection. `abort` really ends every connection of this Mac. The count is
+  // kept with the connection, because the object forgets everything when it sleeps.
   async webSocketMessage(socket, text) {
     const now = Date.now(), last = socket.deserializeAttachment();
     const line = last && (last.told || now - last.since < 60_000) ? last : { from: last?.from, since: now, count: 0 };
@@ -179,8 +183,8 @@ export class MacObject extends DurableObject {
     await this.core.left(lane, this.line(socket));
     await this.core.note(event, lane, code);
   }
-  // Since when a line of the Mac's is there, and when the Mac last asked whether it works. Yawn does that every two minutes and
-  // after each sleep. A line can look open long after the Mac is gone.
+  // Since when this connection of the Mac exists, and when the Mac last checked it with `yawn-ping`. Yawn does that
+  // every two minutes and after each sleep. A connection can look open long after the Mac is gone.
   line(socket) {
     const from = socket.deserializeAttachment()?.from ?? Infinity;
     return { from, to: this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? from };

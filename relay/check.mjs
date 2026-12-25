@@ -12,7 +12,7 @@ import { proof, replyText, requestText } from "./src/protocol.js";
 const LIMIT = 10_000;
 const PHONE = { "User-Agent": "Yawn", "Accept-Language": "*" }; // what Wake Mac says, see iphone/make-shortcuts.py
 
-// [{ what, ok, detail }]
+// Returns one { what, ok, detail } for each step.
 export async function check(server) {
   const random = (size = 32) => crypto.randomBytes(size).toString("hex");
   const key = random(), pass = random();

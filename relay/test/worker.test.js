@@ -20,7 +20,7 @@ const { Miniflare, convertV4MiniflareOptions } = await import("miniflare");
 const { unstable_readConfig: readConfig } = await import("wrangler");
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
-// "public" is Yawn's own server, and nothing is the one people get for themselves.
+// "public" is Yawn's own server. Anything else is the configuration that people get for their own server.
 const config = (which) => readConfig({ config: fileURLToPath(new URL(which === "public" ? "../../scripts/wake-server.jsonc" : "../wrangler.jsonc", import.meta.url)) }, { hideWarnings: true });
 const running = [];
 let mf, url, count = 0;
@@ -44,7 +44,7 @@ const pass = (n) => "Bearer " + n.toString(16).padStart(64, "0");
 before(async () => ({ mf, url } = await start("public")));
 after(() => Promise.all(running.map((mf) => mf.dispose())));
 
-// Each test is another Mac.
+// A Mac with a pass of its own, and its iPhone. Each call makes a new pair.
 function pair() {
   const authorization = pass(++count);
   const mac = {
@@ -155,8 +155,8 @@ test("a Mac that says too much is cut off, and hears why", async () => {
   assert.deepEqual(line.closed, [4008]);
 });
 
-// Cloudflare charges for as long as an object can't sleep. A stranger could use up everybody's share with presses that no Mac
-// answers, if each kept an object awake for the whole wait.
+// Cloudflare charges for as long as an object can't sleep. If each waiting request kept its object awake, a stranger
+// could use up what everybody shares with requests that no Mac answers.
 test("the object can sleep while an iPhone waits, and still passes the answer on", async () => {
   const mac = pair();
   const line = await mac.connect();
@@ -214,7 +214,8 @@ test("the server remembers that the iPhone was told, also after it slept, until 
     line.answer(line.got[1], "here");
     assert.equal((await answer).ok, true);
 
-    // An old Wake Mac beside a new one, after "Make a new key". Its pass has no Mac any more, and what the new one does is no news to it.
+    // An old Wake Mac beside a new one, after "Make a new key". No Mac uses the old pass any more, and the answers to
+    // the new Wake Mac must not change what the old one hears.
     const old = pair(), fresh = pair(), there = await fresh.connect();
     for (let i = 0; i < 4; i++) {
       assert.equal((await old.press()).again, i ? true : undefined);
@@ -224,7 +225,7 @@ test("the server remembers that the iPhone was told, also after it slept, until 
       assert.equal((await works).ok, true);
     }
 
-    const other = pair();       // nobody else's Mac counts
+    const other = pair();       // what other Macs do must not count
     await other.connect();
     const wait = async () => { const { error, again } = await other.press(); return [error, again]; };
     assert.deepEqual(await wait(), ["mac_timeout", undefined]);
@@ -241,7 +242,7 @@ test("a Mac that was back for a while is news when it's away again, a short visi
     const press = async () => { const { error, again } = await mac.press(); return again ? error + " again" : error; };
     assert.equal(await press(), "mac_not_connected");
     const short = await mac.connect();
-    short.say("junk");              // counting what a Mac says must not change since when it is there
+    short.say("junk");              // counting this message must not change since when the Mac is connected
     await pause(600);               // it is gone at once, but the server can't know
     assert.equal(await press(), "mac_timeout again");
 
@@ -262,7 +263,8 @@ test("a Mac that was back for a while is news when it's away again, a short visi
     assert.equal(await press(), "mac_not_connected again");
   } finally { [mf, url] = usual; }
 });
-// After a deploy, a worker and an object can have different code for a moment. "bad_request" would tell people to delete Wake Mac.
+// After a deploy, the worker and the object can run different code for a moment. The iPhone must not hear "bad_request"
+// then, because Wake Mac would tell the user to delete it.
 test("while the server changes, a press is only told to try again", async () => {
   const other = {
     object: `import { DurableObject } from "cloudflare:workers"; export { default } from "./worker.js";
@@ -289,13 +291,14 @@ test("the public server is a worker of its own, without test settings or a worke
   }
   assert.equal(open.name, "yawn-relay-public");
   assert.equal(fs.realpathSync(open.main), fs.realpathSync(own.main));
-  // Written twice, so make sure it stays the same.
+  // Both files have these settings, so make sure they stay the same.
   for (const part of ["durable_objects", "migrations", "compatibility_date"]) assert.deepEqual(open[part], own[part]);
   assert.deepEqual(open.ratelimits.map((l) => [l.name, l.simple]), own.ratelimits.map((l) => [l.name, l.simple]));
   const all = [...open.ratelimits, ...own.ratelimits];
   assert.equal(new Set(all.map((l) => l.namespace_id)).size, all.length);
 });
-// "Deploy to Cloudflare" copies only relay/, and whoever presses it should get nothing of ours.
+// "Deploy to Cloudflare" copies only relay/. So that folder must work alone, and must not contain anything of Yawn's
+// own server.
 test("a server of one's own is complete without the rest of the project, and has nothing of ours in it", () => {
   const relay = new URL("../", import.meta.url), read = (name) => fs.readFileSync(new URL(name, relay), "utf8");
   for (const name of ["wrangler.jsonc", "package.json", "src/worker.js", "src/core.js", "src/protocol.js"]) {
@@ -312,7 +315,7 @@ test("a browser shows that a server of one's own runs, and what to do with its a
   assert.match(await read(own.url), /^Yawn relay\n\nIt's running\. In Yawn's Settings on your Mac, click "Use your own server" and paste this address\.\n$/);
   assert.equal(await read(url), "Yawn relay\n");
 });
-// Sources/YawnLink/Server.swift asks this before it moves to another server.
+// Yawn sends such a request to a new server before it moves there, see Sources/YawnLink/Server.swift.
 test("a made-up press on a server without that Mac gets an answer only a Yawn server gives", async () => {
   const own = await start();
   const m = { v: 1, type: "wake", ts: Math.floor(Date.now() / 1000), nonce: "a".repeat(32), lane: "main", proof: "b".repeat(64) };
@@ -353,7 +356,7 @@ test("test mode can't be turned on for the public server", async () => {
 test("one Mac's limit leaves the others in the office alone, and one address can't try passes forever", async () => {
   const { url } = await start("public");
   const send = async (n) => (await fetch(new URL("/send", url), { method: "POST", headers: { authorization: pass(n) }, body: "{}" })).status;
-  // The count can start again once while this runs, hence twice the limit.
+  // A new minute can begin while this runs, so up to twice the limit may get through.
   const allowed = async (limit, n) => { let i = 0; while (i <= 2 * limit && (await send(n(i))) !== 429) i++; return i; };
   const mac = await allowed(30, () => 1);
   assert.ok(mac >= 30 && mac <= 60, `${mac} for one Mac`);
@@ -366,7 +369,7 @@ test("a body that is too big, an unknown place and an odd name are refused", asy
   assert.equal(await send("/send", "x".repeat(32_768)), 400);
   assert.equal(await send("/send", "x".repeat(32_769)), 413);
   for (const path of ["/send?region=moon", "/send?lane=a%20b", "/send?lane=" + "a".repeat(33)]) assert.equal(await send(path, "{}"), 400);
-  // Not the same answer for another reason: a Mac hears about these before anything else.
+  // A correct /mac address gets 426 here, so the 400 is really about the place or the name.
   const ask = async (query) => (await fetch(new URL("/mac" + query, url), { headers: { authorization: pass(++count) } })).status;
   for (const [query, status] of [["?region=weur", 426], ["?region=moon", 400], ["?lane=main", 426], ["?lane=a%20b", 400]]) assert.equal(await ask(query), status, query);
 });
@@ -426,6 +429,6 @@ test("the object learns nothing about the sender", async () => {
   const sender = { authorization: pass(1), "CF-Connecting-IP": "192.0.2.1", "X-Real-IP": "192.0.2.1", "X-Forwarded-For": "192.0.2.1", "CF-IPCountry": "XX", "User-Agent": "someone" };
   const response = await fetch(new URL("/send", url), { method: "POST", body: JSON.stringify({ ...press, name: "someone" }), headers: sender });
   assert.deepEqual(await response.json(), [[["upgrade", "websocket"], ["yawn-press", JSON.stringify(press)]], null]);
-  // The Mac's own line goes another way.
+  // The Mac's own connection goes through other code than a request from the iPhone.
   assert.deepEqual(await (await fetch(new URL("/mac", url), { headers: sender })).json(), [[], null]);
 });

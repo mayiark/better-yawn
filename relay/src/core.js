@@ -13,9 +13,11 @@ const MAX_EVENTS = 200;
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 const WEEK = 7 * DAY;
-// On bad Wi-Fi the Mac may come and go every minute. Losing it again this soon is nothing new.
+// On bad Wi-Fi the Mac may come and go every minute. If it is lost again within this time, that isn't news for the
+// iPhone.
 const SOON = 10 * 60_000;
-// Whether the Mac was there for a while on this line since the iPhone was told. A short connection says nothing.
+// Whether the Mac was connected for a while since the iPhone was told that it is away. A short connection doesn't
+// count.
 const wasBack = (last, { from, to }) => to - Math.max(from, last.told) >= SOON;
 
 export class RelayCore {
@@ -26,8 +28,8 @@ export class RelayCore {
     this.keep = platform.testMode ? DAY : HOUR;
   }
 
-  // Returns the refusal, or { waiting } once the Mac was told. How long to wait is up to whoever asked: nothing here may keep
-  // the object busy meanwhile, because Cloudflare charges for that time.
+  // Returns an error, or { waiting } once the request was sent to the Mac. The caller decides how long to wait. Nothing
+  // in here may keep the object busy during that time, because Cloudflare charges for it.
   async send(text) {
     const received = this.p.now();
     const fail = (status, error) => ({ status, body: { ok: false, error, t: { received } } });
@@ -56,29 +58,31 @@ export class RelayCore {
     return { waiting: this.p.hold({ nonce: m.nonce, lane: m.lane, message, t: { received, forwarded } }) };
   }
 
-  // The refusal when the Mac can't be reached. Neither the shortcut nor the Mac can remember that the iPhone was already told, so
-  // this does: `again` says so until the Mac has answered a press or was back for a while. Only one lane is remembered, so made-up
-  // ones can't pile up.
+  // The answer when the Mac can't be reached. `again` means that the iPhone was already told so. The relay has to
+  // remember that, because neither the shortcut nor the Mac can. It forgets it once the Mac has answered a wake request
+  // or was back for a while. Only the latest lane is remembered, so made-up lanes can't fill the storage.
   async missed(lane, error, t) {
     const now = this.p.now(), last = await this.p.get("missed");
     const again = last?.lane === lane && !this.p.lines(lane).some((line) => wasBack(last, line)) && (!last.answered || now - last.told < SOON);
     if (!again) {
       await this.p.put("missed", { lane, told: now, asked: now });
-      // With a recent wake, the clean-up is planned already. Without one, nobody has to look before the week is over: anybody can
-      // press for made-up Macs, and Cloudflare counts each write.
+      // After a recent wake, the clean-up is planned already. If there was none, it can wait for a week. Anybody can
+      // send requests for made-up Macs, and Cloudflare charges for each write.
       if (this.p.testMode) await this.schedule(); else if (!(await this.p.get("guard"))) await this.p.setAlarm(now + WEEK);
     } else if (now - last.asked > DAY) await this.p.put("missed", { ...last, asked: now });     // still in use, see `forget`
     return { ok: false, error, ...(again && { again }), t };
   }
 
-  // A line of the Mac's has ended. If it was back for a while, the next time it's away is news, also if nobody pressed meanwhile.
+  // One of the Mac's connections has ended. If the Mac was back for a while, the iPhone gets told the next time it is
+  // away, even if no request came in between.
   async left(lane, line) {
     const last = await this.p.get("missed");
     if (last?.lane === lane && !last.answered && wasBack(last, line)) await this.p.put("missed", { ...last, answered: true });
   }
 
-  // The Mac has a new connection. The old one may have died without anyone noticing, so whatever is still waiting
-  // is sent again, unchanged. The Mac ignores what it already had, and the answer may come on either connection.
+  // The Mac has a new connection. The old one may have died without anyone noticing, so every request that still waits
+  // is sent again, unchanged. If the Mac already had it, it only repeats its answer. The answer may come on either
+  // connection.
   macConnected(lane) {
     for (const w of this.p.waiting()) if (w.lane === lane) this.p.send(lane, w.message);
   }
@@ -132,7 +136,8 @@ export class RelayCore {
     return { status: 200, body: { ok: true, planned: rounds.length } };
   }
 
-  // Everything goes, except that the iPhone was told about a Mac that is still away. That stays for a week after the iPhone last asked.
+  // Deletes everything except the note that the iPhone was told about a Mac that is still away. That note stays for
+  // about a week after the iPhone last asked.
   async forget() {
     const last = await this.p.get("missed");
     await this.p.clear();
