@@ -119,6 +119,25 @@ import YawnCore
         }
     }
 
+    /// Someone who uses only Claude Code may never approve Yawn in Codex. Then setup stays unfinished, and the Mac still wakes up.
+    @Test func aWakeCanBeCancelledWhileSetupIsUnfinished() throws {
+        for (decision, button) in [(Decision.allowSleep(.agentsDone), "Don’t wake it"), (.hold(.plannedRun), "Let it sleep")] {
+            var status = YawnStatus(decision: decision)
+            status.nextRun = Date() + 5 * 86_400
+            let fake = controller(status)
+            fake.steps[.codex] = .needsYou("")
+            var opened = 0
+            func card() -> MenuCard { MenuCard(fake, enterPassword: {}, openSetup: { opened += 1 }, openSettings: {}) }
+            #expect(fake.needsSetup && card().words.text.contains("Claude Code"))
+            #expect(card().main?.title == button && card().later?.title == "Finish setup")
+            card().later?.press()
+            #expect(opened == 1 && fake.skips == 0)
+            try #require(card().main?.title == button)
+            card().main?.press()
+            #expect(fake.skips == 1 && card().main?.title == "Finish setup" && card().later == nil)
+        }
+    }
+
     /// Something else turned sleep off, so the Mac neither sleeps nor needs to be woken, and that matters more.
     @Test func saysNothingAboutAWakeWhileSleepIsOff() {
         for known in [false, true] {

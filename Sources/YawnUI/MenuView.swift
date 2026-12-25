@@ -37,9 +37,10 @@ struct MenuCard: Equatable {
         } else if !isLeaving, controller.status.decision == .allowSleep(.turnedOff), controller.status.problem == nil {
             main = .init(title: "Turn it on") { controller.settings.enabled = true }
             later = setup
-        } else if setup == nil, !isLeaving, controller.status.nextRun != nil, controller.status.problem == nil,
+        } else if !isLeaving, controller.status.nextRun != nil, controller.status.problem == nil,
                   !controller.sleepIsOffElsewhere {      // or neither button would be true
             main = .init(title: controller.status.decision == .hold(.plannedRun) ? "Let it sleep" : "Don’t wake it", press: controller.skipPlannedRuns)
+            later = setup       // it may stay for good, and nothing else cancels a wake
         } else {
             main = setup
         }
