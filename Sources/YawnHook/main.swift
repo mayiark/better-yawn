@@ -148,7 +148,7 @@ saved["by"] = subagent
 if event == "PostToolBatch", subagent != nil, let calls = hook["tool_calls"] as? [[String: Any]] {
     saved["handedOver"] = calls.contains { $0["tool_name"] as? String == "SubagentHandback" } ? true : nil
 }
-if agent == "codex" { saved["turn"] = clean(hook["turn_id"]) }
+saved["turn"] = clean(hook[agent == "codex" ? "turn_id" : "prompt_id"])
 // When Claude Code goes on by itself, for example with `/loop`. What it will do then isn't kept. Milliseconds since 1970.
 if event == "Stop", subagent == nil, let planned = hook["session_crons"] as? [[String: Any]] {
     let now = Date().timeIntervalSince1970
@@ -197,6 +197,17 @@ let prefix = "\(agent)_\(session)_"
 func before(_ event: String) -> [String: Any]? { parse((try? Data(contentsOf: folder.appending(path: "\(prefix)\(event).json"))) ?? Data()) }
 /// When the last of these events was, in seconds awake.
 func last(_ events: String...) -> Double { events.compactMap { before($0)?["awake"] as? Double }.max() ?? 0 }
+// A message written while Claude works is announced at once, with the id of the turn that goes on. If that one ends without having
+// read it, which it does after a tool, the next turn begins without an event.
+if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(event), let turn = saved["turn"] as? String {
+    func latest(_ events: String...) -> [String: Any]? {
+        events.compactMap(before).filter { $0["pid"] as? Int == saved["pid"] as? Int && $0["boot"] as? String == bootID() }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
+    }
+    let one = latest("UserPromptSubmit", "Stop", "StopFailure", "Interrupt"), tool = latest("PostToolBatch")
+    let left = tool?["awake"] as? Double ?? 0 > one?["awake"] as? Double ?? 0 ? 0 : one?["ahead"] as? Int ?? 0
+    if event != "UserPromptSubmit" { saved["ahead"] = max(0, left - 1); saved["begins"] = left > 0 ? true : nil }
+    else if [before("UserPromptSubmit"), tool].contains(where: { $0?["turn"] as? String == turn }) { saved["ahead"] = left + 1 }
+}
 // The news that a subagent or a command is done starts a turn. At a used-up limit that one is refused at once, and no event says
 // that it ended. If it isn't refused, `PostToolBatch` still tells that Claude works.
 if event == "UserPromptSubmit", (hook["prompt"] as? String)?.hasPrefix("<task-notification>") == true, let failed = before("StopFailure"),

@@ -45,8 +45,10 @@ struct AgentEvent: Codable, Equatable {
     var by: String?
     /// The subagent's last step, as far as anybody knows. Only a stop hook of the user's own or a message lets it go on.
     var handedOver: Bool?
-    /// The turn it belongs to. Only Codex says.
+    /// The turn it belongs to. Claude gives a message that is written during a turn the id of that one.
     var turn: String?
+    /// Said when a turn ended: the next one begins at once, with a message the user wrote meanwhile. No event will say so. Only for Claude.
+    var begins: Bool?
     /// Background work when a turn ended: shell commands, and everything else. Only Claude says.
     var shells, tasks: Int?
     /// Which of those tasks are subagents, and the folder where Claude keeps what belongs to the chat. A subagent's own events have it too.

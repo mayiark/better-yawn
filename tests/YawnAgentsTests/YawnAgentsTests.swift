@@ -1051,6 +1051,52 @@ extension SessionTracker {
         #expect(try look()?.runningCommands == 0)
     }
 
+    /// Claude announces a message at once when the user writes it during a turn, but not that its turn begins, also after Esc.
+    /// The numbers are the ids that 2.1.355 gave.
+    @Test(arguments: ["Stop", "StopFailure", "Interrupt"]) func aMessageWrittenAheadStartsATurnWithoutAnEvent(event: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        func send(_ events: (String, Int)...) throws {
+            for (event, turn) in events { try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","prompt_id":"\#(turn)"}"#) }
+        }
+        func look(after seconds: Double = 0, drew: Double? = nil) throws -> AgentSession.State? {
+            let events = AgentEvent.read(from: box.paths.events).map { file in
+                var e = file.event; e.pid = 7; e.started = 1
+                if e.event == "UserPromptSubmit" { e.awake -= 1 }       // nobody presses Esc as fast as this test
+                return e
+            }
+            var tracker = SessionTracker(), clock = Clock.read()
+            clock.now = Moment(time: clock.now.time + seconds, total: clock.now.total + seconds, awake: clock.now.awake + seconds)
+            let claude = AgentProcess(agent: .claude, pid: 7, started: 1, cpu: 0, drew: drew.map { clock.now.time - $0 })
+            return tracker.sessions(events: events, processes: [claude], hooked: [.claude], clock: clock).first?.state
+        }
+        try send(("UserPromptSubmit", 1), (event, 1))
+        #expect(try look() == .waitingForUser)
+        try send(("UserPromptSubmit", 2), ("UserPromptSubmit", 2), ("UserPromptSubmit", 2), (event, 2))
+        #expect(try look() == .working && look(after: 100, drew: 1) == .working)
+        #expect(try look(after: 100, drew: 90) == .waitingForUser, "the user took it back")
+        try send((event, 3))
+        #expect(try look() == .working, "the second one")
+        try send((event, 4))
+        #expect(try look() == .waitingForUser)
+        try send(("UserPromptSubmit", 5), ("UserPromptSubmit", 5), ("PostToolBatch", 5), (event, 5))
+        #expect(try look() == .waitingForUser, "read with what the tool said")
+        try send(("UserPromptSubmit", 6), ("PostToolBatch", 6), ("UserPromptSubmit", 6), (event, 6))
+        #expect(try look() == .working)
+        try send(("UserPromptSubmit", 8), (event, 8))
+        #expect(try look() == .waitingForUser)
+    }
+
+    /// A subagent was done during a turn, and the user presses Esc: the next turn begins in the same thousandth of a second.
+    @Test func escDoesNotEndTheTurnThatBeginsWithIt() {
+        func tell(_ name: String, _ at: Double, _ turn: String?) -> AgentEvent { var e = event(name, -at); e.turn = turn; return e }
+        func isOpen(_ events: AgentEvent...) -> Bool { SessionTracker.turnIsOpen(events) }
+        let first = tell("PostToolBatch", 5, "one"), news = tell("UserPromptSubmit", 32.279, "two")
+        #expect(isOpen(first, news, tell("Interrupt", 32.28, "one")) && isOpen(first, tell("Interrupt", 32.27, "one"), news))
+        #expect(!isOpen(first, news, tell("Interrupt", 32.3, "two")) && !isOpen(first, news, tell("Interrupt", 34, "one")))
+        #expect(!isOpen(tell("UserPromptSubmit", 32.279, nil), tell("Interrupt", 32.28, nil)), "older ones don't say which turn")
+    }
+
     /// It says that it is done while it waits for the one it started, and that one may be missing in the chat's own list.
     @Test func aSubagentOfASubagentStillCounts() throws {
         let box = try Sandbox(); defer { box.remove() }

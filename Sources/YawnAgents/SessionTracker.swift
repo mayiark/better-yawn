@@ -61,7 +61,11 @@ struct SessionTracker {
                 covered.insert(process.pid)
                 latest[process.started] = max(last.awake, latest[process.started] ?? 0)
             }
-            let state = Self.replay(sorted)
+            var state = Self.replay(sorted)
+            // The user may have taken that message back. Claude draws every second while it works.
+            if state?.unannounced == true, let drew = process?.drew, clock.now.time - drew >= 15, state.map({ clock.age(of: $0.since) >= 15 }) == true {
+                state?.working = false; state?.over = true
+            }
             // Its program or chat has ended. A script may start the next one in a moment, so the usual wait goes on. Not if
             // it crashed in the middle of a turn. An hour is longer than anyone's wait.
             guard let state, process != nil || last.pid == nil else {
@@ -183,7 +187,7 @@ struct SessionTracker {
             }
             // Some requests never end, and an agent that shows it is busy uses enough of a CPU to look like it for good.
             if running ?? 0 == 0, session.state == .working, session.question == nil, min(silent, clock.age(of: last)) > 3 * 3600 { continue }
-            let patience = item.state.reviewed || item.state.shortens ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
+            let patience = item.state.reviewed || item.state.shortens || item.state.unannounced ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool that may be running is just as quiet
             // Work in a shared process counts for the session that was active last, or a forgotten turn would hold the Mac for as long.
             // That one may have been closed, which doesn't make it the work of another.
             if running ?? 0 == 0, item.process.map({ item.last.awake < latest[$0.started] ?? 0 || quietTime($0.pid, busyAgent) > patience }) ?? true {
@@ -232,6 +236,8 @@ struct SessionTracker {
         var unsure: Set<String> = []
         /// Codex's reviewer got an answer, which may have been its last. If not, a command follows, or the next request.
         var reviewed = false
+        /// Nothing but the end of the turn before says that this one began.
+        var unannounced = false
         /// The user asked Claude to make the chat shorter. Nothing says when that fails or is stopped.
         var shortens = false
         /// When each subagent that is still there started or last finished a step, and when the chat itself did.
@@ -298,15 +304,18 @@ struct SessionTracker {
         let last = all.last!, events = all.filter { $0.pid == nil || last.pid == nil || ($0.pid, $0.started) == (last.pid, last.started) }
         var working: Bool?, turnOver = false, now = State(since: events[0].moment)
         // Whether the chat's own turn goes on, which ends by itself, which one the user started, and which ended last. Only for Codex.
-        var isAnswering = false, hasEnded = false, prompted: String?, ended: String?
+        var isAnswering = false, hasEnded = false, prompted: String?, ended: String?, begun: AgentEvent?
         func set(_ state: Bool?, _ e: AgentEvent) { working = state; now.since = e.moment; now.tasks = e.tasks; now.shells = e.shells; now.hadSubagents = e.subagents != nil }
         for e in events {
             let by = e.by ?? ""
+            if e.by == nil { now.unannounced = false }
             /// Whoever goes on got its answer. Nobody knows whose question a reminder alone was about ("?").
             func answered() { now.questions[by] = nil; now.questions["?"] = nil; now.tools.remove(by); now.unsure.remove(by) }
             switch e.event {
             case "UserPromptSubmit" where e.by == nil:
-                set(true, e); turnOver = false; answered(); prompted = e.turn; now.later = nil
+                set(true, e); turnOver = false; answered(); prompted = e.turn; begun = e; now.later = nil
+            // The news that a subagent is done begins a turn in the same moment in which Esc ends the one before. Either may come first.
+            case "Interrupt" where e.agent == .claude && e.turn != nil && e.turn != begun?.turn && begun.map { e.awake - $0.awake < 0.5 } ?? false: break
             case "OpenQuestion":
                 now.later = e.moment; if working == nil { set(true, e) }
             case "PostToolBatch", "PreModelRequest", "UserPromptSubmit", "SubagentStart":
@@ -323,6 +332,7 @@ struct SessionTracker {
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
                 set(false, e); turnOver = true; now.reply = e.awake; answered(); isAnswering = false; ended = e.turn
                 if e.event == "Interrupt" { now.later = nil }
+                if e.begins == true { working = true; turnOver = false; now.unannounced = true }
                 if e.tasks ?? (e.event == "Interrupt" ? 0 : 1) == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
             case "PermissionRequest", "PreToolUse":
