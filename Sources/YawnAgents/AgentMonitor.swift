@@ -33,6 +33,8 @@ public struct AgentMonitor: AgentMonitoring {
     var updated: @Sendable (AgentKind) -> Date? = { _ in nil }
     /// Told whether events arrive from an agent, at least since it was `updated`. Gives back whether that is news.
     var note: @Sendable (_ agent: AgentKind, _ heard: Bool, _ updated: Date?) -> Bool = { _, _, _ in false }
+    /// Told the oldest Claude Code among those in Terminal, if they say it.
+    var noteVersion: @Sendable (AgentVersion) -> Void = { _ in }
     /// Called once an hour, the first time after an hour.
     var hourly: @Sendable () -> Void = {}
     /// Called at the first look, and then at most every 30 seconds.
@@ -45,7 +47,8 @@ public struct AgentMonitor: AgentMonitoring {
         tellsInterrupts = hooks.tellsInterrupts
         installed = hooks.installed
         updated = hooks.updated
-        note = hooks.note
+        note = { hooks.note($0, heard: $1, updated: $2) }
+        noteVersion = { hooks.note($0) }
         hourly = hooks.followClaudeCode
         connectNew = hooks.connectNew
     }
@@ -138,6 +141,7 @@ private final class Watch: @unchecked Sendable {
         let events = AgentEvent.withoutStopped(AgentEvent.readAndTidy(paths.events, clock, running))
         if clock.now.total - checkedUpdates > 30 {
             monitor.connectNew()
+            if let version = events.compactMap({ $0.version.flatMap { AgentVersion($0) } }).min() { monitor.noteVersion(version) }
             updated = Dictionary(uniqueKeysWithValues: AgentKind.allCases.compactMap { agent in monitor.updated(agent).map { (agent, $0) } })
             checkedUpdates = clock.now.total
         }

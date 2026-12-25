@@ -8,7 +8,8 @@ import YawnCore
 private struct Place {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: "yawn-tests-\(UUID())")
     var paths: AgentPaths { AgentPaths(claude: root.appending(path: "claude"), codex: root.appending(path: "codex"), yawn: root.appending(path: "yawn")) }
-    var oldest: AgentVersion? { AgentFinder(home: root.appending(path: "home"), root: root, path: "", apps: { _ in [] }).oldestClaudeCode() }
+    var finder: AgentFinder { AgentFinder(home: root.appending(path: "home"), root: root, path: "", apps: { _ in [] }) }
+    var oldest: AgentVersion? { finder.oldestClaudeCode() }
 
     func add(_ path: String, _ text: String = "") throws {
         let file = root.appending(path: path)
@@ -116,6 +117,96 @@ private let all = always.union(["PostToolBatch", "PermissionRequest", "SubagentS
         #expect(place.oldest == AgentVersion(2, 1, 339))
         try place.add("home/bin/claude", "#!/bin/sh\nexec claude-from-elsewhere")
         #expect(place.oldest == nil, "nobody knows what this one runs")
+    }
+
+    /// What starts Claude Code here doesn't show its version: a script, or a program that all commands share.
+    @Test(arguments: ["pnpm", "pnpm 11", "Volta", "mise", "mise with npm", "asdf", "nodenv", "own script", "own script in place of Claude's link"])
+    func whatHidesTheVersion(kind: String) throws {
+        let place = Place(); defer { place.remove() }
+        let node = "lib/node_modules/@anthropic-ai/claude-code", script = "#!/bin/sh\nexec something \"$@\"\n"
+        func npm(_ folder: String) throws {
+            try place.add("\(folder)/\(node)/package.json", Self.package); try place.add("\(folder)/\(node)/bin/claude.exe")
+            try place.link("\(folder)/bin/claude", to: "\(folder)/\(node)/bin/claude.exe")
+        }
+        switch kind {
+        case "pnpm": try place.add("home/Library/pnpm/claude", script)
+        case "pnpm 11": try place.add("home/Library/pnpm/bin/claude", script)
+        case "Volta": try place.add("home/.volta/bin/volta-shim"); try place.link("home/.volta/bin/claude", to: "home/.volta/bin/volta-shim")
+        case "mise":
+            try place.add("home/.local/share/mise/installs/claude/2.1.90/claude")
+            try place.add("opt/homebrew/bin/mise"); try place.link("home/.local/share/mise/shims/claude", to: "opt/homebrew/bin/mise")
+        case "mise with npm":
+            try npm("home/.local/share/mise/installs/node/24.1.0")
+            try place.add("opt/homebrew/bin/mise"); try place.link("home/.local/share/mise/shims/claude", to: "opt/homebrew/bin/mise")
+        case "asdf": try npm("home/.asdf/installs/nodejs/24.1.0"); try place.add("home/.asdf/shims/claude", script)
+        case "nodenv": try npm("home/.nodenv/versions/24.1.0"); try place.add("home/.nodenv/shims/claude", script)
+        case "own script": try place.addNative("2.1.90"); try place.add("home/bin/claude", script)
+        default: try place.add("home/.local/share/claude/versions/2.1.90"); try place.add("home/.local/bin/claude", script)
+        }
+        #expect(place.oldest == nil)
+        #expect(place.finder.oldestClaudeCode(used: AgentVersion(2, 1, 90)) == AgentVersion(2, 1, 90))
+        // The one inside the Claude app reads the same settings, so an older one still decides.
+        try place.add("home/Library/Application Support/Claude/claude-code/2.1.80/a/claude")
+        #expect(place.oldest == nil, "nobody knows whether the other one is older still")
+        #expect(place.finder.oldestClaudeCode(used: AgentVersion(2, 1, 90)) == AgentVersion(2, 1, 80))
+    }
+
+    @Test func whereTheVersionShowsNobodyIsAsked() throws {
+        let place = Place(); defer { place.remove() }
+        try place.addNative("2.1.350")
+        #expect(place.finder.oldestClaudeCode(used: AgentVersion(2, 1, 90)) == AgentVersion(2, 1, 350))
+    }
+
+    /// The first prompt tells the version, and the rest of Yawn's entries follow. Taking Yawn out takes this along.
+    @Test func aClaudeCodeThatHidesItsVersionTellsIt() async throws {
+        let place = Place(); defer { place.remove() }
+        try place.add("home/Library/pnpm/claude", "#!/bin/sh")
+        var hooks = try place.installer(nil)
+        let paths = place.paths, finder = place.finder
+        hooks.claudeCode = { finder.oldestClaudeCode(used: HookInstaller.used(paths)) }
+        try hooks.install(for: .claude)
+        #expect(place.events == always.union(["PostToolUse"]))
+
+        let clock = Clock.read(), now = clock.now, installer = hooks
+        func event(_ session: String, _ version: String?) throws {
+            let event = AgentEvent(agent: .claude, session: session, event: "Stop", time: now.time, total: now.total, awake: now.awake, boot: clock.boot, version: version)
+            try FileManager.default.createDirectory(at: paths.events, withIntermediateDirectories: true)
+            try JSONEncoder().encode(event).write(to: paths.events.appending(path: "claude_\(session)_Stop.json"))
+        }
+        func look() async {
+            var monitor = AgentMonitor(paths: paths, pace: .init(idle: 0.02), hooksWork: { _ in true }, processes: { [] })
+            monitor.noteVersion = { installer.note($0) }
+            var updates = monitor.sessions().makeAsyncIterator(); _ = await updates.next()
+        }
+        try event("a", nil); await look()
+        #expect(place.events == always.union(["PostToolUse"]), "an older one that says nothing")
+        try event("b", "2.1.355"); await look()
+        #expect(place.events == all)
+        try event("c", "2.1.334"); await look()
+        #expect(place.events == all.subtracting(["Interrupt"]), "a window from before the update is still open")
+
+        try hooks.uninstall(for: .claude)
+        await look()
+        #expect(!FileManager.default.fileExists(atPath: paths.claudeVersion.path))
+        #expect(!place.settings.contains("yawn-hook"))
+    }
+
+    @Test(arguments: [("claude-code_2-1-355_harness", "2.1.355"), ("claude-code_2-1-355_agent", nil), ("claude-code_2-1-355", nil), ("mine", nil), ("", nil), (nil, nil),
+                      ("claude-code_2-1-355_harness SECRET", nil), ("claude-code_../../1_harness", nil)] as [(String?, String?)])
+    func yawnHookNotesWhatClaudeCodeSaysItIs(said: String?, version: String?) throws {
+        let place = Place(); defer { place.remove() }
+        try place.add("app"); try place.add("yawn/app", place.root.appending(path: "app").path)
+        try place.add("in.json", #"{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"SECRET"}"#)
+        // Left alone by the shell that starts it. If the tests run inside the Claude app, the hook would find that one.
+        let run = Process(), file = place.paths.events.appending(path: "claude_s_UserPromptSubmit.json")
+        run.executableURL = URL(filePath: "/bin/sh")
+        run.arguments = ["-c", #"(sleep 0.3; "$0" claude "$1" < "$2") > /dev/null 2>&1 &"#, HookTests.hook.path, place.paths.events.path, place.root.appending(path: "in.json").path]
+        run.environment = ["PATH": "/usr/bin:/bin"].merging(said.map { ["AI_AGENT": $0] } ?? [:]) { $1 }
+        try run.run(); run.waitUntilExit()
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: file.path) { usleep(10_000) }
+        let text = try String(contentsOf: file, encoding: .utf8), event = try JSONDecoder().decode(AgentEvent.self, from: Data(text.utf8))
+        #expect(event.pid == nil && event.version == version)
+        #expect(!text.contains("SECRET") && !text.contains("mine"))
     }
 
     @Test(arguments: [

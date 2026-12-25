@@ -62,7 +62,7 @@ func startedPath(_ pid: pid_t) -> String {
 }
 
 /// The agent that ran this hook, usually with a shell in between.
-func findAgent() -> (pid: pid_t, started: Double)? {
+func findAgent() -> (pid: pid_t, started: Double, file: String)? {
     var pid = getppid()
     for _ in 0..<6 where pid > 1 {
         var info = proc_bsdinfo(), path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
@@ -72,11 +72,19 @@ func findAgent() -> (pid: pid_t, started: Double)? {
         let file = length > 0 ? String(decoding: path.prefix(length), as: UTF8.self) : startedPath(pid)
         // The same test as ProcessSnapshot.agent(at:).
         if ["/claude", "/claude.exe", "/.claude-wrapped", "/codex", "/.codex-wrapped"].contains(where: file.hasSuffix) || file.contains("/claude/versions/") {
-            return (pid, Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
+            return (pid, Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6, file)
         }
         pid = pid_t(info.pbi_ppid)
     }
     return nil
+}
+
+/// Which version a Claude Code in Terminal is, by its own word: "claude-code_2-1-355_harness". The commands of a chat get another
+/// ending, so an old Claude Code that one of them starts doesn't pass for the new one. Those in apps and editors don't count here.
+func claudeVersion(_ file: String?) -> String? {
+    guard let said = getenv("AI_AGENT").map({ String(cString: $0) }), said.wholeMatch(of: /claude-code_\d{1,6}-\d{1,6}-\d{1,6}_harness/) != nil,
+          !["/Application Support/Claude/", "/extensions/", "/Xcode/"].contains(where: { file?.contains($0) ?? false }) else { return nil }
+    return String(said.split(separator: "_")[1]).replacing("-", with: ".")
 }
 
 /// When a used-up limit of a Claude plan ends. Only the text says it: "You've hit your 5-hour limit · resets 3:45pm (Europe/Berlin)".
@@ -140,7 +148,9 @@ if event == "Notification", hook["notification_type"] as? String == "idle_prompt
 // chat's folder, see `chat` below. Claude Code puts the project's folder in its name.
 var saved: [String: Any] = ["agent": agent, "session": session, "event": event,
                             "time": time, "awake": awake, "total": total, "boot": bootID()]
-if let owner = findAgent() { saved["pid"] = Int(owner.pid); saved["started"] = owner.started }
+let owner = findAgent()
+if let owner { saved["pid"] = Int(owner.pid); saved["started"] = owner.started }
+if agent == "claude" { saved["version"] = claudeVersion(owner?.file) }
 // Subagents share the chat's session. What each of them did last is kept apart until it stops.
 let subagent = clean(hook["agent_id"]), own = event != "SubagentStop" ? subagent.map { "_\($0)" } ?? "" : ""
 saved["by"] = subagent

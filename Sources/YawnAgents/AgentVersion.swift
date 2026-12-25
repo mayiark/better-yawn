@@ -12,6 +12,8 @@ struct AgentVersion: Comparable, Sendable {
         if parts.count != 3 { return nil }
     }
 
+    var text: String { parts.map(String.init).joined(separator: ".") }
+
     static func < (a: Self, b: Self) -> Bool { a.parts.lexicographicallyPrecedes(b.parts) }
 }
 
@@ -20,14 +22,17 @@ extension AgentFinder {
     private static let editors = ["~/.vscode", "~/.vscode-insiders", "~/.vscode-oss", "~/.cursor", "~/.windsurf"]
 
     /// The oldest Claude Code here, as they all read the same settings: in Terminal, inside the Claude app and in editors.
-    /// Nil if there is none or one doesn't tell its version. Only looks at files, like the rest of this.
-    func oldestClaudeCode() -> AgentVersion? {
+    /// Only looks at files, like the rest of this. Some don't show the version: scripts that people write themselves, and what pnpm,
+    /// Volta, mise and asdf put in the program's place. Then it is the one that was `used` in Terminal, or nil if that isn't known.
+    func oldestClaudeCode(used: AgentVersion? = nil) -> AgentVersion? {
         let commands = Set(folders().map { $0.appending(path: "claude") }.filter(isProgram).map { $0.resolvingSymlinksInPath() }).map(version(of:))
         // The app downloads its own, one folder for each version.
         let inApp = expand("~/Library/Application Support/Claude/claude-code/*").compactMap { AgentVersion($0.lastPathComponent) }
         // An editor leaves the last version of an extension there for a while.
         let inEditors = Self.editors.compactMap { expand("\($0)/extensions/*").compactMap { Self.named($0.lastPathComponent) }.max() }
-        return commands.contains(nil) ? nil : (commands.compactMap { $0 } + inApp + inEditors).min()
+        let known = commands.compactMap { $0 } + inApp + inEditors
+        if commands.contains(nil) || known.isEmpty { return used.flatMap { (known + [$0]).min() } }
+        return known.min()
     }
 
     private func version(of program: URL) -> AgentVersion? {

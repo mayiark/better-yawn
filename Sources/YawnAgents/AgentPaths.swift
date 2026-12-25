@@ -41,6 +41,9 @@ public struct AgentPaths: Sendable, Equatable {
     /// Whether an agent's events arrive: "yes" once one did, "no" if it works without any.
     func heard(_ agent: AgentKind) -> URL { yawn.appending(path: "heard-\(agent.rawValue)") }
 
+    /// The version of the Claude Code that was last used in Terminal, by its own word.
+    var claudeVersion: URL { yawn.appending(path: "claude-version") }
+
     func noteApp(_ program: URL) {
         try? FileManager.default.createDirectory(at: yawn, withIntermediateDirectories: true)
         try? Data(program.path.utf8).write(to: app, options: .atomic)

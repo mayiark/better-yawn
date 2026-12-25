@@ -106,6 +106,7 @@ public struct HookInstaller: HookInstalling {
             guard let codex = find() else { throw HookError.agentMissing(.codex) }
             try CodexPlugin.run(codex, arguments, home: paths.codex)
         }
+        claudeCode = { AgentFinder().oldestClaudeCode(used: Self.used(paths)) }
         codexVersion = { find().flatMap(CodexPlugin.version) }
         codexUpdated = { AgentFinder().codexUpdated() }
     }
@@ -268,6 +269,17 @@ public struct HookInstaller: HookInstalling {
     /// Call now and then: Claude Code may have been updated and know more, or an older one may have been added.
     public func followClaudeCode() { lock.withLock { ([self] + others).forEach { $0.followHere() } } }
 
+    /// Call now and then with what a Claude Code in Terminal says about itself.
+    func note(_ version: AgentVersion) {
+        lock.withLock {
+            guard Self.used(paths) != version, ([self] + others).contains(where: \.isKnown),
+                  (try? write(Data(version.text.utf8), to: paths.claudeVersion, mode: 0o600)) != nil else { return }
+            followClaudeCode()
+        }
+    }
+
+    static func used(_ paths: AgentPaths) -> AgentVersion? { (try? String(contentsOf: paths.claudeVersion, encoding: .utf8)).flatMap { AgentVersion($0) } }
+
     private func followHere() {
         guard let record = record(.claude), !same(record.entries, claudeEntries(claudeCode())),
               let text = try? read(.claude), same(ours(in: text, .claude).map(\.entry), record.entries) else { return }
@@ -282,7 +294,7 @@ public struct HookInstaller: HookInstalling {
             // If one can't be changed, the others still can. Their records stay then, or `connectNew` would take them for new.
             let all = [self] + setups.filter(\.isKnown) + others.filter(\.hasEntries)
             for result in all.map({ one in Result { try one.removeHere() } }) { try result.get() }
-            for file in records { try? FileManager.default.removeItem(at: file) }
+            for file in records + [paths.claudeVersion] { try? FileManager.default.removeItem(at: file) }
         }
     }
 
