@@ -38,6 +38,8 @@ import YawnCore
         var search = Duration.seconds(3)
         /// How often to try with one that just turned up. A big app may still be on its way to the Applications folder.
         var tries = 6
+        /// Connecting usually takes a moment. Codex may hang, and after this the user can go on without it.
+        var patience = Duration.seconds(5)
         /// Someone who closed the window in Shortcuts, ChatGPT or Terminal can open it again after this.
         var reopen = Duration.seconds(10)
         /// Without a press after this, the button that sends Wake Mac again gets bigger.
@@ -557,6 +559,7 @@ import YawnCore
         case .agents:
             if agents.isEmpty { return search() }
             connect()
+            waitForAgents()
         case .phone:
             if phonePart == .again, newKey != .wanted { return }
             if isPhoneAgain { controller.setUpPhoneAgain(newKey: newKey == .wanted) }
@@ -583,12 +586,23 @@ import YawnCore
         }
     }
 
+    private func waitForAgents() {
+        isSlow = false
+        listening?.cancel()
+        listening = Task { [weak self, pace] in
+            try? await Task.sleep(for: pace.patience)
+            guard let self, !Task.isCancelled, page == .agents, !movesOn else { return }
+            isSlow = true
+        }
+    }
+
     /// Setup continues by itself once an agent is installed.
     private func search() {
         searches = true
         work.append(Task { [weak self, pace, controller, wanted] in
             var tries = 0
             while !Task.isCancelled, tries < pace.tries, self?.wanted.contains(where: { self?.isLeft($0) == true }) == true {
+                self?.waitForAgents()
                 for step in wanted where self?.isLeft(step) == true { await controller.run(step) }
                 if self?.agents.isEmpty == false { tries += 1 }
                 try? await Task.sleep(for: pace.search)

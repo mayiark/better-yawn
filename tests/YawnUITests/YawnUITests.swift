@@ -212,6 +212,25 @@ import YawnCore
         #expect(!fake.ran.contains(.keepAwake))
     }
 
+    /// Codex may hang when Yawn runs it, and then this page has nothing else to press.
+    @Test func anAgentThatHangsCanWait() async throws {
+        let fake = fake()
+        fake.steps = [.keepAwake: .done, .claude: .done, .codex: .waiting, .phone: .notNeeded]
+        fake.delay = .seconds(60)
+        var pace = quick
+        pace.patience = .milliseconds(30)
+        let flow = SetupFlow(controller: fake, pace: pace)
+        func offers() -> Bool { Accessible.elements(SetupView(flow: flow, settled: true) {}).contains { $0.label == "Not now" } }
+        #expect(!offers())
+        flow.start()
+        try await wait("tries") { fake.steps[.codex] == .working }
+        try await wait("offers a way out") { offers() }
+        flow.skip()
+        #expect(flow.page == .finish && !flow.isSlow)
+        #expect(fake.needsSetup, "nobody has asked the user about Codex yet")
+        flow.close()
+    }
+
     @Test func goesOnOnceAnAgentIsInstalled() async throws {
         let fake = fake()
         fake.steps = [.keepAwake: .done, .claude: .notNeeded, .codex: .notNeeded, .phone: .notNeeded]

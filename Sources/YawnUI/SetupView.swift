@@ -189,8 +189,11 @@ struct SetupView: View {
                     }
                 } else if flow.agentsAreDone {
                     text(hasClaude && hasCodex ? "It can now tell when they’re working." : "It can now tell when \(flow.agents[0].agent.name) is working.")
+                } else if flow.isSlow {
+                    buttons(onlyQuiet: true) { notNow }.transition(.opacity)
                 }
             }
+            .animation(still ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: flow.isSlow)
         }
     }
 
