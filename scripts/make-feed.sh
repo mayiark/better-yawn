@@ -1,6 +1,7 @@
 #!/bin/bash
-# Writes the signed feed that tells every Yawn about a new version. Used by sign-update.sh and the update test. By hand
-# only for the one release that brings a new key: Yawn only takes that if the old key signed it.
+# Writes the signed feed that tells every installed Yawn about a new version. sign-update.sh and the update test use it.
+# Run it by hand only for a release that brings a new key, because installed copies only accept that one if the old key
+# signed it.
 #   scripts/make-feed.sh <zip> <address of the zip> <feed to write> <how sign_update finds the key...>
 set -euo pipefail
 

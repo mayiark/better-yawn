@@ -60,7 +60,8 @@ iconutil -c iconset "$contents/Resources/Yawn.icns" -o "$work/icon.iconset" 2>/d
 # Not 10: macOS 26 and newer would put a grey frame around the icon if it had the plain 16 and 32 pixel sizes.
 same "icon sizes" "$(find "$work/icon.iconset" -name '*.png' 2>/dev/null | wc -l | tr -d ' ')" 8
 
-# Yawn puts the user's own key in there. It must only have the words that stand for it, and nobody's key.
+# Yawn later fills in the server's address and the user's own key here. In the app itself, the shortcut may only have
+# the placeholders for them.
 shortcut="$contents/Resources/Wake Mac.xml"
 plutil -lint -s "$shortcut" >/dev/null 2>&1 && grep -q WFWorkflowActions "$shortcut" && good "Wake Mac is well formed" || bad "Wake Mac isn't well formed"
 missing=
@@ -139,7 +140,7 @@ for name in Yawn YawnHook YawnHelper; do
     if [ $name = Yawn ]; then same "where else $name looks for code" "$search" @executable_path/../Frameworks
     else [ -z "$search" ] && good "$name looks nowhere else for code" || bad "$name searches $search"; fi
     if [ -n "$sdk14" ]; then
-        # Every piece of macOS it can't start without must be listed in Apple's macOS 14 SDK.
+        # Every macOS function and class that the program can't start without must be listed in Apple's macOS 14 SDK.
         missing=$(perl -e '
             my ($sdk, $binary) = @ARGV; my %need;
             open my $in, "-|", "/usr/bin/dyld_info", "-imports", $binary or die "dyld_info: $!";
@@ -195,7 +196,7 @@ me=$(id -un)
     for name in "$(id -F)" "$(scutil --get ComputerName 2>/dev/null)" "$(scutil --get LocalHostName 2>/dev/null)" "$(hostname -s)"; do
         [ ${#name} -ge 5 ] && ! grep -qixF -- "$me" <<<"$name" && echo "$name"
     done
-    # The name and email that commits would use, read straight from the settings files.
+    # The name and email address from the Git settings, which commits would show.
     sed -nE 's/^[[:space:]]*(name|email)[[:space:]]*=[[:space:]]*"?([^"]*)"?[[:space:]]*$/\2/p' \
         "$HOME/.gitconfig" "$HOME/.config/git/config" "$scripts/../.git/config" 2>/dev/null | awk 'length > 4'
     tr ',' '\n' <<<"${PRIVATE_WORDS:-}"
@@ -204,7 +205,7 @@ email='[[:alnum:]._%+-]+@[[:alnum:]-]+(\.[[:alnum:]-]+)*\.[[:alpha:]]{2,}'
 leaks=0
 while IFS= read -r -d '' file; do
     short=${file#"$app"/}
-    # The second look drops zero bytes, to catch 16-bit text.
+    # The second pass removes zero bytes, so that UTF-16 text is found too.
     for text in "$file" "$work/narrow"; do
         [ "$text" = "$file" ] || LC_ALL=C tr -d '\0' < "$file" > "$text"
         hit=$(LC_ALL=C grep -aoiF -f "$work/words" "$text" | first)

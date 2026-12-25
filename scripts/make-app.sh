@@ -17,12 +17,12 @@ fail() { echo "make-app: $*" >&2; exit 1; }
 [ "$(uname -m)" = arm64 ] || fail "needs an Apple Silicon Mac"
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION in app.conf must look like 1.2.3"
 
-# Without debug info, because it would make the result depend on the name of this folder.
-# Swift has nothing to download. Without the two --disable switches it might still ask for the keychain.
+# Debug info is left out, because it would make the result depend on the name of this folder. The two --disable switches
+# keep Swift from asking for the keychain. It has nothing to download, but might still ask.
 export YAWN_UPDATES=1
 build=(swift build --disable-keychain --disable-netrc --package-path "$root" --scratch-path "$out/swift" -c release --arch arm64 -debug-info-format none)
 built=$("${build[@]}" --show-bin-path)
-# What is signed goes last, after any more options.
+# Arguments: the identifier, any more options, and last the file to sign.
 sign() { codesign --force --sign "$sign_as" --options runtime --timestamp=none --identifier "$@"; }
 
 rm -rf "$app" "$out/Yawn.iconset"
@@ -36,7 +36,7 @@ add() {
     "${build[@]}" --product "$name" "$@"
     cp "$built/$name" "$binary"
     strip -S -x "$binary"
-    # Swift is part of macOS 14, so nothing should ever be looked for inside Xcode.
+    # Swift's libraries are part of macOS 14, so the program must not look for them inside Xcode.
     otool -l "$binary" | awk '/LC_RPATH/ {r = 1} r && $1 == "path" {print $2; r = 0}' | while read -r path; do
         case $path in /usr/lib/swift) ;; *) install_name_tool -delete_rpath "$path" "$binary" 2>/dev/null ;; esac
     done
@@ -65,7 +65,7 @@ xattr -cr "$sparkle"
 sign org.sparkle-project.Sparkle "$sparkle"
 cp "$root/.build/sparkle/LICENSE" "$app/Contents/Resources/Sparkle-license.txt"
 
-# Wake Mac as text, with other words where the user's own key goes.
+# The Wake Mac shortcut as text. Placeholders stand where Yawn fills in the server and the user's own key.
 python3 -I "$root/iphone/make-shortcuts.py" --template "$app/Contents/Resources/Wake Mac.xml"
 
 swift "$scripts/render-icon.swift" "$out/Yawn.iconset"

@@ -5,9 +5,11 @@
 # or the GitHub account is taken over. GitHub can confirm that a file is unchanged since its release was published:
 #   gh release verify-asset <tag> <file> --repo starlit-sh/yawn
 #
-# It never uses sudo and never removes macOS's own download marks. Files fetched by curl don't get one.
+# This script never uses sudo. It also never removes the quarantine mark that macOS puts on downloads: a file fetched by
+# curl doesn't get one.
 
-# Everything is inside functions that only run from the last line, so half a script does nothing.
+# Everything is in functions that only run from the last line, so a script that was cut off while downloading does
+# nothing.
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 version=@VERSION@
@@ -21,7 +23,7 @@ work= stage= old_moved= closed=
 say() { printf '%s\n' "$*"; }
 stop() { printf '\nYawn was not installed. %s\n' "$*" >&2; exit 1; }
 
-# Runs however the script ends. If the new copy didn't make it, the old one goes back.
+# Runs whenever the script ends. If the new copy isn't in place, this puts the old one back.
 clean_up() {
     trap '' INT TERM HUP
     if [ -n "$old_moved" ] && [ ! -e "$app" ]; then mv "$stage/old.app" "$app" && say "Your old copy is back in place."; fi
@@ -60,7 +62,8 @@ download() {
     ditto -x -k "$zip" "$work/new" || stop "The download couldn't be unpacked."
 }
 
-# Only this user's Yawn, wherever it was opened from, and nothing else that happens to have the same name.
+# Finds the programs of this user's running Yawn, wherever it was opened from, but no other programs with the same
+# names.
 running() {   # names of programs inside Yawn.app
     local name pid
     for name in "$@"; do
@@ -84,7 +87,8 @@ quit_old() {
     stop "Yawn is still open. Quit it from its menu and try again."
 }
 
-# A version that Yawn downloaded by itself goes in when Yawn quits. It must not land on top of this one.
+# If Yawn has already downloaded an update by itself, that gets installed when Yawn quits. Wait until it is done, or it
+# could replace the version from this script.
 wait_for_update() {
     local tries
     for tries in {1..150}; do

@@ -14,7 +14,7 @@ failures=0
 fresh() { rm -rf "$lab/Yawn.app"; ditto "$1" "$app"; }
 sign() { codesign --force --sign - --options "$1" --identifier "$2" "${@:3}" 2>/dev/null; }
 seal() { sign runtime "$BUNDLE_ID" --entitlements "$scripts/yawn.entitlements" "$app"; }
-# The rest of the app stays valid, so the helper check must be the only one that fails.
+# check-app.sh must complain about exactly what the test broke, and about nothing else.
 expect() {   # what was done, the only complaint allowed
     local complaints; complaints=$("$scripts/check-app.sh" ${mode---test} "$app" | grep FAIL | sed 's/^ *FAIL *//')
     if [ "$complaints" = "$2" ]; then echo "  ok    $1"; else echo "  FAIL  $1, but it said: ${complaints:-nothing}"; failures=$((failures + 1)); fi
@@ -49,7 +49,8 @@ fresh "$1"; perl -pi -e 's/yawn-key-x{55}/"0123456789abcdef" x 4/ge' "$app/Conte
 expect "a Wake Mac with somebody's key is noticed" "Wake Mac has no place for yawn-key-$(printf 'x%.0s' {1..55})
 Wake Mac holds a key or an address"
 
-# Sparkle can replace Yawn, so only its exact file may go in, whatever the server sends or lies there already.
+# Sparkle can replace the whole app. So get-sparkle.sh must only accept the exact file, no matter what the server sends
+# or what is already in the folder.
 mkdir -p "$lab/get/scripts" "$lab/get/.build" "$lab/stubs"
 cp "$scripts/get-sparkle.sh" "$lab/get/scripts/"
 (cd "$lab" && echo evil > wrong && zip -q wrong.zip wrong)
@@ -59,7 +60,7 @@ if PATH=$lab/stubs:$PATH "$lab/get/scripts/get-sparkle.sh" 2>/dev/null || [ -n "
     echo "  FAIL  a Sparkle that isn't Sparkle's was taken"; failures=$((failures + 1))
 else echo "  ok    a Sparkle that isn't Sparkle's is refused"; fi
 
-# From here on as a release.
+# From here on, the app is checked like a release, without --test.
 mode=
 key=; [ -n "$UPDATE_KEY" ] || key="no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"$'\n'
 phone="so nobody could wake a Mac from an iPhone"

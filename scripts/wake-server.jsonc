@@ -1,7 +1,8 @@
 {
-  // The server for everybody, with the code from relay/. Not in there, because "Deploy to Cloudflare" copies that folder for
-  // people who want a server of their own. From relay/: `npx wrangler deploy --config ../scripts/wake-server.jsonc`.
-  // Afterwards `node check.mjs https://wake.getyawn.dev` shows whether it works.
+  // The settings of Yawn's public server, which runs the code in relay/. They aren't in that folder, because "Deploy to
+  // Cloudflare" copies all of it for people who want their own server.
+  // To deploy, run `npx wrangler deploy --config ../scripts/wake-server.jsonc` in relay/.
+  // Then `node check.mjs https://wake.getyawn.dev` shows whether the server works.
   "name": "yawn-relay-public",
   "main": "../relay/src/worker.js",
   "compatibility_date": "2026-12-01",
@@ -10,7 +11,7 @@
   "preview_urls": false,
   // The server keeps no request logs. Cloudflare still keeps samples of what comes to the domain, see docs/relay-protocol.md.
   "observability": { "enabled": false },
-  // It ignores TEST_MODE.
+  // PUBLIC makes the server ignore TEST_MODE.
   "vars": { "PUBLIC": "1" },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MacObject"] }],
   "durable_objects": { "bindings": [{ "name": "MAC", "class_name": "MacObject" }] },

@@ -14,7 +14,8 @@ trap 'rm -rf "$work"' EXIT
 stop() { echo "Stopped, nothing was uploaded: $*" >&2; exit 1; }
 trap 'stop "see above."' ERR
 
-# The backup of the secret key, by its name or by what is in it. Git's own files and downloaded packages are left out.
+# Looks for a backup of the secret key in this folder, by file name and by content. Git's own files and downloaded
+# packages are skipped.
 found=$(cd "$root" && find . \( -name .git -o -name .build -o -name node_modules \) -prune -o -type f \( -name '*update-key*' \
     -o -size -2 -exec grep -qxE '[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{128}' {} \; \) -print | head -1)
 [ -z "$found" ] || stop "$found looks like the secret key. Move it out of this folder, and never commit it."
@@ -27,7 +28,7 @@ echo "1. Getting the draft of $tag"
 gh release download "$tag" --repo "$repo" --pattern "$zip" --pattern "$zip.sha256" --pattern install.sh --dir "$work"
 
 echo "2. Checking that GitHub built both from $tag as it is on this Mac"
-# Anyone with the GitHub account could move the tag to other code, or have a machine of their own do the build.
+# Someone who got into the GitHub account could move the tag to other code, or do the build on a machine of their own.
 commit=$(git -C "$root" rev-parse --verify --quiet "$tag^{commit}") || stop "there is no tag $tag on this Mac."
 for file in "$zip" install.sh; do
     gh attestation verify "$work/$file" --repo "$repo" --source-ref "refs/tags/$tag" --source-digest "$commit" \
@@ -36,24 +37,27 @@ done
 "$root/scripts/check-app.sh" "$work/$zip" > "$work/report" || { grep FAIL "$work/report"; stop "the app isn't right."; }
 # GitHub's Macs don't have this SDK, so this is the only place where a function macOS 14 lacks would be noticed.
 ! grep -q "no macOS 14 SDK here" "$work/report" || stop "this Mac has no macOS 14 SDK, so nobody checked that Yawn still opens on macOS 14."
-# People run this one in Terminal, so it has to be the tag's script, filled in for exactly this zip. As in make-release.sh.
+# People run install.sh in Terminal, so it must be the script from the tag, with this version and this zip's checksum
+# filled in like in make-release.sh.
 git -C "$root" show "$tag:scripts/install.sh" | sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(shasum -a 256 < "$work/$zip" | cut -d ' ' -f 1)/" \
     | cmp -s - "$work/install.sh" || stop "install.sh in the draft isn't the one that belongs to this zip."
 
 echo "3. Comparing it with the last release"
 last=$(gh release list --repo "$repo" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')
 earlier=$(git -C "$root" tag --list 'v*' --sort=-version:refname | grep -vxF "$tag" || true)
-# A release that was taken back is gone from GitHub, but the Macs that got it are still out there. Its tag stays on this Mac.
+# GitHub shows no release if the only one was deleted, but some Macs still have that version. Then its tag on this Mac
+# is used.
 [ -n "$last" ] || last=$(head -1 <<<"$earlier")
 if [ -n "$last" ]; then
-    # Every Yawn out there only takes updates that its own key signed and that are for its own app. With another key here,
-    # none of them would ever update again, and nothing would say so.
+    # An installed Yawn only accepts updates that are signed with its own key and made for its own bundle ID. If either
+    # is different here, no installed Yawn would ever update again, and nobody would see an error.
     was() { git -C "$root" show "$last:scripts/app.conf" | sed -n "s/^$1=//p"; }
     for name in UPDATE_KEY BUNDLE_ID; do
         [ "$(was $name)" = "${!name}" ] || stop "$name in app.conf isn't the one of $last, so no installed Yawn would take this update. A new key has to come in an update signed with the old one, see make-feed.sh."
     done
 fi
-# Yawn only replaces the installed helper if the new one has a higher version. So this looks at each version there ever was.
+# Yawn only replaces the installed helper if the new one has a higher version. So this compares the helper with the one
+# in every earlier version of Yawn.
 helper() { git -C "$root" show "$1:Sources/YawnHelper/Wire.swift" | sed -n 's/.*static let version: UInt64 = //p'; }
 new=$(helper "$tag")
 for one in $earlier; do

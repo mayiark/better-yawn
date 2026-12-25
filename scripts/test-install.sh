@@ -37,7 +37,7 @@ zip=Yawn-$VERSION.zip
 (cd "$lab/build" && zip -q -r -X "$lab/files/$zip" Yawn.app)
 sum=$(shasum -a 256 < "$lab/files/$zip" | cut -d ' ' -f 1)
 
-# The server gives out one file, in the way named by the `how` file.
+# The server sends the zip in the way that the `how` file says: complete, cut off, changed, and so on.
 python3 -I - "$lab" "$zip" <<'PY' &
 import http.server, pathlib, sys, time
 lab, name = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -60,7 +60,7 @@ server=$!
 disown
 until [ -s "$lab/port" ]; do sleep 0.1; done
 
-# `open` only writes down what it was asked for.
+# A stand-in for `open` that opens nothing and only writes down what it was asked for.
 printf '#!/bin/bash\necho "$*" >> "%s/opened"\n' "$lab" > "$lab/stubs/open"; chmod +x "$lab/stubs/open"
 
 # The real script, pointed at the pretend places. It only sees pretend Yawns, so a real one that's open is left alone.
@@ -143,7 +143,8 @@ expect "keeps the old copy" old_kept
 expect "isn't forced" kill -0 $sleeper
 kill -9 $sleeper
 
-# Yawn's own update waits inside the old copy until Yawn has quit, and then takes a moment to put its version there.
+# A stand-in for the update that Yawn installs by itself: it waits until Yawn has quit, and then takes a moment to
+# replace the app.
 echo '#include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
