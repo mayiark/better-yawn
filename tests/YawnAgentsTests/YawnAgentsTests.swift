@@ -411,6 +411,24 @@ extension SessionTracker {
         #expect(sessions.map { $0.question != nil } == [true])
     }
 
+    /// Yawn deletes a chat's events an hour after `/clear`, or after a day without news. The command and Claude Code still run.
+    @Test(arguments: ["SessionEnd", "Stop"], [(true, false), (true, true), (false, false)])
+    func aForgottenCommandDoesNotCountAgainWithoutItsEvents(last: String, _ how: (isHooked: Bool, isDetached: Bool)) {
+        var tracker = SessionTracker(), step = event("PostToolBatch", 4), end = event("SessionEnd", 0)
+        step.left = [[start.awake - 20, start.awake + 1]]; end.byHand = true
+        let events = [step, event("Stop", 1, shells: how.isDetached ? 0 : 1)] + (last == "SessionEnd" ? [end] : [])
+        func look(_ events: [AgentEvent], from: Double, for seconds: Double, cpu: Double = 0.03) -> Decision {
+            let sessions = tracker.watch(events, from: from, for: seconds, hooked: how.isHooked ? [.claude] : []) {
+                [process(.claude, commands: [command(started: start.awake - 5, cpu: $0 * cpu, output: 5, steps: 5, isDetached: how.isDetached)])]
+            }
+            return decision(sessions, after: from + seconds)
+        }
+        #expect(look(events, from: 0, for: 3500) == .hold(.agentsWorking))
+        #expect((look(events, from: 3502, for: 500) == .hold(.agentsWorking)) == !how.isHooked)
+        #expect((look([], from: 4004, for: 3000) == .hold(.agentsWorking)) == !how.isHooked, "without hooks nobody knows whether it is forgotten")
+        #expect(look([], from: 7006, for: 600, cpu: 0.5) == .hold(.agentsWorking), "it works again")
+    }
+
     /// Neither what it takes of the processor nor that it reads and writes nothing ends that sooner. The second is a subagent whose chat is done.
     @Test(arguments: AgentKind.allCases, [false, true]) func aCommandThatAnAgentWaitsForKeepsItsHours(agent: AgentKind, bySubagent: Bool) {
         var step = event("PostToolBatch", 0, agent); step.by = "one"

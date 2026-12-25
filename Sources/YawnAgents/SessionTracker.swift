@@ -240,7 +240,7 @@ struct SessionTracker {
             // from before Yawn was connected still counts, because its chat may send no events.
             let told = processes.contains { $0.agent == agent && $0.role == .server && covered.contains($0.pid) }
             let drawing = unknown.filter { told && $0.role == .window && $0.started > expected[agent] ?? .infinity }.map(\.pid)
-            if let guess = guess(agent, unknown, drawing: Set(drawing), clock) { sessions.append(guess) }
+            if let guess = guess(agent, unknown, isHooked: hooked.contains(agent), drawing: Set(drawing), clock) { sessions.append(guess) }
             lookForSilentWork(agent, unknown.filter { one in one.role != .hand && !processes.contains { $0.pid == one.parent } })
         }
         return (sessions + finished).sorted { $0.id < $1.id }
@@ -439,9 +439,15 @@ struct SessionTracker {
     }
 
     /// Without events: working while a command runs or the agent has been busy for 3 minutes, then waiting.
-    private mutating func guess(_ agent: AgentKind, _ processes: [AgentProcess], drawing: Set<pid_t>, _ clock: Clock) -> AgentSession? {
+    private mutating func guess(_ agent: AgentKind, _ processes: [AgentProcess], isHooked: Bool, drawing: Set<pid_t>, _ clock: Clock) -> AgentSession? {
         guard !processes.isEmpty else { lastBusy[agent] = nil; return nil }
-        let commands = processes.reduce(0) { $0 + worthwhile($1, silent: .infinity, unfinishedSince: nil, shared: false).count }
+        let commands = processes.reduce(0) { count, process in
+            // The events of a chat that was quiet for a day, or closed for an hour, are deleted while its process may still run.
+            // It did send events, so a forgotten command must not start to count again.
+            let heard = isHooked ? latest[process.started] : nil
+            let silent = heard.map { clock.now.awake - $0.awake } ?? .infinity
+            return count + worthwhile(process, silent: silent, unfinishedSince: nil, shared: false).count
+        }
         let busy = processes.contains { one in
             guard !drawing.contains(one.pid), let above = loads[Limit(pid: one.pid, share: busyAgent)]?.above else { return false }
             isUnsure = true
