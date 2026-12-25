@@ -2543,6 +2543,22 @@ private extension World {
         }
     }
 
+    /// On the charger a planned wake turns the screen on for half a minute, also under the closed lid. Nobody is at the Mac then.
+    @Test func theScreenUnderTheClosedLidIsNobodyAtTheMac() async throws {
+        let w = await asleep()
+        w.blocker.calls = []
+        w.clock.nap(try #require(w.blocker.wake).timeIntervalSince(w.clock.now) + 1)
+        w.change { $0.screenOnSince = w.clock.now }
+        await w.settle()
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.blocker.calls.first == .block)
+        await w.wait(61)
+        await w.loop(state: .working)
+        await w.wait(60)
+        await w.loop()
+        await w.wait(310)
+        #expect(w.yawn.status.decision == .allowSleep(.agentsDone) && w.blocker.count(.sleep) == 1)
+    }
+
     /// macOS wakes a sleeping Mac by itself now and then, for less than a minute. Nothing else tells Yawn of it.
     @Test func aShortWakeOfMacOSJustBeforeARunDoesNotLoseIt() async {
         let w = await World()
