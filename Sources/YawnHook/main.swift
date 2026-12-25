@@ -83,7 +83,7 @@ func findAgent() -> (pid: pid_t, started: Double)? {
 /// Whole minutes, up to one too early. With a date before the time it is more than a day away, and Claude Code doesn't wait for that.
 func limitEnds(_ text: Any?, now: Date) -> Date? {
     guard let text = text as? String,
-          let found = text.range(of: #"limit · resets \d{1,2}(:\d\d)?[ap]m \([\w+/-]+\)"#, options: .regularExpression) else { return nil }
+          let found = text.range(of: #"limit · resets [0-9]{1,2}(:[0-9]{2})?[ap]m \([\w+/-]+\)"#, options: .regularExpression) else { return nil }
     let parts = text[found].dropFirst("limit · resets ".count).split(separator: " "), time = parts[0].dropLast(2).split(separator: ":").compactMap { Int($0) }
     guard let zone = TimeZone(identifier: String(parts[1].dropFirst().dropLast())), (1...12).contains(time[0]) else { return nil }
     var calendar = Calendar(identifier: .gregorian)

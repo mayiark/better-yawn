@@ -661,6 +661,8 @@ extension SessionTracker {
         #expect(try end("You've hit your 5-hour limit · \(later)", error: "server_error") == nil)
         for odd in ["API Error: Rate limit reached", "", "You've hit your 5-hour limit", "limit · resets 3pm", "limit · resets 13pm (UTC)", "limit · resets 0am (UTC)", "limit · resets 3pm (Nowhere/Else)",
                     "limit · resets 15:00 (UTC)"] { #expect(try end(odd) == nil, "\(odd)") }
+        // Digits of other scripts are digits too, but no numbers to Swift.
+        for odd in ["٣pm", "12:٣٠pm", "3:99pm"] { #expect(try end("limit · resets \(odd) (UTC)") == nil, "\(odd)") }
         try fire(box, #"{"session_id":"t","hook_event_name":"StopFailure","error":"rate_limit","agent_id":"x","last_assistant_message":"You've hit your 5-hour limit · \#(later)"}"#)
         let bySubagent = try saved(box, "claude_t_StopFailure_x")
         #expect(bySubagent?["limitEnds"] as? Double == minute + 7200, "the agents of a workflow wait too")
