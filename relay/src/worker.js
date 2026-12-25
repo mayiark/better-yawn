@@ -70,13 +70,15 @@ export default {
     if (request.method === "GET" && url.pathname === "/") return new Response(env.PUBLIC ? "Yawn relay\n" : OWN);
     const route = `${request.method} ${url.pathname}`;
     if (!ROUTES.includes(route) && !(testMode(env) && TEST_ROUTES.includes(route))) return json(404, { ok: false, error: "not_found" });
+    // Checked before the limits. Any web page can make a browser send requests without a pass, and they would use up
+    // the limit of its internet address.
+    const id = await macId(request.headers.get("Authorization"));
+    if (!id) return json(401, { ok: false, error: "unauthorized" });
     const tooMany = async (limiter, key) => !(await limiter.limit({ key })).success;
     // The address is only used for this limit. Yawn never stores or logs it.
     const perAddress = url.pathname === "/send" ? env.PRESSES_PER_ADDRESS : env.PER_ADDRESS;
     const address = request.headers.get("CF-Connecting-IP"), network = networkKey(address);
     if (await tooMany(perAddress, limitKey(address)) || network && await tooMany(env.PER_NETWORK, network)) return json(429, { ok: false, error: "rate_limited" });
-    const id = await macId(request.headers.get("Authorization"));
-    if (!id) return json(401, { ok: false, error: "unauthorized" });
     if (await tooMany(env.PER_MAC, id)) return json(429, { ok: false, error: "rate_limited" });
     const region = url.searchParams.get("region") || "";
     const lane = url.searchParams.get("lane") || "main";

@@ -388,6 +388,13 @@ test("one Mac's limit leaves the others in the office alone, and one address can
   const others = await allowed(60, (i) => 100 + i);
   assert.ok(others >= 20 && others <= 120, `${others} more for the address`);
 });
+// Any web page can make a browser send requests here, but not with a pass.
+test("requests without a pass don't use up the address's presses", async () => {
+  const { url } = await start("public");
+  const send = async (headers) => (await fetch(new URL("/send", url), { method: "POST", headers, body: "{}" })).status;
+  for (let i = 0; i < 130; i++) assert.equal(await send({ Origin: "https://example.com" }), 401);
+  assert.equal(await send({ authorization: pass(1) }), 400);
+});
 test("a body that is too big, an unknown place and an odd name are refused", async () => {
   const send = async (path, body) => (await fetch(new URL(path, url), { method: "POST", headers: { authorization: pass(++count) }, body })).status;
   assert.equal(await send("/send", "x".repeat(32_768)), 400);

@@ -83,7 +83,7 @@ Failure: `{"ok":false,"error":"<code>","t":{...}}`, where `t` can be missing. Th
 - `too_big` (413): over 32 KB. A message over 1 KB is a `bad_request`.
 - `unavailable` (503): the object didn't answer, try again later
 
-Before a request reaches a Mac's object, the relay also refuses more than 60 wake requests and 60 other requests a minute from one internet address (an IPv6 /64 counts as one), more than 600 requests from one IPv6 /48, and more than 30 with one pass, new connections included. All of these answer `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
+Before a request reaches a Mac's object, the relay refuses it if it has no pass. Such a request doesn't count towards any limit, because any web page can make a browser send one. The relay also refuses more than 60 wake requests and 60 other requests a minute from one internet address (an IPv6 /64 counts as one), more than 600 requests from one IPv6 /48, and more than 30 with one pass, new connections included. All of these answer `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
 
 ### Told once
 
