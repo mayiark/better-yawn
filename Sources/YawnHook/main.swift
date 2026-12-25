@@ -211,7 +211,8 @@ if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure
     let one = latest("UserPromptSubmit", "Stop", "StopFailure", "Interrupt"), tool = latest("PostToolBatch")
     let left = tool?["awake"] as? Double ?? 0 > one?["awake"] as? Double ?? 0 ? 0 : one?["ahead"] as? Int ?? 0
     if event != "UserPromptSubmit" { saved["ahead"] = max(0, left - 1); saved["begins"] = left > 0 ? true : nil }
-    else if [before("UserPromptSubmit"), tool].contains(where: { $0?["turn"] as? String == turn }) { saved["ahead"] = left + 1 }
+    // Nothing told the id of a turn that began without an event. A message that comes before its end was written meanwhile too.
+    else if one?["begins"] as? Bool == true || [before("UserPromptSubmit"), tool].contains(where: { $0?["turn"] as? String == turn }) { saved["ahead"] = left + 1 }
 }
 // The news that a subagent or a command is done starts a turn. At a used-up limit that one is refused at once, and no event says
 // that it ended. If it isn't refused, `PostToolBatch` still tells that Claude works.

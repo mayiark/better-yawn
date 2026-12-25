@@ -1291,7 +1291,11 @@ extension SessionTracker {
         #expect(try look() == .waitingForUser, "read with what the tool said")
         try send(("UserPromptSubmit", 6), ("PostToolBatch", 6), ("UserPromptSubmit", 6), (event, 6))
         #expect(try look() == .working)
-        try send(("UserPromptSubmit", 8), (event, 8))
+        try send((event, 7), ("UserPromptSubmit", 8), (event, 8))
+        #expect(try look() == .waitingForUser)
+        try send(("UserPromptSubmit", 9), ("UserPromptSubmit", 9), (event, 9), ("UserPromptSubmit", 10), (event, 10))
+        #expect(try look() == .working, "written during a turn that began without an event itself")
+        try send((event, 11))
         #expect(try look() == .waitingForUser)
     }
 
