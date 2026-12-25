@@ -32,6 +32,9 @@ struct JSONText {
 
     var data: Data { Data(bytes) }
 
+    /// Whether a comma comes after the last entry of an object or array. JSONSerialization allows that, but Claude Code doesn't.
+    var hasExtraComma: Bool { hasExtraComma(root) }
+
     func string(_ node: Node?) -> String? {
         guard let node, node.opening == UInt8(ascii: "\"") else { return nil }
         return Self.decode(bytes[node.range])
@@ -63,6 +66,11 @@ struct JSONText {
         let gap = String(decoding: bytes[root.range.lowerBound + 1..<first.start], as: UTF8.self)
         guard let newline = gap.lastIndex(where: \.isNewline) else { return "" }
         return "\n" + String(repeating: String(gap[gap.index(after: newline)...]), count: level)
+    }
+
+    private func hasExtraComma(_ node: Node) -> Bool {
+        guard let last = node.children.last else { return false }
+        return bytes[last.range.upperBound..<node.range.upperBound].contains(UInt8(ascii: ",")) || node.children.contains(where: hasExtraComma)
     }
 
     private mutating func replace(_ range: Range<Int>, with text: String) {

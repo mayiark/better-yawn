@@ -2112,12 +2112,41 @@ extension SessionTracker {
         #expect(!FileManager.default.fileExists(atPath: box.paths.settings(.claude).path))
     }
 
-    @Test(arguments: ["{ \"a\": 1, ", "[]", "// note\n{}", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"])
+    @Test(arguments: ["{ \"a\": 1, ", "{ \"a\": 1, }", "{\"a\": {\"b\": [1, 2,\n]}, \"c\": 1}", "[]", "// note\n{}", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"])
     func refusesWhatItCannotUnderstand(text: String) throws {
         let box = try Sandbox(); defer { box.remove() }
         try box.write(text, .claude)
         #expect(throws: HookError.unreadable(box.paths.settings(.claude).lastPathComponent)) { try box.installer.install(for: .claude) }
         #expect(try box.text(.claude) == text)
+    }
+
+    /// Claude Code then ignores the whole file and sends no more events, also from open chats.
+    @Test func isNotConnectedWhileTheFileHasAnExtraComma() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write("{\n  \"model\": \"a comma, [in a text,]\",\n  \"list\": [1, 2]\n}\n", .claude)
+        try box.installer.install(for: .claude)
+        #expect(box.installer.status(of: .claude) == .installed)
+        let good = try box.text(.claude)
+        for bad in [good.replacing("[1, 2]", with: "[1, 2,]"), String(good.dropLast(3)) + ",\n}\n"] {
+            try box.write(bad, .claude)
+            #expect(box.installer.status(of: .claude) == .notInstalled)
+            #expect(throws: HookError.unreadable("settings.json")) { try box.installer.install(for: .claude) }
+            #expect(try box.text(.claude) == bad)
+        }
+        try box.write(good, .claude)
+        #expect(box.installer.status(of: .claude) == .installed)
+    }
+
+    /// Only Yawn's entries go. The comma is the user's.
+    @Test(arguments: ["{\n  \"list\": [1, 2,]\n}\n", "{\n  \"list\": [1, 2],\n}\n"]) func removesItsEntriesDespiteAnExtraComma(without: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write("{\n  \"list\": [1, 2]\n}\n", .claude)
+        try box.installer.install(for: .claude)
+        let good = try box.text(.claude)
+        try box.write(without.contains("2,]") ? good.replacing("[1, 2]", with: "[1, 2,]") : String(good.dropLast(3)) + ",\n}\n", .claude)
+        try box.installer.uninstall(for: .claude)
+        #expect(try box.text(.claude) == without)
+        #expect(!FileManager.default.fileExists(atPath: box.paths.hook.path))
     }
 
     /// Claude Code starts with one as if it wasn't there.

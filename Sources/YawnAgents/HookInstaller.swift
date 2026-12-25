@@ -315,7 +315,7 @@ public struct HookInstaller: HookInstalling {
     private func removeHere() throws {
         let agent = AgentKind.claude
         guard exists(paths.claude) else { return }
-        let original = try read(agent)
+        let original = try read(agent, allowingExtraComma: true)
         let text = removingOurs(from: original, agent)
         if text.bytes != original.bytes {
             let file = paths.settings(agent)
@@ -328,10 +328,10 @@ public struct HookInstaller: HookInstalling {
     }
 
     private var isUsed: Bool {
-        plugin.isInstalled || hasEntries || exists(paths.settings(.claude)) && (try? read(.claude)) == nil || others.contains { $0.hasEntries || $0.isKnown }
+        plugin.isInstalled || hasEntries || exists(paths.settings(.claude)) && (try? read(.claude, allowingExtraComma: true)) == nil || others.contains { $0.hasEntries || $0.isKnown }
     }
 
-    private var hasEntries: Bool { (try? read(.claude)).map { !ours(in: $0, .claude).isEmpty } ?? false }
+    private var hasEntries: Bool { (try? read(.claude, allowingExtraComma: true)).map { !ours(in: $0, .claude).isEmpty } ?? false }
 
     /// Writes a new file instead of a copy, which would also get the quarantine mark that macOS puts on downloads.
     private func installProgram() throws {
@@ -472,12 +472,13 @@ public struct HookInstaller: HookInstalling {
 
     private func isLink(_ url: URL) -> Bool { (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil }
 
-    private func read(_ agent: AgentKind) throws -> JSONText {
+    /// Claude Code ignores the whole file if it has an extra comma, so then Yawn's entries don't work. They can still be removed.
+    private func read(_ agent: AgentKind, allowingExtraComma: Bool = false) throws -> JSONText {
         let file = paths.settings(agent)
         // A link to a missing file, perhaps on a drive that isn't there, is not the same as no file.
         guard exists(file) || !isLink(file) else { throw HookError.unreadable(file.lastPathComponent) }
         let data = exists(file) ? try Data(contentsOf: file) : Self.empty
-        guard let text = JSONText(data) else { throw HookError.unreadable(file.lastPathComponent) }
+        guard let text = JSONText(data), allowingExtraComma || !text.hasExtraComma else { throw HookError.unreadable(file.lastPathComponent) }
         return text
     }
 
