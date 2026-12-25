@@ -240,7 +240,6 @@ struct Choice<Value: Hashable>: View {
         let plus: Bool, possible: Bool
         let action: () -> Void
         @Environment(\.textScale) private var u
-        @Environment(\.accessibilityReduceMotion) private var still
 
         var body: some View {
             Button(action: action) {
@@ -256,8 +255,7 @@ struct Choice<Value: Hashable>: View {
             .buttonStyle(Press())
             .buttonRepeatBehavior(.enabled)
             .focusable(false)
-            .scaleEffect(possible || still ? 1 : 0.3)
-            .opacity(possible ? 1 : 0)
+            .opacity(possible ? 1 : 0.2)
             .disabled(!possible)
         }
     }
