@@ -990,6 +990,42 @@ extension SessionTracker {
         }
     }
 
+    /// Subagents go on in the background when the user presses Esc or the chat's request fails. The event doesn't list them, and one that
+    /// takes long for a single step says nothing for minutes. Seen with 2.1.355.
+    @Test(arguments: ["Interrupt", "StopFailure"]) func subagentsGoOnWhenTheTurnIsCutOff(event: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        box.paths.noteApp(box.program)
+        let chat = box.root.appending(path: "chats/s"), folder = chat.appending(path: "subagents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func note(_ id: String, _ text: String) throws { try Data(text.utf8).write(to: folder.appending(path: "agent-\(id).meta.json")) }
+        func send(_ event: String, by: String = "", _ more: String = "") throws {
+            try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)","agent_id":"\#(by)","transcript_path":"\#(chat.path).jsonl"\#(more)}"#)
+        }
+        func look(after seconds: Double = 0) throws -> AgentSession? {
+            let events = AgentEvent.withoutStopped(AgentEvent.read(from: box.paths.events).map { var e = $0.event; e.pid = 7; e.started = 1; return e })
+            var tracker = SessionTracker(), clock = Clock.read()
+            clock.now = Moment(time: clock.now.time + seconds, total: clock.now.total + seconds, awake: clock.now.awake + seconds)
+            return tracker.sessions(events: events, processes: [process(.claude, pid: 7, started: 1)], hooked: [.claude], clock: clock).first
+        }
+        try send("UserPromptSubmit")
+        for id in ["works", "done", "stopped", "unknown"] { try send("SubagentStart", by: id) }
+        for id in ["works", "done", "stopped"] { try note(id, "{}") }
+        try send("SubagentStop", by: "done", #","background_tasks":[{"id":"works","type":"subagent"},{"id":"stopped","type":"subagent"}]"#)
+        try note("stopped", #"{"stoppedByUser":true}"#)
+        try send(event)
+        #expect(try look(after: 1200)?.runningCommands == 1 && look()?.state == .waitingForUser)
+        try send("PermissionRequest", by: "works"); try send(event)
+        #expect(try look()?.runningCommands == 0 && look()?.question != nil, "it waits for its own answer")
+        try send("PostToolBatch", by: "works"); try send(event)
+        try note("works", #"{"stoppedByUser":true}"#)
+        #expect(try look()?.runningCommands == 0)
+        try note("works", "{}")
+        try send("SessionEnd", #","reason":"clear""#)
+        #expect(try look()?.runningCommands == 1, "and after /clear")
+        try note("works", #"{"finished":true}"#)
+        #expect(try look() == nil)
+    }
+
     /// It says that it is done while it waits for the one it started, and that one may be missing in the chat's own list.
     @Test func aSubagentOfASubagentStillCounts() throws {
         let box = try Sandbox(); defer { box.remove() }

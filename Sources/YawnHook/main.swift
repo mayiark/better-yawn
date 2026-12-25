@@ -173,6 +173,14 @@ if event == "StopFailure", hook["error"] as? String == "rate_limit" {
     saved["limitEnds"] = limitEnds(hook["last_assistant_message"], now: Date(timeIntervalSince1970: time))?.timeIntervalSince1970
 }
 
+// Claude doesn't say what goes on in the background when the user presses Esc or a request fails. These subagents haven't ended.
+if agent == "claude", subagent == nil, ["Interrupt", "StopFailure"].contains(event), let chat = hook["transcript_path"] as? String, chat.hasSuffix(".jsonl") {
+    let start = "\(agent)_\(session)_SubagentStart_", files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    let subagents = files.filter { $0.hasPrefix(start) && parse((try? Data(contentsOf: folder.appending(path: $0))) ?? Data())?["pid"] as? Int == saved["pid"] as? Int }
+        .map { String($0.dropFirst(start.count).dropLast(5)) }
+    if !subagents.isEmpty { saved["subagents"] = Array(subagents.prefix(50)); saved["chat"] = String(chat.dropLast(6)) }
+}
+
 // Claude notes elsewhere when the user stops one of these, and tells nobody.
 if agent == "claude", let chat = hook["transcript_path"] as? String, chat.hasSuffix(".jsonl") {
     let tasks = hook["background_tasks"] as? [[String: Any]] ?? []
@@ -208,7 +216,7 @@ if event == "SessionEnd" {
     // Claude says "other" when a script's run is over. Codex always does.
     saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)
     // The other files go below, so what Yawn needs from them is kept here. Subagents go on after `/clear`.
-    let left = [before("Stop"), before("SubagentStop")].compactMap { $0 }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
+    let left = [before("Stop"), before("SubagentStop"), before("Interrupt"), before("StopFailure")].compactMap { $0 }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
     for key in ["tasks", "subagents", "chat"] { saved[key] = left?[key] }
     let done = last("Stop", "StopFailure", "Interrupt")
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }

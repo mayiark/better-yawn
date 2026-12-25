@@ -323,7 +323,7 @@ struct SessionTracker {
             case "Stop" where e.by == nil, "StopFailure" where e.by == nil, "Interrupt":
                 set(false, e); turnOver = true; now.reply = e.awake; answered(); isAnswering = false; ended = e.turn
                 if e.event == "Interrupt" { now.later = nil }
-                if e.event == "Interrupt" || e.tasks == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
+                if e.tasks ?? (e.event == "Interrupt" ? 0 : 1) == 0 { now.questions = [:]; now.tools = []; now.steps = [:] }      // no subagent is left
             // PreToolUse is only installed for Codex's questions. A failed request may be tried again.
             case "PermissionRequest", "PreToolUse":
                 answered(); set(!now.tools.isEmpty, e); now.questions[by] = e.moment
