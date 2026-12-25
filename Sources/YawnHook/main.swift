@@ -1,10 +1,11 @@
 import Foundation
 
-// Run by Claude Code's and Codex's hooks: `yawn-hook <agent> [events folder]`, with the hook's JSON on stdin.
-// Saves when each kind of event last happened in each session. Never prints and always exits 0, because
-// both agents act on a hook's output and exit code.
+// Claude Code and Codex run this program from their hooks: `yawn-hook <agent> [events folder]`, with the hook's JSON on
+// stdin. It saves the latest event of each kind in each session to a small file, which Yawn reads. It never prints
+// anything and always exits with 0, because both agents act on a hook's output and exit code.
 
-/// Yawn clears old files itself. This keeps the folder small if Yawn isn't opened for a long time.
+/// Deletes the session's other files once it has ended. Otherwise deletes the oldest files if there are more than 500:
+/// Yawn clears old ones itself, but it may not have been opened for a long time.
 func tidy(_ folder: URL, after event: String, prefix: String, keeping name: String) {
     let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
     if event == "SessionEnd" {
@@ -15,7 +16,7 @@ func tidy(_ folder: URL, after event: String, prefix: String, keeping name: Stri
     }
 }
 
-/// Safe to use in a file name, whatever the agent sent.
+/// Keeps only ASCII letters, digits, - and _, at most 80 of them, so that text from the agent is safe in a file name.
 func clean(_ value: Any?) -> String? {
     guard let text = value as? String else { return nil }
     let kept = String(text.unicodeScalars.filter { $0.isASCII && ($0.properties.isAlphabetic || "0123456789-_".unicodeScalars.contains($0)) }.prefix(80).map(Character.init))
@@ -24,7 +25,7 @@ func clean(_ value: Any?) -> String? {
 
 func parse(_ data: Data) -> [String: Any]? {
     if let object = try? JSONSerialization.jsonObject(with: data) { return object as? [String: Any] }
-    // Agents cut long text, sometimes through the middle of an emoji. The half that is left isn't valid JSON.
+    // Agents shorten long texts, sometimes in the middle of an emoji. The half that is left makes the JSON invalid.
     return (try? JSONSerialization.jsonObject(with: Data(mended(Array(String(decoding: data, as: UTF8.self).utf8))))) as? [String: Any]
 }
 
@@ -50,8 +51,9 @@ func mended(_ bytes: [UInt8]) -> [UInt8] {
     return result
 }
 
-/// How a program was started. An update deletes its file while it runs, and then macOS has no other path for it.
-/// The block also holds the program's environment, so only the path is read and all of it is wiped. As in ProcessSnapshot.
+/// The path that a program was started with. An update deletes the program's file while it runs, and then macOS knows
+/// its path only from here. The same block of memory has the program's environment, which may hold passwords. So only
+/// the path is read, and the whole block is wiped, as in ProcessSnapshot.
 func startedPath(_ pid: pid_t) -> String {
     var name = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
     guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return "" }
@@ -86,17 +88,19 @@ func findAgent() -> (pid: pid_t, started: Double, file: String)? {
     return nil
 }
 
-/// Which version a Claude Code in Terminal is, by its own word: "claude-code_2-1-355_harness". The commands of a chat get another
-/// ending, so an old Claude Code that one of them starts doesn't pass for the new one. Those in apps and editors don't count here.
-/// "unknown" for one that doesn't say it, which is an older one.
+/// The version of a Claude Code in Terminal, as it says itself: "claude-code_2-1-355_harness". Commands that a chat
+/// runs get a different ending, so an old Claude Code started by one of them isn't taken for the new one. Returns
+/// "unknown" if it says nothing, which means that it is an older version. Returns nil in apps and editors, which don't
+/// count here.
 func claudeVersion(_ file: String?) -> String? {
     if ["/Application Support/Claude/", "/extensions/", "/Xcode/"].contains(where: { file?.contains($0) ?? false }) { return nil }
     guard let said = getenv("AI_AGENT").map({ String(cString: $0) }), said.wholeMatch(of: /claude-code_\d{1,6}-\d{1,6}-\d{1,6}_harness/) != nil else { return "unknown" }
     return String(said.split(separator: "_")[1]).replacing("-", with: ".")
 }
 
-/// When a used-up limit of a Claude plan ends. Only the text says it: "You've hit your 5-hour limit · resets 3:45pm (Europe/Berlin)".
-/// Whole minutes, up to one too early. With a date before the time it is more than a day away, and Claude Code doesn't wait for that.
+/// When the used-up limit of a Claude plan ends. Only the text says it: "You've hit your 5-hour limit · resets 3:45pm
+/// (Europe/Berlin)". The text has no seconds, so the result can be up to a minute too early. If it also has a date,
+/// this returns nil: such a limit ends more than a day later, and Claude Code doesn't wait for that.
 func limitEnds(_ text: Any?, now: Date) -> Date? {
     guard let text = text as? String,
           let found = text.range(of: #"limit · resets [0-9]{1,2}(:[0-9]{2})?[ap]m \([\w+/-]+\)"#, options: .regularExpression) else { return nil }
@@ -105,7 +109,8 @@ func limitEnds(_ text: Any?, now: Date) -> Date? {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = zone
     let at = DateComponents(hour: time[0] % 12 + (parts[0].hasSuffix("pm") ? 12 : 0), minute: time.count > 1 ? time[1] : 0, second: 0)
-    // In its own last minute, the next such time is tomorrow's.
+    // Looks from a minute ago. Otherwise, during the minute in which the limit ends, this would find the same time
+    // tomorrow.
     return calendar.nextDate(after: now - 60, matching: at, matchingPolicy: .nextTime).flatMap { $0 > now ? $0 : nil }
 }
 
@@ -123,56 +128,62 @@ alarm(2)
 let args = CommandLine.arguments
 let time = Date().timeIntervalSince1970
 let awake = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9       // stands still while the Mac sleeps
-let total = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9    // doesn't, and neither follows clock changes
+let total = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9    // includes the time asleep. Neither follows clock changes
 let input = FileHandle.standardInput.readDataToEndOfFile()
 
 let folder = args.count > 2 ? URL(fileURLWithPath: args[2])
     : FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Yawn/events")
 
-// Yawn notes where its app is. If that is gone, so is Yawn, and nothing should be saved any more.
+// Yawn writes down where its app is. If there is no app at that place any more, Yawn was removed and nothing may be
+// saved.
 guard let app = try? String(contentsOf: folder.deletingLastPathComponent().appending(path: "app"), encoding: .utf8),
       access(app, F_OK) == 0 else { exit(0) }
 
 guard args.count > 1, let agent = clean(args[1]), let hook = parse(input),
       let session = clean(hook["session_id"]), var event = clean(hook["hook_event_name"]) else { exit(0) }
-// Codex shortens a chat ahead of time beside everything else. That is no step of a turn, and nobody has to wait for it.
+// Codex sometimes shortens a chat ahead of time, in the background. That is no step of a turn and nobody waits for it.
 if hook["kind"] as? String == "background_compaction" { exit(0) }
 if event == "PostModelRequest" {
-    // Codex never says that a review or `/compact` is over. A review is a second thread in the chat, but no subagent.
+    // Codex has no event for the end of a review or of `/compact`, so Yawn tells it from the end of the model request.
+    // A review runs in a second thread of the chat, but it is no subagent.
     let isReview = clean(hook["agent_id"]) == nil && (hook["thread_id"] as? String).map { $0 != hook["session_id"] as? String } ?? false
     event = hook["status"] as? String == "failed" ? "ModelRequestFailed" : isReview ? "ReviewRequestDone"
         : hook["kind"] as? String == "foreground_compaction" ? "CompactionDone" : "ModelRequestDone"
 }
-// Once approved, a command shows up as a process. An MCP tool doesn't, so Yawn must know it may be running.
+// An approved command shows up as a process. An approved MCP tool doesn't, so Yawn must know that one may be running.
 if event == "PermissionRequest", (hook["tool_name"] as? String)?.hasPrefix("mcp__") == true { event = "ToolRequest" }
-// Codex goes on while this one is open, and the answer comes as a prompt.
+// Codex goes on working while this question is open. The user's answer arrives as a prompt.
 if event == "PreToolUse", hook["tool_name"] as? String == "request_user_input_async" { event = "OpenQuestion" }
-if event == "PostToolUse" { event = "PostToolBatch" }    // only from a Claude Code too old for the second
+if event == "PostToolUse" { event = "PostToolBatch" }    // only sent by a Claude Code that is too old for PostToolBatch
 if event == "Notification", hook["notification_type"] as? String == "permission_prompt" { event = "RequestReminder" }
 
-if event == "Notification", hook["notification_type"] as? String == "idle_prompt" { event = "IdleReminder" }   // not a question
+if event == "Notification", hook["notification_type"] as? String == "idle_prompt" { event = "IdleReminder" }   // Claude Code only says that it is idle, this is not a question
 
-// Only these are kept, and nothing is sent. Prompts, code, commands and output are never written. The only path is the one of the
-// chat's folder, see `chat` below. Claude Code puts the project's folder in its name.
+// Only these fields and those added below are saved, and nothing is sent. Prompts, code, commands and output are never
+// saved. The only path is that of the chat's folder (`chat` below), and its name shows where the project is.
 var saved: [String: Any] = ["agent": agent, "session": session, "event": event,
                             "time": time, "awake": awake, "total": total, "boot": bootID()]
 let owner = findAgent()
 if let owner { saved["pid"] = Int(owner.pid); saved["started"] = owner.started }
 if agent == "claude" { saved["version"] = claudeVersion(owner?.file) }
-// Subagents share the chat's session. What each of them did last is kept apart until it stops.
+// Subagents have the same session as their chat. The latest events of each subagent get files of their own until it
+// stops.
 let subagent = clean(hook["agent_id"]), own = event != "SubagentStop" ? subagent.map { "_\($0)" } ?? "" : ""
 saved["by"] = subagent
-// A subagent of Claude Code hands over its report with a tool. The event for that one usually comes when it has stopped already.
+// A subagent of Claude Code hands over its report with a tool. The event for that tool usually comes after the subagent
+// has stopped.
 if event == "PostToolBatch", subagent != nil, let calls = hook["tool_calls"] as? [[String: Any]] {
     saved["handedOver"] = calls.contains { $0["tool_name"] as? String == "SubagentHandback" } ? true : nil
 }
 saved["turn"] = clean(hook[agent == "codex" ? "turn_id" : "prompt_id"])
-// When Claude Code goes on by itself, for example with `/loop`. What it will do then isn't kept. Milliseconds since 1970.
+// When Claude Code will go on by itself, for example with `/loop`. Only the time is saved, not what it will do. Claude
+// Code gives the time in milliseconds since 1970.
 if event == "Stop", subagent == nil, let planned = hook["session_crons"] as? [[String: Any]] {
     let now = Date().timeIntervalSince1970
     saved["runs"] = planned.prefix(50).compactMap { $0["next_fire_at"] as? Double }.map { $0 / 1000 }.filter { $0 > now && $0 <= now + 7 * 86_400 }
 }
-/// What runs in the background. A page that Claude published is watched for the rest of the chat, which is no work.
+/// What runs in the background. Claude Code also watches each page it has published until the chat ends. That is no
+/// work, so it doesn't count.
 let background = (hook["background_tasks"] as? [Any])?.filter {
     guard let task = $0 as? [String: Any], task["type"] as? String == "monitor", task["command"] == nil, let about = task["description"] as? String else { return true }
     return !["live updates for artifact ", "presence on artifact "].contains { about.hasPrefix($0) }
@@ -180,7 +191,8 @@ let background = (hook["background_tasks"] as? [Any])?.filter {
 if let tasks = background as? [[String: Any]] {
     let shells = tasks.filter { $0["command"] != nil || $0["type"] as? String == "shell" }.count
     saved["shells"] = shells
-    // Cloud sessions run elsewhere, so they don't need this Mac awake. A subagent that ends is still in the list itself.
+    // Cloud sessions run on other computers, so they don't need this Mac. A subagent that has just stopped is still in
+    // the list, so it is taken out.
     let ends = event == "SubagentStop" ? subagent : nil
     saved["tasks"] = tasks.count - shells - tasks.filter { $0["type"] as? String == "cloud session" || ends != nil && clean($0["id"]) == ends }.count
 }
@@ -191,37 +203,43 @@ if event == "StopFailure", hook["error"] as? String == "rate_limit" {
     saved["limitEnds"] = limitEnds(hook["last_assistant_message"], now: Date(timeIntervalSince1970: time))?.timeIntervalSince1970
 }
 
-/// The subagents that began and sent no end. The user may have stopped some of them.
+/// The subagents that sent an event when they started and none when they stopped. The user may have stopped some of
+/// them, which sends no event.
 @MainActor func begun() -> [String] {
     let start = "\(agent)_\(session)_SubagentStart_", files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
     return Array(files.filter { $0.hasPrefix(start) && parse((try? Data(contentsOf: folder.appending(path: $0))) ?? Data())?["pid"] as? Int == saved["pid"] as? Int }
         .map { String($0.dropFirst(start.count).dropLast(5)) }.prefix(50))
 }
-// Claude doesn't say what goes on in the background when the user presses Esc, a request fails or a command needs an answer.
+// Claude Code sends no list of background work when the user presses Esc, a request fails or a command needs an answer.
+// So the subagents are taken from their own events.
 if agent == "claude", event == "PermissionRequest" || subagent == nil && ["Interrupt", "StopFailure"].contains(event),
    let chat = hook["transcript_path"] as? String, chat.hasSuffix(".jsonl") {
     let subagents = begun()
     if !subagents.isEmpty { saved["subagents"] = subagents; saved["chat"] = String(chat.dropLast(6)) }
 }
 
-// Claude notes elsewhere when the user stops one of these, and tells nobody.
+// When the user stops a subagent, Claude Code sends no event. It only notes that in a file in the chat's folder, so
+// Yawn needs that folder and the IDs of the subagents.
 if agent == "claude", let chat = hook["transcript_path"] as? String, chat.hasSuffix(".jsonl") {
     let tasks = hook["background_tasks"] as? [[String: Any]] ?? []
     let subagents = tasks.filter { $0["type"] as? String == "subagent" }.compactMap { clean($0["id"]) }.filter { event != "SubagentStop" || $0 != subagent }
     if !subagents.isEmpty { saved["subagents"] = Array(subagents.prefix(50)) }
-    if !subagents.isEmpty || !own.isEmpty { saved["chat"] = String(chat.dropLast(6)) }      // `own`: what a subagent did itself
+    if !subagents.isEmpty || !own.isEmpty { saved["chat"] = String(chat.dropLast(6)) }      // `own` isn't empty for every event of a subagent except SubagentStop
 }
 
 /// How the names of this chat's files begin.
 let prefix = "\(agent)_\(session)_"
-/// What the chat's last event of a kind left. Not from before the Mac's last start, when the seconds awake were others.
+/// The chat's latest event of this kind. Nil if it is from before the Mac was restarted, because the seconds awake
+/// began at 0 again.
 func before(_ event: String) -> [String: Any]? {
     parse((try? Data(contentsOf: folder.appending(path: "\(prefix)\(event).json"))) ?? Data()).flatMap { $0["boot"] as? String == bootID() ? $0 : nil }
 }
 /// When the last of these events was, in seconds awake.
 func last(_ events: String...) -> Double { events.compactMap { before($0)?["awake"] as? Double }.max() ?? 0 }
-// A message written while Claude works is announced at once, with the id of the turn that goes on. If that one ends without having
-// read it, which it does after a tool, the next turn begins without an event.
+// If the user sends a message while Claude Code works, its event comes at once, with the ID of the turn that is still
+// running. Claude Code reads such a message after its next tool. If the turn ends before that, the message starts the
+// next turn, and no event says so. `ahead` counts the messages that still wait. `begins` says that one of them is
+// starting the next turn.
 if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(event), let turn = saved["turn"] as? String {
     func latest(_ events: String...) -> [String: Any]? {
         events.compactMap(before).filter { $0["pid"] as? Int == saved["pid"] as? Int }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
@@ -229,18 +247,21 @@ if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure
     let one = latest("UserPromptSubmit", "Stop", "StopFailure", "Interrupt"), tool = latest("PostToolBatch")
     let left = tool?["awake"] as? Double ?? 0 > one?["awake"] as? Double ?? 0 ? 0 : one?["ahead"] as? Int ?? 0
     if event != "UserPromptSubmit" { saved["ahead"] = max(0, left - 1); saved["begins"] = left > 0 ? true : nil }
-    // Nothing told the id of a turn that began without an event. A message that comes before its end was written meanwhile too,
-    // unless Claude has said since that it rests: the user took the message back, and no turn began.
+    // The ID of a turn that began without an event is unknown. So a message that arrives before that turn ends counts
+    // as waiting too. The exception is when Claude Code has said since then that it is idle: the user took the message
+    // back, and no turn began.
     else if one?["begins"] as? Bool == true && last("IdleReminder") < one?["awake"] as? Double ?? 0 || [before("UserPromptSubmit"), tool].contains(where: { $0?["turn"] as? String == turn }) { saved["ahead"] = left + 1 }
 }
-// The news that a subagent or a command is done starts a turn. At a used-up limit that one is refused at once, and no event says
-// that it ended. If it isn't refused, `PostToolBatch` still tells that Claude works.
+// When a subagent or a command in the background is done, that starts a new turn. If the plan's limit is used up, this
+// turn fails at once, and no event says that it ended. So the prompt isn't saved. If the turn works after all,
+// `PostToolBatch` still shows it.
 if event == "UserPromptSubmit", (hook["prompt"] as? String)?.hasPrefix("<task-notification>") == true, let failed = before("StopFailure"),
    let end = failed["limitEnds"] as? Double, end > time,
    failed["awake"] as? Double ?? 0 > last("UserPromptSubmit", "Stop", "Interrupt") { exit(0) }
 
-// With `/goal`, Claude Code tries again by itself after such an error: a minute later, then 5 and 15 minutes after that. The first
-// comes within the usual wait, and its prompt is the only thing that tells of the rest.
+// With `/goal`, Claude Code tries again by itself after a failed request: a minute later, then after 5 and after 15
+// more minutes. The first try comes within Yawn's usual wait. Only the prompt of a try shows that there will be more,
+// so the tries are counted.
 if event == "UserPromptSubmit", (hook["prompt"] as? String)?.contains("<summary>Goal check-in: continuing after the last turn ended early<") == true {
     saved["tries"] = (last("StopFailure") > last("Stop", "Interrupt") ? before("UserPromptSubmit")?["tries"] as? Int ?? 0 : 0) + 1
 }
@@ -252,28 +273,32 @@ if event == "StopFailure", subagent == nil, ["server_error", "overloaded", "unkn
 
 if event == "SessionEnd" {
     let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-    // A chat can be open twice, for example after `claude --continue` in a second window. If one of them is closed while the other
-    // works, the chat goes on, and what is known about it stays.
+    // A chat can be open twice, for example after `claude --continue` in a second window. If one of them is closed
+    // while the other works, the chat goes on, so this event is ignored.
     let latest = files.filter { $0.hasPrefix(prefix) }.compactMap { parse((try? Data(contentsOf: folder.appending(path: $0))) ?? Data()) }
         .filter { $0["boot"] as? String == bootID() }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
     if let pid = latest?["pid"] as? Int, pid != saved["pid"] as? Int, let started = latest?["started"] as? Double,
        let other = info(pid_t(pid)), abs(other.started - started) < 0.001 { exit(0) }
-    // Claude says "other" when a script's run is over. Codex always does.
+    // Claude Code gives "other" as the reason when a script's run is over. Codex always gives that reason.
     saved["byHand"] = ["clear", "resume", "logout", "prompt_input_exit"].contains(hook["reason"] as? String)
-    // The other files go below, so what Yawn needs from them is kept here. Subagents go on after `/clear`.
+    // The session's other files are deleted below, so what Yawn still needs from them is copied here. Subagents go on
+    // after `/clear`.
     let left = [before("Stop"), before("SubagentStop"), before("Interrupt"), before("StopFailure")].compactMap { $0 }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
     for key in ["tasks", "subagents", "chat"] { saved[key] = left?[key] }
-    // Esc and an error only list subagents. What else was in the last list, for example a workflow, goes on as well.
+    // Events for Esc and errors only list subagents. Other work from the last complete list, for example a workflow,
+    // goes on as well, so it is counted here.
     if ["Interrupt", "StopFailure"].contains(left?["event"] as? String),
        let list = [before("Stop"), before("SubagentStop")].compactMap({ $0 }).max(by: { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }), let tasks = list["tasks"] as? Int {
         saved["others"] = tasks - ((list["subagents"] as? [Any])?.count ?? 0)
     }
-    // The user may have stopped them since that list, long before this. One that another subagent started isn't always in there.
+    // The list may be much older than this event, and the user may have stopped some subagents since. So its time is
+    // saved too, and `begun` adds the subagents that the list can lack, such as one started by another subagent.
     if left?["subagents"] != nil { saved["listed"] = left?["time"]; saved["begun"] = begun() }
     let done = last("Stop", "StopFailure", "Interrupt")
     if done > last("UserPromptSubmit"), done < awake { saved["idle"] = awake - done }
-    // A chat that was only opened and closed again did nothing, so there is nothing new to wait for. Codex also ends one half
-    // an hour after somebody looked at it. If it ended before, the wait of that time goes on.
+    // A chat that was only opened and closed did no work, so there is nothing to wait for. Codex also ends a chat again
+    // half an hour after the user looked at it. If that chat had ended before, Yawn goes on with the wait from back
+    // then.
     if !files.contains(where: { $0.hasPrefix(prefix) && $0 != "\(prefix)SessionEnd.json" }) {
         let earlier = before("SessionEnd")
         if earlier?["byHand"] as? Bool == false, let ended = earlier?["awake"] as? Double, ended < awake {
