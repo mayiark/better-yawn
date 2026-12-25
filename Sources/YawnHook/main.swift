@@ -196,15 +196,17 @@ if agent == "claude", let chat = hook["transcript_path"] as? String, chat.hasSuf
 
 /// How the names of this chat's files begin.
 let prefix = "\(agent)_\(session)_"
-/// What the chat's last event of a kind left.
-func before(_ event: String) -> [String: Any]? { parse((try? Data(contentsOf: folder.appending(path: "\(prefix)\(event).json"))) ?? Data()) }
+/// What the chat's last event of a kind left. Not from before the Mac's last start, when the seconds awake were others.
+func before(_ event: String) -> [String: Any]? {
+    parse((try? Data(contentsOf: folder.appending(path: "\(prefix)\(event).json"))) ?? Data()).flatMap { $0["boot"] as? String == bootID() ? $0 : nil }
+}
 /// When the last of these events was, in seconds awake.
 func last(_ events: String...) -> Double { events.compactMap { before($0)?["awake"] as? Double }.max() ?? 0 }
 // A message written while Claude works is announced at once, with the id of the turn that goes on. If that one ends without having
 // read it, which it does after a tool, the next turn begins without an event.
 if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure", "Interrupt"].contains(event), let turn = saved["turn"] as? String {
     func latest(_ events: String...) -> [String: Any]? {
-        events.compactMap(before).filter { $0["pid"] as? Int == saved["pid"] as? Int && $0["boot"] as? String == bootID() }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
+        events.compactMap(before).filter { $0["pid"] as? Int == saved["pid"] as? Int }.max { $0["awake"] as? Double ?? 0 < $1["awake"] as? Double ?? 0 }
     }
     let one = latest("UserPromptSubmit", "Stop", "StopFailure", "Interrupt"), tool = latest("PostToolBatch")
     let left = tool?["awake"] as? Double ?? 0 > one?["awake"] as? Double ?? 0 ? 0 : one?["ahead"] as? Int ?? 0
@@ -214,7 +216,7 @@ if agent == "claude", subagent == nil, ["UserPromptSubmit", "Stop", "StopFailure
 // The news that a subagent or a command is done starts a turn. At a used-up limit that one is refused at once, and no event says
 // that it ended. If it isn't refused, `PostToolBatch` still tells that Claude works.
 if event == "UserPromptSubmit", (hook["prompt"] as? String)?.hasPrefix("<task-notification>") == true, let failed = before("StopFailure"),
-   failed["boot"] as? String == bootID(), let end = failed["limitEnds"] as? Double, end > time,
+   let end = failed["limitEnds"] as? Double, end > time,
    failed["awake"] as? Double ?? 0 > last("UserPromptSubmit", "Stop", "Interrupt") { exit(0) }
 
 // With `/goal`, Claude Code tries again by itself after such an error: a minute later, then 5 and 15 minutes after that. The first
@@ -223,7 +225,7 @@ if event == "UserPromptSubmit", (hook["prompt"] as? String)?.contains("<summary>
     saved["tries"] = (last("StopFailure") > last("Stop", "Interrupt") ? before("UserPromptSubmit")?["tries"] as? Int ?? 0 : 0) + 1
 }
 if event == "StopFailure", subagent == nil, ["server_error", "overloaded", "unknown"].contains(hook["error"] as? String),
-   let prompt = before("UserPromptSubmit"), prompt["boot"] as? String == bootID(), prompt["awake"] as? Double ?? 0 > last("Stop", "StopFailure", "Interrupt"),
+   let prompt = before("UserPromptSubmit"), prompt["awake"] as? Double ?? 0 > last("Stop", "StopFailure", "Interrupt"),
    let tries = prompt["tries"] as? Int, let wait = [1: 300.0, 2: 900][tries] {
     saved["runs"] = [time + wait]
 }
@@ -243,7 +245,7 @@ if event == "SessionEnd" {
     let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
     if !files.contains(where: { $0.hasPrefix(prefix) && $0 != "\(prefix)SessionEnd.json" }) {
         let earlier = before("SessionEnd")
-        if earlier?["byHand"] as? Bool == false, earlier?["boot"] as? String == bootID(), let ended = earlier?["awake"] as? Double, ended < awake {
+        if earlier?["byHand"] as? Bool == false, let ended = earlier?["awake"] as? Double, ended < awake {
             saved["idle"] = awake - ended + (earlier?["idle"] as? Double ?? 0)
         } else { saved["byHand"] = true }
     }

@@ -977,6 +977,50 @@ extension SessionTracker {
         #expect(left() == [0])
     }
 
+    /// The Mac was started again, and a chat went on before Yawn was open and could tidy up. Seconds awake begin again at 0 then,
+    /// so what is left from before looks newer than everything.
+    @Test func whatIsLeftFromBeforeARestartCountsNoMore() throws {
+        let one = #"{"id":"a","type":"subagent"}"#, limit = #","error":"rate_limit","last_assistant_message":"You've hit your 5-hour limit · \#(inTwoHours())""#
+        /// A chat whose events are from before a restart.
+        func chat(_ old: (event: String, more: String)...) throws -> (box: Sandbox, send: (String, String) throws -> Void) {
+            let box = try Sandbox()
+            box.paths.noteApp(box.program)
+            func send(_ event: String, _ more: String) throws { try fire(box, #"{"session_id":"s","hook_event_name":"\#(event)"\#(more)}"#) }
+            for (event, more) in old { try send(event, more) }
+            for (file, event) in AgentEvent.read(from: box.paths.events) {
+                var event = event
+                event.boot = "before"; event.awake += 500_000; event.total += 500_000
+                try JSONEncoder().encode(event).write(to: file)
+            }
+            return (box, send)
+        }
+        /// Claude is still open after `/clear`.
+        func goesOn(_ box: Sandbox) -> Bool {
+            let events = AgentEvent.read(from: box.paths.events).map { var e = $0.event; (e.pid, e.started) = (1, 1); return e }
+            var tracker = SessionTracker()
+            return tracker.sessions(events: events, processes: [process(.claude)], hooked: [.claude], clock: .read()).contains { $0.isBusy }
+        }
+        for (old, new) in [("", one), (one, "")] {
+            let (box, send) = try chat(("SubagentStop", #","agent_id":"x","background_tasks":[\#(old)]"#)); defer { box.remove() }
+            try send("UserPromptSubmit", "")
+            try send("Stop", #","background_tasks":[\#(new)]"#)
+            try send("SessionEnd", #","reason":"clear""#)
+            #expect(goesOn(box) == !new.isEmpty, "\(new)")
+        }
+        do {
+            let (box, send) = try chat(("StopFailure", "")); defer { box.remove() }
+            for (event, more) in [("UserPromptSubmit", ""), ("Stop", ""), ("SessionEnd", #","reason":"other""#)] { try send(event, more) }
+            #expect(try saved(box, "claude_s_SessionEnd")?["idle"] != nil, "the wait goes on")
+        }
+        do {
+            let (box, send) = try chat(("Stop", "")); defer { box.remove() }
+            try send("UserPromptSubmit", ""); try send("StopFailure", limit)
+            let before = try saved(box, "claude_s_UserPromptSubmit")?["awake"] as? Double
+            try send("UserPromptSubmit", #","prompt":"<task-notification>""#)
+            #expect(try saved(box, "claude_s_UserPromptSubmit")?["awake"] as? Double == before, "at a used-up limit news starts no turn")
+        }
+    }
+
     /// Claude Code sends no event when the user stops subagents with Ctrl-C, in the app, or by going back to an older message.
     /// Its notes about each are what 2.1.355 writes.
     @Test func subagentsTheUserStoppedAreNoWork() throws {
