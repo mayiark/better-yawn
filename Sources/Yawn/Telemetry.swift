@@ -4,7 +4,8 @@ import Foundation
 /// what becomes of it.
 struct UsageMessage: Equatable {
     let version: String
-    /// The days can't be added up, because nobody knows which Macs were the same. Adding up only the first messages works.
+    /// The messages of several days can't be added up, because nobody knows which ones came from the same Mac.
+    /// But the first messages can.
     var isFirst = false
 
     /// Nil for anything the server would refuse.
@@ -21,7 +22,7 @@ struct UsageMessage: Equatable {
 final class UsageSender: NSObject, URLSessionTaskDelegate, Sendable {
     private let message: UsageMessage, request: URLRequest
 
-    /// Nil without an address. Then nothing is ever sent, and nothing on the screens mentions it.
+    /// Nil without an address or a proper version. Then nothing is ever sent, and no window mentions it.
     init?(to server: URL?, version: String?) {
         guard let server, let message = UsageMessage(version: version ?? "") else { return nil }
         var request = URLRequest(url: server, timeoutInterval: 20)
@@ -56,7 +57,7 @@ final class UsageSender: NSObject, URLSessionTaskDelegate, Sendable {
         .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
     ]
 
-    /// Never on to another server.
+    /// Never follows a redirect to another address.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? { nil }
 }

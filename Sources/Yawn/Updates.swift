@@ -9,14 +9,16 @@ import Sparkle
     var isOn: Bool { get set }
     /// Whether this account may replace Yawn.
     var canInstall: Bool { get }
-    /// `ready` is called when a new version was downloaded and checked. What it gets installs that version: it quits Yawn
-    /// and opens the new one. If Yawn didn't quit, it can be used again. Otherwise the version goes in when Yawn quits.
+    /// `ready` is called when a new version was downloaded and checked. It gets a closure that installs that version:
+    /// it quits Yawn and opens the new one. If Yawn didn't quit, the closure can be called again. If it is never
+    /// called, the new version is installed when Yawn quits.
     func start(ready: @escaping (_ install: @escaping () -> Void) -> Void)
-    /// Deletes what was downloaded, and what macOS noted meanwhile.
+    /// Deletes what was downloaded, and what macOS saved about the servers.
     func forget()
 }
 
-/// Nil without a public key in Info.plist. Then there are no updates, and no switch for them.
+/// Nil if Yawn was built without Sparkle, or without a public key in Info.plist. Then there are no
+/// updates, and no switch for them.
 @MainActor func realUpdates() -> (any Updating)? {
     #if UPDATES
     SparkleUpdates(.main)
@@ -25,22 +27,23 @@ import Sparkle
     #endif
 }
 
-/// Sparkle puts a new app in the place of the old one, so the folder counts too. Otherwise it would need an
-/// administrator's password every time.
+/// Whether this account can replace the app. Sparkle puts a new app in the place of the old one, so the folder has to
+/// be writable too. Otherwise every update would need an administrator's password.
 func canReplace(_ app: URL) -> Bool {
     [app, app.deletingLastPathComponent()].allSatisfy { FileManager.default.isWritableFile(atPath: $0.path) }
 }
 
 #if UPDATES
-/// Sparkle finds, checks and installs them. The feed's address and the key are in Info.plist, see scripts/make-app.sh.
+/// Sparkle finds, checks and installs the new versions. The feed's address and the key are in
+/// Info.plist, see scripts/make-app.sh.
 @MainActor final class SparkleUpdates: NSObject, Updating, SPUUpdaterDelegate {
     private let bundle: Bundle
     private lazy var screens = NoScreens(keeps: { [unowned self] in isOn })
     private lazy var updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: screens, delegate: self)
     private var ready: (@escaping () -> Void) -> Void = { _ in }
-    /// Installs the version that waits, if there is one.
+    /// Installs the new version that was downloaded. Nil if there is none.
     private var waiting: (() -> Void)?
-    /// A version waits that nobody wants any more.
+    /// The downloaded version should be thrown away, because updates are off.
     private var isUnwanted = false
     private var again: Task<Void, Never>?
     var lookAgainAfter = Duration.seconds(600)
@@ -57,7 +60,7 @@ func canReplace(_ app: URL) -> Bool {
             guard !newValue, let install = waiting else { return }
             waiting = nil
             isUnwanted = true
-            install()       // only ends Sparkle's work, because of `updaterShouldRelaunchApplication`
+            install()       // only ends Sparkle's work: `updaterShouldRelaunchApplication` returns false, so nothing is installed now
         }
     }
 
@@ -86,11 +89,12 @@ func canReplace(_ app: URL) -> Bool {
         return true
     }
 
-    /// If not, Sparkle doesn't install now, but still would when Yawn quits.
+    /// If false, Sparkle doesn't install now, but still would when Yawn quits.
     func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool { isOn }
 
-    /// Sparkle only opens Yawn again if the new version went in, which it can't if its download was deleted meanwhile.
-    /// So something outside Yawn looks after Yawn has quit. It gives up if Yawn doesn't quit.
+    /// Sparkle only opens Yawn again if the new version was installed. That fails if the download was deleted in the
+    /// meantime. So a small shell, which goes on after Yawn has quit, opens Yawn if it isn't running ten seconds later.
+    /// The shell gives up if Yawn doesn't quit.
     private func lookAfterwards() {
         let look = Process()
         look.executableURL = URL(filePath: "/bin/sh")
@@ -104,8 +108,9 @@ func canReplace(_ app: URL) -> Bool {
         try? look.run()
     }
 
-    /// Sparkle only throws a version away when it is asked about it. With one waiting, looking for updates asks nobody
-    /// else, and `NoScreens` says no. Sparkle also remembers that no, which must not count once updates are on again.
+    /// Sparkle only throws a version away if `NoScreens` answers "skip" when asked about it. So look for updates once
+    /// more: with a version already downloaded, Sparkle doesn't ask the server, only `NoScreens`. Sparkle also
+    /// remembers the skipped version. That has to be removed, so that the version counts again once updates are on.
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor check: SPUUpdateCheck, error: (any Error)?) {
         waiting = nil
         if isUnwanted {
@@ -117,8 +122,8 @@ func canReplace(_ app: URL) -> Bool {
         }
     }
 
-    /// Sparkle would wait another day. It often looks right when the Mac wakes up, before the Wi-Fi is back.
-    /// Only the time the Mac is awake counts, or the next look would come right when it wakes up again.
+    /// Sparkle would wait another day. It often looks for updates right when the Mac wakes, before the Wi-Fi is back.
+    /// So Yawn looks again after ten minutes. Only time awake counts, or that would also come right at the next wake.
     private func lookAgain() {
         again?.cancel()
         again = Task { [weak self, wait = lookAgainAfter] in
@@ -136,7 +141,7 @@ func canReplace(_ app: URL) -> Bool {
     }
 }
 
-/// Sparkle's windows, none of which Yawn shows. What Sparkle can't do without asking is left for later.
+/// Stands in for Sparkle's windows, because Yawn shows none of them. What Sparkle can't do without asking is left for later.
 private final class NoScreens: NSObject, SPUUserDriver {
     private let keeps: () -> Bool
     init(keeps: @escaping () -> Bool) { self.keeps = keeps }

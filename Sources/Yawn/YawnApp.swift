@@ -4,12 +4,12 @@ import YawnCore
 import YawnPower
 import YawnUI
 
-// This is the only file that knows about the screens.
+// In this target, only this file uses YawnUI, where the windows and the menu are.
 
 /// How this copy was started. Anything unexpected, like a test or `swift run`, never gets near the real Mac.
 enum Launch: Equatable {
     case real, demo, refused
-    /// The pretend version, with everything set up and the last page of setup open.
+    /// The demo with everything set up, except perhaps the iPhone, and the last page of setup open.
     case lastPage(iPhone: Bool)
 
     static let bundleID = "sh.starlit.yawn"
@@ -42,8 +42,8 @@ struct YawnApp: App {
     var body: some Scene { YawnKeys(controller: delegate.controller) }
 }
 
-/// Runs `work` when something asks this process to stop. Not from the main queue: `terminate` waits inside the call for
-/// tasks that need that queue, and it would never get to them.
+/// Runs `work` when another process asks this one to stop (SIGTERM). Not from the main queue: `terminate` waits inside
+/// the call for tasks that need the main queue, so called from there it would wait forever.
 @MainActor func onTerminateSignal(_ work: @escaping @MainActor () -> Void) -> any DispatchSourceSignal {
     signal(SIGTERM, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
@@ -67,21 +67,22 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
     private var terminateSignal: (any DispatchSourceSignal)?
     var started = false
     private var quitting = false, answered = false
-    /// The installer asked Yawn to quit, and opens the new one in a moment.
+    /// install.sh asked Yawn to quit, and opens the new version in a moment.
     private var isBeingReplaced = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)   // no Dock icon, also outside an app bundle
-        // The installer asks an old copy to quit this way. It must let go of the Mac first, like any other quit.
-        // Before that there is nothing to let go of, and a question may be open that would hold everything up.
+        // install.sh asks an old copy to quit with this signal. Yawn must let the Mac sleep again first, as when it
+        // quits in any other way. Before `started` there is nothing to let go of, and an open question could hold
+        // everything up, so Yawn then just exits.
         terminateSignal = onTerminateSignal { [self] in quitForInstaller() }
-        // Only known while this method runs.
+        // macOS only provides this event while this method runs.
         let quietly = Self.isLoginLaunch(NSAppleEventManager.shared().currentAppleEvent)
         listen(to: .default, NSWorkspace.shared.notificationCenter)
         Task { await start(quietly: quietly) }
     }
 
-    /// The second one tells about the Mac.
+    /// `workspace` is the center where macOS reports that the Mac woke up.
     func listen(to center: NotificationCenter, _ workspace: NotificationCenter) {
         for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification] {
             center.addObserver(self, selector: #selector(cameToFront), name: name, object: nil)
@@ -93,7 +94,7 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         guard started else { exit(0) }
         isBeingReplaced = true
         NSApp.terminate(nil)
-        isBeingReplaced = false     // Yawn is still here, because the password window is open
+        isBeingReplaced = false     // only reached if Yawn didn't quit, for example because the password window is open
     }
 
     private static func pieces(_ launch: Launch) -> Pieces {
@@ -113,7 +114,8 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
     }
 
-    /// Quietly means no windows, even if setup isn't finished. Only a lost helper opens setup then too, once.
+    /// `quietly` means that macOS opened Yawn at login. Then setup doesn't open, even if it isn't finished. The only
+    /// exception is a lost helper: setup opens for that once.
     private func start(quietly: Bool) async {
         if Launch.current == .real {
             if quietly, MoveToApplications.isNeeded(bundlePath: Bundle.main.bundlePath) { return NSApp.terminate(nil) }
@@ -133,8 +135,9 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
             try? await Task.sleep(for: .seconds(0.5))       // the pretend iPhone needs a moment
             return YawnWindows.showLastPage(controller)
         }
-        // Without the password Yawn can't do its job, and perhaps it was only moved to Applications, as setup says. Setup
-        // asks for nothing before a click. If something else stops working later, the menu and a pop-up say so.
+        // Without the password Yawn can't do its job, so setup opens. Perhaps the user only just moved Yawn to
+        // Applications, as setup had told them. Setup asks for nothing before a click. If something else stops working
+        // later, the menu and a pop-up say so.
         if controller.opensSetup(quietly: quietly) { YawnWindows.showSetup(controller, again: !controller.neverHadPassword) }
     }
 
@@ -146,8 +149,9 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Usually macOS's password window just goes away with Yawn. But if Yawn stands still while it asks, quitting would wait
-        // for tasks that can't run, for good. Logging out stops here too then, until the user has answered.
+        // Usually macOS's password window just closes when Yawn quits. But sometimes Yawn's main thread is blocked
+        // while that window is open. Quitting would then wait forever for tasks that can't run. So the user has to
+        // answer first, even if macOS is logging out.
         if HelperSleepBlocker.standsStill { return .terminateCancel }
         guard started else { return .terminateNow }
         guard !quitting else { return .terminateLater }
@@ -157,11 +161,12 @@ func outsideMainQueue(_ work: @escaping @MainActor () -> Void) {
         if controller.updateCameTooLate(macOSAsked: macOSAsked) { return .terminateCancel }
         quitting = true
         OpenAgain.stop()
-        // Asking a closed Mac to sleep would cut off the installer, and perhaps the agent that runs it.
+        // In both cases `stop` must not put a closed Mac to sleep. During an installation that would cut off
+        // install.sh, and perhaps the agent that runs it.
         let mayNotSleep = macOSAsked || isBeingReplaced
         Task { await controller.stop(macIsShuttingDown: mayNotSleep); answer() }
-        // The helper lets go by itself as soon as Yawn is gone, so a stuck release must not block quitting.
-        // The installer waits 10 seconds.
+        // Yawn quits after 6 s even if this hangs, because the helper turns sleep back on by itself once Yawn is gone.
+        // install.sh only waits 10 s.
         Task { try? await Task.sleep(for: .seconds(6)); answer() }
         return .terminateLater
     }

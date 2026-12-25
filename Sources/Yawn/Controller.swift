@@ -10,33 +10,33 @@ struct Pieces {
     var installedAgents: @MainActor () -> [AgentKind: AgentForm]
     var sensors: any MacSensing
     var blocker: any RemovableBlocking
-    /// Nil until there is a server and a shortcut to use.
+    /// Nil if this copy has no server or no link to the shared Wake Mac shortcut.
     var phone: (link: any PhonePairing, shortcut: URL)?
     /// Without it, there is only Yawn's server.
     var servers: (any ServerChoosing)?
-    /// Without it, the iPhone gets Wake Mac with the code.
+    /// Makes a Wake Mac shortcut with the keys inside. If nil, the iPhone gets the shared Wake Mac through the QR code.
     var ownShortcut: (any ShortcutMaking)?
     /// Sends a file with AirDrop, and waits until macOS's window for that is closed.
     var airDrop: (@MainActor (URL) async -> PhoneSending)?
     var login: any LoginItem
-    /// The version of macOS, without what comes after the point.
+    /// The first number of the macOS version, for example 27.
     var macOS = Self.macOS
-    /// The same every time, and different on every Mac. Nil if nobody knows.
+    /// Identifies this Mac. Nil if macOS doesn't give its hardware ID.
     var thisMac: String?
     /// Nil if this copy can't update itself.
     var updates: (any Updating)?
-    /// Sends Yawn's version, and whether that is the first time. False if it surely never left the Mac. Nil if there is
-    /// no server for it.
+    /// Sends Yawn's version, and whether this is the first time. Returns false only if the message surely wasn't
+    /// counted. Nil if this copy never sends it.
     var sendCount: (@Sendable (_ isFirst: Bool) async -> Bool)?
     /// Whether one of Yawn's windows, its menu or the password window is open.
     var isInUse: @MainActor () -> Bool = { false }
     var clock: any TimeKeeping = SystemClock()
-    /// Where it says why the Mac may sleep or not.
+    /// Logs why the Mac may or may not sleep.
     var log: @Sendable (String) -> Void = { _ in }
     /// Holds everything Yawn saves.
     var folder: URL
     var sleepIsOff: @MainActor () -> Bool?
-    /// Whether sleep is off because of Yawn, for any user of this Mac. True as well if nobody knows.
+    /// Whether sleep is off because of Yawn, for any user of this Mac. Also true if Yawn can't find out.
     var sleepIsOffForYawn: @MainActor () -> Bool = { true }
     /// Has the helper turn sleep back on, whoever turned it off.
     var allowSleep: @MainActor () async throws -> Void = { throw CancellationError() }
@@ -51,14 +51,14 @@ struct Pieces {
     var trashYawn: @MainActor () throws -> Void
     var quit: @MainActor () -> Void
     var surroundings: (any Surroundings)?
-    /// Has the helper keep the iPhone link's connection alive during sleep, until the task is cancelled. Says whenever it
-    /// knows whether that works.
+    /// Has the helper keep the iPhone link's connection alive during sleep, until the task is cancelled. Calls `tell`
+    /// with the reason if the iPhone can't wake this Mac, or with nil if it knows of none.
     typealias KeepReachable = @Sendable (_ tell: @escaping @Sendable (PhoneTrouble?) async -> Void) async -> Void
     var keepPhoneReachable: KeepReachable?
-    /// Whether this Mac has a network that leads to the internet.
+    /// Whether this Mac has a network that could lead to the internet. A router without internet counts too.
     var isOnline: @MainActor () -> Bool = { true }
 
-    /// From the system itself, because macOS may tell a program that was built with an older Xcode another number.
+    /// Read with `sysctl`, because macOS may tell a program that was built with an older Xcode another number.
     static let macOS: Int = {
         var text = [UInt8](repeating: 0, count: 32), size = text.count
         guard sysctlbyname("kern.osproductversion", &text, &size, nil, 0) == 0 else { return 0 }
@@ -66,7 +66,7 @@ struct Pieces {
     }()
 }
 
-/// An agent someone only has in the Terminal is approved with other words.
+/// Whether an agent is there as an app, or only as a command in Terminal. Setup explains the approval differently then.
 enum AgentForm { case app, command }
 
 /// `prepare` and `uninstall` may show macOS's password window, so they only run after the user pressed a button.
@@ -79,38 +79,39 @@ protocol RemovableBlocking: SleepBlocking {
 
 protocol PhonePairing: PhoneLinking {
     var isPaired: Bool { get }
-    /// Throws `PhoneIsTaken` if the iPhone button uses other keys than this Mac's, unless `replacing`.
+    /// Throws `PhoneIsTaken` if the pairing file has another Mac's key, unless `replacing`. `newKey` makes new keys.
     func pairIfNeeded(replacing: Bool, newKey: Bool) async throws
-    /// Makes the keys for Yawn's own shortcut, without touching iCloud Drive. Answers whether the iPhone also reads them
-    /// from there, because the code was used once.
+    /// Makes the keys for the Wake Mac shortcut that Yawn makes. If the QR code was used before, there may be a pairing
+    /// file in iCloud Drive. New keys then go in there too, and this returns true.
     func makeKeys(new: Bool) async throws -> Bool
-    /// Answers whether the iPhone button was this Mac's until now, or nil if nobody knows.
+    /// Returns whether the iPhone was set up for this Mac until now, or nil if Yawn can't tell.
     func unpair() async throws -> Bool?
-    /// Answers whether the keys are gone. They stay if a press has arrived.
+    /// Returns whether the keys are gone. They stay if a wake request was accepted.
     func unpairIfUnused() async throws -> Bool
     func owner() async -> ButtonOwner
 }
 
 struct PhoneIsTaken: Error {}
 
-/// Which server passes the presses on. In both, nil is Yawn's.
+/// The choice of the server that passes on the iPhone's wake requests. Nil always stands for Yawn's own.
 protocol ServerChoosing: Sendable {
     var ownServer: URL? { get }
     /// Throws a `ServerProblem` if no Yawn server answers at that address. Changes nothing.
     func server(at typed: String) async throws -> URL?
-    /// The iPhone's keys go too.
+    /// Also deletes the iPhone's keys.
     func use(_ server: URL?) async throws
 }
 
-/// Makes Wake Mac with this Mac's keys inside. It becomes a file for a moment, and `clean` deletes that.
+/// Makes the Wake Mac shortcut with this Mac's keys inside. That takes a file, and `clean` deletes all of these files.
 protocol ShortcutMaking: Sendable {
-    /// Opens it in Shortcuts. Answers whether there may be one already, and then `wasAdded` may not notice the new one.
+    /// Opens Wake Mac in Shortcuts. Returns whether there may have been one before. Then `wasAdded`
+    /// may not notice the new one.
     func add() async throws -> Bool
     func wasAdded() async -> Bool
-    /// The same Wake Mac as a new file, for AirDrop. It stays until `delete`.
+    /// Makes the same Wake Mac as a new file, for AirDrop. The caller has to `delete` it.
     func file() async throws -> URL
     func delete(_ file: URL)
-    /// Whether the user has any Wake Mac, or nobody knows.
+    /// Whether the user has any Wake Mac. Also true if Yawn can't find out.
     func isThere() async -> Bool
     func clean()
 }
@@ -121,7 +122,7 @@ enum LoginItemState { case on, off, turnedOffInSystemSettings }
     var state: LoginItemState { get }
     func turnOn() throws
     func turnOff() throws
-    /// Once it was turned off in System Settings, only the user can turn it on, there.
+    /// If the user turned Yawn off in System Settings, only the user can turn it on again, and only there.
     func openSystemSettings()
 }
 
@@ -132,7 +133,7 @@ struct NoPhone: PhoneLinking {
     func check() {}
 }
 
-/// Answers the screens. It knows nothing about how they look.
+/// Does the work behind Yawn's windows and menu. It knows nothing about how they look.
 @MainActor @Observable final class Controller: YawnControlling {
     private(set) var steps: [SetupStep: StepState] { didSet { stepsChanged(from: oldValue) } }
     @ObservationIgnored let popUps: PopUpKeeper?
@@ -148,7 +149,7 @@ struct NoPhone: PhoneLinking {
     var phoneIsLost: Bool {
         steps[.phone] != .notNeeded && !phoneIsPaired && coordinator.stepsThatWorked.contains(SetupStep.phone.rawValue)
     }
-    /// Also before the first press.
+    /// Whether this Mac has keys for the iPhone, even if no wake request has arrived yet.
     private var hasPhoneKeys = false
     private var keyIsMissing = false
     private(set) var phoneIsTaken = false
@@ -195,19 +196,24 @@ struct NoPhone: PhoneLinking {
     let accountCannotUpdate: Bool
     private(set) var removal = Removal.no
     var removingNeedsPassword: Bool { pieces.blocker.asksBeforeUninstall }
-    /// Someone who did a step once doesn't need the welcome again, even if something stopped working.
+    /// Whether any step of setup ever worked. Then the user doesn't need the welcome page again, even if
+    /// something stopped working.
     var hasBegunSetup: Bool { !coordinator.stepsThatWorked.isEmpty }
-    /// Yawn could never keep this Mac awake, because nobody gave the password. An older helper had it.
+    /// Whether the user never entered the password, so that Yawn could never keep this Mac awake. An outdated
+    /// helper shows that the user did.
     var neverHadPassword: Bool { !coordinator.stepsThatWorked.contains(SetupStep.keepAwake.rawValue) && !helperIsOutdated }
 
-    /// Whether opening Yawn opens setup too. Call once, after `start`. Someone whose helper is gone may think that everything
-    /// still works: Yawn was in the Trash for a while, or came to a new Mac without it. They see setup once, also after
-    /// logging in, and not again until a helper has worked in between. One that is old or slow to answer isn't gone.
+    /// Whether Yawn opens setup when it starts. Call once, after `start`. `quietly` means that macOS opened Yawn at
+    /// login. If the user never entered the password, setup opens every time except at login.
+    ///
+    /// If the helper worked before and is gone, the user may think that everything still works. That happens if Yawn was
+    /// in the Trash for a while, or came to a new Mac without the helper. The user then sees setup once, even at login,
+    /// and not again until a helper has worked in between. A helper that is outdated or slow to answer isn't gone.
     func opensSetup(quietly: Bool) -> Bool {
         if neverHadPassword { return !quietly }
         guard helperIsGone, removal == .no, !coordinator.stepsThatWorked.contains(Self.told(.keepAwake)) else { return false }
         coordinator.stepsThatWorked.insert(Self.told(.keepAwake))
-        guard coordinator.isSaved || !quietly else { return false }     // or it would come after every login
+        guard coordinator.isSaved || !quietly else { return false }     // if this can't be saved, setup would open at every login
         setupSaidIt = true
         return true
     }
@@ -223,24 +229,25 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var helperCheck: Task<Void, Never>?
     /// The helper worked before, and still didn't answer after a while.
     @ObservationIgnored private var helperIsLost = false
-    /// It isn't on this Mac at all.
+    /// The helper isn't installed on this Mac at all.
     @ObservationIgnored private var helperIsGone = false
-    /// Setup opened because of that, so no pop-up has to say it again.
+    /// Setup was opened because the helper is gone, so no pop-up has to say it again.
     @ObservationIgnored private var setupSaidIt = false
-    /// The pop-up about it was seen since Yawn was opened.
+    /// The user has seen the pop-up about the helper since Yawn was opened.
     @ObservationIgnored private var helperWasTold = false
     @ObservationIgnored private var reachable: Task<Void, Never>?
-    /// Nil if the iPhone can wake this Mac, or nobody knows yet.
+    /// Why the iPhone can't wake this Mac right now. Nil if it can, or if Yawn doesn't know yet.
     @ObservationIgnored private var trouble: PhoneTrouble?
     @ObservationIgnored private var troubleLasts: Task<Void, Never>?
     @ObservationIgnored private var phoneCheck: Task<Void, Never>?
     @ObservationIgnored private var forgetting: Task<Void, Never>?
     @ObservationIgnored private var afterWake: Task<Void, Never>?
-    /// Brings the agents' settings up to date after an update of Yawn. Nothing else may change them before it's done.
+    /// Brings Yawn's hooks in the agents' settings up to date, for example after an update of Yawn. Nothing else may
+    /// change them before this is done.
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var refreshed = false
     @ObservationIgnored private var watching: Task<Void, Never>?
-    /// The agents Yawn is no longer connected to, although nobody uninstalled them, and the user doesn't know yet.
+    /// Agents that are still installed but not connected to Yawn any more, and the user hasn't been told yet.
     @ObservationIgnored private var lost: Set<SetupStep> = []
     @ObservationIgnored private var updating: Task<Void, Never>?
     @ObservationIgnored private var counting: Task<Void, Never>?
@@ -252,25 +259,27 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var isTurningSleepOn = false
     @ObservationIgnored private var sleepWatch: Task<Void, Never>?
     @ObservationIgnored private var sleepLook: Task<Void, Never>?
-    /// It was already off ten minutes ago.
+    /// Something else had turned sleep off at both of the last two checks, ten minutes apart.
     @ObservationIgnored private var sleepStaysOff = false
     @ObservationIgnored private var removing: Task<Void, Never>?
-    /// The user can't change their mind any more.
+    /// Removing Yawn has passed the point where the user could still cancel.
     @ObservationIgnored private var removed = false
-    /// The user agreed, for the next try only.
+    /// For the next run of the iPhone step only: the user agreed to replace the other Mac.
     @ObservationIgnored private var mayReplacePhone = false
-    /// Wake Mac was opened in Shortcuts with the key that counts now. Its window there may still be open, also after a later try
-    /// that ended before it opened another one.
+    /// Wake Mac was opened in Shortcuts with the current key. Its window there may still be open, so the user may still
+    /// add it. That is also true after a later run of the step that ended before it opened another one.
     @ObservationIgnored private var mayStillBeAdded = false
-    /// For the next try only: the user asked for the code.
+    /// For the next run only: the user asked for the QR code.
     @ObservationIgnored private var usesPhoneCode = false
-    /// For the next try only: Wake Mac opens in Shortcuts, also if there seems to be one.
+    /// For the next run only: open Wake Mac in Shortcuts, even if there seems to be one already.
     @ObservationIgnored private var addsShortcut = false
-    /// The iPhone step is open again although it may be done already, so it isn't put back to done in the meantime.
+    /// The iPhone step was opened again after setup. The iPhone may still be set up from before, and this keeps
+    /// `checkSteps` from setting the step back to done in the meantime.
     @ObservationIgnored private var phoneStepIsOpen = false
-    /// When that page switched waking from the iPhone back on. Without a press since, it goes off again.
+    /// When the reopened iPhone step turned waking from the iPhone back on. If no wake request arrives after that,
+    /// closing the step turns it off again.
     @ObservationIgnored private var turnedPhoneOn: Date?
-    /// For the next try only.
+    /// For the next run only: make a new key.
     @ObservationIgnored private var makesNewKey = false
 
     init(_ pieces: Pieces) {
@@ -320,7 +329,7 @@ struct NoPhone: PhoneLinking {
     }
 
     private func stepsChanged(from old: [SetupStep: StepState]) {
-        // The iPhone link only asks the new helper again in a moment. Until then the old answer says nothing.
+        // The iPhone link only asks the new helper in a moment. Until then its last answer is out of date.
         if old[.keepAwake] != .done, steps[.keepAwake] == .done, lastingTrouble == .helper { waitForPhone() }
         if !removed {
             let done = steps.filter { $0.value == .done }.keys
@@ -331,12 +340,14 @@ struct NoPhone: PhoneLinking {
         updatePopUp()
     }
 
-    /// Only what worked before. Steps the user skipped are their choice.
+    /// What the pop-up says that Yawn needs. Only about things that worked before, because skipping a
+    /// step is the user's choice.
     private var need: YawnNeed? {
         let password: YawnNeed? = helperIsLost && steps[.keepAwake] == .waiting ? .password : nil
         if password != nil, !helperIsOutdated { return setupSaidIt ? nil : password }
         if let reason = status.cutOff { return .cutOff(reason) }
-        // The old helper still works, so what Yawn no longer hears goes first. Once is enough for the update.
+        // An outdated helper still works, so a lost connection to an agent comes first. The pop-up about the update
+        // only has to be seen once each time Yawn is opened.
         let update = helperWasTold ? nil : password
         guard refreshed else { return update }
         if stoppedWorking(.claude, .claude) || stoppedWorking(.codex, .codex) { return .setup }
@@ -354,14 +365,16 @@ struct NoPhone: PhoneLinking {
 
     private func isSilent(_ agent: AgentKind) -> Bool { pieces.hooks.status(of: agent) == .silent }
 
-    /// Saved like `told`, but for good: trying again looks as if it worked, until the agent works without a word once more.
+    /// Saved like `told`, but never removed. After another try the step looks done, until the agent works again without
+    /// telling Yawn. That shouldn't bring the pop-up back.
     private static func silent(_ step: SetupStep) -> String { "\(step.rawValue) is silent" }
 
     // MARK: - An agent's settings without Yawn
 
     private static let agents = [(SetupStep.claude, AgentKind.claude), (.codex, .codex)]
 
-    /// Saved with the steps that worked, for an agent or a helper whose loss the user has heard of. It goes once that works again.
+    /// The entry in `stepsThatWorked` that means the user was told about the loss of this agent or the helper. It is
+    /// removed once that works again.
     private static func told(_ step: SetupStep) -> String { "\(step.rawValue) is gone" }
 
     /// Yawn's entries are gone, or the file can't be read or turns them off. The agent may have been reset, or its settings
@@ -401,7 +414,8 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    /// "Finish setup" is about every loss. The other pop-up names the agents, and one lost since then still gets its own.
+    /// The user has seen a pop-up. "Finish setup" covers every lost agent. The pop-up about the connection names the
+    /// agents, so one that is lost later still gets its own.
     private func wasSeen(_ need: YawnNeed) {
         var told: Set<SetupStep> = [], silent: [SetupStep] = []
         switch need {
@@ -417,7 +431,7 @@ struct NoPhone: PhoneLinking {
         updatePopUp()
     }
 
-    /// Nothing tells Yawn when somebody turns the helper off or takes it away, but then the Mac can't be kept awake.
+    /// Nothing tells Yawn when the helper is turned off or deleted. So check it if holding the Mac awake fails.
     private func missHelper() {
         // At the first failure, because the helper lets a closed Mac sleep after 15 s.
         if status.problem != nil { reopenIfReplaced() }
@@ -463,7 +477,8 @@ struct NoPhone: PhoneLinking {
         if await pieces.ownShortcut?.wasAdded() == true { sawShortcut = true; shortcutWasAdded() }
     }
 
-    /// A window may have been open all along. iCloud Drive needs a moment for what changed meanwhile.
+    /// Call this when the Mac wakes. A window of Yawn may have stayed open, so `cameToFront` isn't called. iCloud Drive
+    /// needs a moment for what changed during sleep, so this waits a minute.
     func wokeUp() {
         afterWake?.cancel()
         afterWake = Task {
@@ -499,7 +514,7 @@ struct NoPhone: PhoneLinking {
     }
 
     func stop(macIsShuttingDown: Bool = false) async {
-        await removing?.value       // half removed is worse than a moment later
+        await removing?.value       // half removed would be worse than quitting a moment later
         forgetting?.cancel()
         pieces.ownShortcut?.clean()
         stopWatching()
@@ -530,11 +545,12 @@ struct NoPhone: PhoneLinking {
 
     // MARK: - Sleep turned off by something else
 
-    /// The helper leaves a note before it turns sleep off, and takes it away after sleep is back. So sleep that is off
-    /// before and after looking for that note, without one, is somebody else's. For example another app's, or an old Mac's
-    /// whose settings were moved to this one.
+    /// Whether something other than Yawn turned sleep off. That can be another app, or settings that came from an old Mac.
+    ///
+    /// The helper creates its marker file before it turns sleep off, and deletes it after sleep is back on. So this checks
+    /// sleep, then the marker file, then sleep again. If sleep is off both times and there is no file, it wasn't Yawn.
     var sleepIsOffElsewhere: Bool {
-        access(keyPath: \.sleepIsOffElsewhere)      // macOS tells nobody, but Yawn may have changed it. See `lookAtSleep`.
+        access(keyPath: \.sleepIsOffElsewhere)      // macOS doesn't say when this changes. After Yawn changed it, `lookAtSleep` does
         return removal == .no && !quitsForUpdate && pieces.sleepIsOff() == true && !pieces.sleepIsOffForYawn() && pieces.sleepIsOff() == true
     }
 
@@ -555,7 +571,7 @@ struct NoPhone: PhoneLinking {
         if steps[.keepAwake] != .done {
             let before = steps[.keepAwake]
             await run(.keepAwake)
-            // The user only said no to this, so nothing else is missing now.
+            // The user only cancelled the password for this. That is no reason for setup to ask for something now.
             if before == .waiting, steps[.keepAwake] == .needsYou("") { show(.waiting, for: .keepAwake) }
             guard steps[.keepAwake] == .done, removal == .no else { return }
         }
@@ -564,7 +580,7 @@ struct NoPhone: PhoneLinking {
         guard removal == .no else { return }
         // What macOS says counts, not what the helper says.
         if sleepIsOffElsewhere { return sleepTrouble = worked ? .offAgain : .failed }
-        knowsSleepIsOff = false      // if it's ever off again, that is news
+        knowsSleepIsOff = false      // if something turns sleep off again later, the user should hear about it
         coordinator.sleepIsBack()
         // An app that wants it off may do that again right away.
         sleepWatch = Task {
@@ -587,12 +603,13 @@ struct NoPhone: PhoneLinking {
         let state = pieces.login.state, on = state == .on
         if loginIsOn != on { loginIsOn = on }
         guard removal == .no, let thisMac = pieces.thisMac else { return }
-        // On another Mac than before, off only means that macOS doesn't know Yawn there yet.
+        // If Yawn's files came from another Mac, "off" only means that macOS doesn't know Yawn on this one yet.
+        // So keep the other Mac's mark.
         let mac = on ? thisMac : state == .off && isOnNewMac ? coordinator.loginItemMac : nil
         if coordinator.loginItemMac != mac { coordinator.loginItemMac = mac }
     }
 
-    /// Yawn's files came from another Mac, where it opened at login until the end.
+    /// Yawn's files came from another Mac, and at the last check there Yawn opened at login.
     private var isOnNewMac: Bool {
         guard let before = coordinator.loginItemMac, let thisMac = pieces.thisMac else { return false }
         return before != thisMac
@@ -604,15 +621,17 @@ struct NoPhone: PhoneLinking {
         openAtLoginOnce()
     }
 
-    /// Restarting the Mac with setup still open ends setup like closing its window. Otherwise Yawn wouldn't open again, and
-    /// the user might count on it.
+    /// Whether Yawn is useful already. Then restarting the Mac with setup still open finishes setup, like closing its
+    /// window. Otherwise Yawn wouldn't open again, and the user might count on it.
     private var worksAlready: Bool {
         steps[.keepAwake] == .done && [.claude, .codex, .phone].contains { steps[$0] == .done }
     }
 
-    /// Turns opening at login on, once ever on each Mac, and only if Yawn can really do something. Setup counts as finished on its
-    /// last page, or when every step is done, because people close the window before that. The password may also come
-    /// later, so this runs whenever a step may have changed.
+    /// Turns on opening at login once, and once more on a new Mac if Yawn still opened at login on the old one. Only
+    /// does it if Yawn can keep the Mac awake.
+    ///
+    /// Setup counts as finished on its last page. It also does when every step is done, because some people close the
+    /// window before the last page. The password may come later than that, so this runs whenever a step may have changed.
     private func openAtLoginOnce() {
         guard !removed, coordinator.setupWasFinished || isSetUp, !coordinator.loginItemWasSet || isOnNewMac, steps[.keepAwake] == .done else { return }
         if pieces.login.state == .off { try? pieces.login.turnOn() }
@@ -622,9 +641,11 @@ struct NoPhone: PhoneLinking {
 
     // MARK: - Updating
 
-    /// Installs a new version once three looks in a row found nothing going on. If Yawn didn't quit, it tries again.
-    /// Looks only count while the Mac stays awake. A sleeping Mac with an open lid wakes for a few seconds now and then, and could
-    /// be asleep again before the new Yawn has its connection. Then the iPhone couldn't wake it.
+    /// Installs a new version once three checks in a row, 20 s apart, found nothing that this would disturb. If Yawn
+    /// didn't quit, this tries again.
+    ///
+    /// A check only counts if the Mac stayed awake since the one before. A sleeping Mac with an open lid wakes for a few
+    /// seconds now and then. It could be asleep again before the new Yawn is connected, and then the iPhone couldn't wake it.
     private func update(_ install: @escaping () -> Void) {
         updating?.cancel()
         updating = Task {
@@ -642,8 +663,9 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    /// Nothing is going on that a restart of Yawn would disturb. Without the password, the new version would open setup
-    /// by itself. `hold` includes the minutes after an agent stopped or the iPhone woke the Mac.
+    /// Whether nothing is going on that restarting Yawn would disturb. Without the password, the new version would open
+    /// setup by itself, so that counts too. In the minutes after an agent stopped or the iPhone woke the Mac,
+    /// `decision` is still `.hold`.
     private var mayUpdate: Bool {
         pieces.updates?.isOn == true && removal == .no && refreshed && !neverHadPassword
             && running.values.allSatisfy { $0 == 0 } && !isTurningSleepOn && !pieces.isInUse()
@@ -651,7 +673,8 @@ struct NoPhone: PhoneLinking {
             && status.questions.isEmpty && status.mac.lidClosedSince == nil
     }
 
-    /// Yawn is asked to quit for a new version, but something began a moment ago. Logging out is never held up.
+    /// Whether Yawn should refuse to quit for a new version, because something began a moment ago. Never if macOS
+    /// asked: then it is logging out, restarting or shutting down.
     func updateCameTooLate(macOSAsked: Bool = false) -> Bool { !macOSAsked && quitsForUpdate && !mayUpdate }
 
     /// The helper only listens to the app in Applications. Another user of this Mac can put a new Yawn there without this one
@@ -664,21 +687,25 @@ struct NoPhone: PhoneLinking {
 
     // MARK: - Telemetry
 
-    /// Looks once an hour, and first an hour after Yawn was opened, so there is time to turn it off. After sleep an overdue
-    /// wait ends at once, so the last minute is one of its own: until then the Mac has better things to do.
+    /// Checks once an hour whether to send today's message. The first check is an hour after Yawn was opened, so that
+    /// the user has time to turn this off.
+    ///
+    /// If a wait runs out while the Mac sleeps, it ends right at the wake. The last minute is a wait of its own, so
+    /// that the message usually isn't sent in that moment.
     private func countDaily(_ send: @Sendable (Bool) async -> Bool) async {
         while true {
             do { try await pieces.clock.sleep(3540); try await pieces.clock.sleep(60) } catch { return }
             let today = Int(pieces.clock.now.timeIntervalSince1970 / 86_400), before = coordinator.lastCounted
             guard mayCount, today != before else { continue }
-            // Noted first. If the answer gets lost, this day or this Mac may be missing, but it never counts twice.
+            // Saved before sending. If the answer gets lost, this day or this Mac may be missing in the count,
+            // but it is never counted twice.
             coordinator.lastCounted = today
             let mayHaveLeft = coordinator.isSaved ? await send(before == nil) : false
             if !mayHaveLeft, !removed { coordinator.lastCounted = before }
         }
     }
 
-    /// Only while the Mac is awake anyway. A closed one may just be awake for a moment on its own.
+    /// Only while Yawn holds the Mac awake or the lid is open. A closed Mac may just be awake for a moment by itself.
     private var mayCount: Bool {
         guard settings.countsThisMac, coordinator.setupWasBegun, removal == .no else { return false }
         if case .hold = status.decision { return true }
@@ -687,17 +714,19 @@ struct NoPhone: PhoneLinking {
 
     // MARK: - Setup
 
-    /// Without a counter the first screen doesn't mention it, so a later version with one must not take this for a yes.
+    /// Without a counter, setup's first page doesn't mention it. So nothing is saved then, or a later version with a
+    /// counter would take it for a yes.
     func beginSetup() { if pieces.sendCount != nil { coordinator.setupWasBegun = true } }
 
-    /// Looks at what is really in place, without changing anything or asking for anything.
+    /// Updates `steps` with what is really in place, without asking the user for anything. It may also turn on opening
+    /// at login, see `openAtLoginOnce`.
     private func checkSteps() async {
-        // A helper that is just being replaced would look broken.
+        // While the helper is being replaced, it would look broken.
         for step in SetupStep.allCases where step != .keepAwake || settingUpBlocker == nil {
             let found = await state(of: step)
             guard running[step, default: 0] == 0, steps[step] != found, step != .phone || !phoneStepIsOpen else { continue }
             if found == .waiting {
-                // Keep telling the user what is missing.
+                // If the step asks the user for something or shows an error, that stays.
                 switch steps[step] {
                 case .needsYou, .failed: continue
                 default: break
@@ -718,10 +747,13 @@ struct NoPhone: PhoneLinking {
         if phoneShortcut == nil, running[.phone, default: 0] == 0, lacksOnlyPress { phoneShortcut = .added }
     }
 
-    /// Opening the iPhone's page makes keys. If the user leaves it before the first press, they go again, and Wake Mac on
-    /// the iPhone says to finish setup. If Yawn quit on that page, they go when it opens again. After taking over from
-    /// another Mac they stay: the iPhone has the shortcut already. So do the ones inside Yawn's own shortcut, once that was added
-    /// or may have been: without its key it would never work, and nobody would know why.
+    /// Opening the iPhone step makes keys if there are none. If the user leaves it before the first wake request, this
+    /// deletes them again, and Wake Mac on the iPhone then says to finish setup. If Yawn quit during the step, this
+    /// happens when Yawn is opened again.
+    ///
+    /// After taking over from another Mac the keys stay, because the iPhone already has the shortcut. They also stay if
+    /// the user added the Wake Mac that Yawn made, or may have added it. Without its key that shortcut would never
+    /// work, and nobody would know why.
     private func forgetUnusedKeys() {
         guard coordinator.madePhoneKeys, !coordinator.heardFromPhone, forgetting == nil, let link = pieces.phone?.link, removal == .no,
               running[.phone, default: 0] == 0, !phoneStepIsOpen else { return }
@@ -733,7 +765,8 @@ struct NoPhone: PhoneLinking {
     }
 
     private func forget(_ link: any PhonePairing, wasOpened: Bool) async {
-        // Its window in Shortcuts stays open when the user leaves the page here, and they may still add it for ten minutes.
+        // The window in Shortcuts stays open when the user leaves the step here. So for ten minutes, check
+        // whether they still add Wake Mac.
         for look in 0...20 {
             if await pieces.ownShortcut?.isThere() == true {
                 if wasOpened, await pieces.ownShortcut?.wasAdded() == true { sawShortcut = true; keepAddedShortcut() }
@@ -742,7 +775,8 @@ struct NoPhone: PhoneLinking {
             guard wasOpened, look < 20 else { break }
             do { try await pieces.clock.sleep(30) } catch { return }        // the user is back on that page, or removes Yawn
         }
-        // If a press came first after all, `checkForAWhile` notices it once the coordinator has heard of it.
+        // If a wake request came first after all, the keys stay. `checkForAWhile` notices it once the
+        // coordinator has heard of it.
         guard !Task.isCancelled, (try? await link.unpairIfUnused()) == true else { return }
         coordinator.madePhoneKeys = false
         phoneShortcut = nil
@@ -757,7 +791,7 @@ struct NoPhone: PhoneLinking {
             guard new != lastingTrouble else { return }
             lastingTrouble = new
             troubleLasts?.cancel()
-            if steadyTrouble == .noServer { steadyTrouble = nil }       // any other reason means that it's connected again
+            if steadyTrouble == .noServer { steadyTrouble = nil }       // any other reason means that the server is reached again
             if new != steadyTrouble { waitUntilItLasts() }
         } else if (old == nil) != (new == nil) { waitForPhone() }
     }
@@ -805,7 +839,8 @@ struct NoPhone: PhoneLinking {
         switch step {
         case .keepAwake:
             let found = await lookAtHelper()
-            // Nothing works from another folder, the password included, so this doesn't wait until someone enters it.
+            // Outside the Applications folder nothing works, not even installing the helper. So show this error now,
+            // not only after the user has clicked to enter the password.
             if case .unavailable(let why) = found, why.contains("Applications folder") { return .failed(why) }
             return found == .ready ? .done : .waiting
         case .claude: return hookState(.claude)
@@ -825,7 +860,7 @@ struct NoPhone: PhoneLinking {
         return found
     }
 
-    /// Connected since Yawn was opened, before anybody used them.
+    /// Agents that Yawn connected since it was opened, before they were ever used.
     private var neverOpened: Set<AgentKind> = []
 
     private func hookState(_ agent: AgentKind) -> StepState {
@@ -836,9 +871,10 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    /// Many people only chat in ChatGPT or Claude. The agent inside makes its folder when it's first used, and until then
-    /// it's left out if the other one is used, or was installed for the Terminal, where nobody only chats. If nothing tells
-    /// them apart, both are connected before their first start.
+    /// Many people only chat in the ChatGPT or Claude app and never use the agent inside. The agent makes its folder
+    /// when it is first used. Until then, its step isn't needed if the other agent is used. It isn't needed either if
+    /// this agent is an app and the other one a command in Terminal, because nobody only chats there. If nothing tells
+    /// the two apart, both are connected before their first start.
     private func otherAgentIsUsed(than agent: AgentKind) -> Bool {
         let installed = pieces.installedAgents()
         return AgentKind.allCases.contains { other in
@@ -848,7 +884,8 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    /// What opening Yawn again shows. Without the password it can't do its job, so then it is setup.
+    /// What the user sees when they open Yawn again while it runs: Settings if true, setup if false. Without the
+    /// password Yawn can't do its job, so then it is setup.
     var opensSettings: Bool {
         if removal != .no { return true }
         let lacksPassword = switch steps[.keepAwake] {
@@ -906,8 +943,8 @@ struct NoPhone: PhoneLinking {
         }
     }
 
-    /// Two password windows must never be open at once. A window that was closed and opened again waits for the same answer, and
-    /// leaving it doesn't end what the user has already said yes to.
+    /// Two password windows must never be open at once. If the user closes setup and opens it again, the new run waits
+    /// for the same task. Leaving the step doesn't cancel what the user has already agreed to.
     private func setUpBlockerOnce() async throws {
         let task = settingUpBlocker ?? Task { defer { settingUpBlocker = nil }; try await setUpBlocker() }
         settingUpBlocker = task
@@ -918,7 +955,7 @@ struct NoPhone: PhoneLinking {
         if hookState(agent) == .notNeeded { return show(.notNeeded, for: step) }
         if pieces.hooks.status(of: agent) == .agentMissing { neverOpened.insert(agent) }
         await refreshing?.value
-        try await Task.detached { [hooks = pieces.hooks] in try hooks.install(for: agent) }.value     // runs Codex for a moment
+        try await Task.detached { [hooks = pieces.hooks] in try hooks.install(for: agent) }.value     // may run Codex for a moment
         while true {
             switch pieces.hooks.status(of: agent) {
             case .installed: return show(.done, for: step)
@@ -941,7 +978,7 @@ struct NoPhone: PhoneLinking {
 
     private func setUpPhone() async throws {
         guard let phone = pieces.phone else { return show(.notNeeded, for: .phone) }
-        try Task.checkCancellation()        // what the user asked for is meant for the next one
+        try Task.checkCancellation()        // the choices below are meant for the next run
         phoneCheck?.cancel()
         phoneCheck = nil
         forgetting?.cancel()
@@ -952,12 +989,14 @@ struct NoPhone: PhoneLinking {
         let addsShortcut = addsShortcut
         var newKey = makesNewKey
         (mayReplacePhone, usesPhoneCode, makesNewKey, self.addsShortcut) = (false, false, false, false)
-        // Another shortcut would only be in the way. But "Next" was maybe pressed without adding it, or it was deleted since.
+        // If the user has Wake Mac already, another one would only be in the way. But they may have clicked "Next"
+        // without adding it, or deleted it since. So look for it.
         let isAdded = lacksOnlyPress && !addsShortcut && !newKey && !usesCode ? await pieces.ownShortcut?.isThere() == true : false
         try Task.checkCancellation()
-        var since: Date?        // only a press after this counts
+        var since: Date?        // if set, only a wake request after this time counts
 
-        /// Only presses with these keys count. A new Mac may have got the old one's settings, with a press in them.
+        /// Runs once the keys are there. Only wake requests with these keys count. So if the keys are new, forget the
+        /// earlier ones, even those in settings that came from an old Mac.
         func hasKeys(areNew: Bool) {
             if areNew { coordinator.forgetPhone(); coordinator.madePhoneKeys = !replacing }
             if areNew || newKey { mayStillBeAdded = false }
@@ -975,18 +1014,18 @@ struct NoPhone: PhoneLinking {
             phoneShortcut = isAdded ? .added : .making
             do {
                 let hasFile = try await phone.link.makeKeys(new: newKey)
-                // The iPhone gets a new key by itself only through the file.
+                // The iPhone only gets a new key by itself through the pairing file.
                 hasKeys(areNew: isFirst || newKey && !hasFile)
                 newKey = false
                 if !isAdded {
                     sawShortcut = false
                     phoneShortcut = .open(mayReplace: try await own.add())
                     mayStillBeAdded = true
-                    if sendsAutomation { coordinator.madeWakeMac() }       // otherwise the iPhone's list would be empty
+                    if sendsAutomation { coordinator.madeWakeMac() }       // without an automation in Wake Mac, the iPhone's list would be empty
                 }
             } catch {
                 try Task.checkCancellation()
-                phoneShortcut = nil         // then the code has to do. What went wrong here helps nobody
+                phoneShortcut = nil         // use the QR code instead. What went wrong here wouldn't help the user
             }
         }
         if phoneShortcut == nil {
@@ -1001,11 +1040,11 @@ struct NoPhone: PhoneLinking {
             phoneLink = phone.shortcut
         }
         if phoneShortcut != .added { coordinator.addedWakeMac() }
-        try Task.checkCancellation()        // a slow pairing the user has moved on from says nothing about the one after it
+        try Task.checkCancellation()        // the user may have left the step during a slow pairing
         var seconds = 0
         while since.map({ (coordinator.lastPress ?? .distantPast) < $0 }) ?? !coordinator.heardFromPhone {
             show(.needsYou(""), for: .phone)
-            seconds += 1        // looking starts a program, and the window may stay open all day
+            seconds += 1        // checking starts a program, and the window may stay open all day
             if seconds % (seconds < 300 ? 2 : 30) == 0 { await checkShortcut() }
             try await pieces.clock.sleep(1)
         }
@@ -1041,12 +1080,12 @@ struct NoPhone: PhoneLinking {
         return problem
     }
 
-    /// Wake Mac was added in an earlier visit, and never pressed.
+    /// Only the first wake request is missing: the iPhone should have Wake Mac from an earlier run of this step.
     private var lacksOnlyPress: Bool {
         pieces.ownShortcut != nil && pieces.phone?.link.isPaired == true && !coordinator.madePhoneKeys && !coordinator.heardFromPhone
     }
 
-    /// It has its key inside, so that key has to stay, also if the user presses it another day.
+    /// Wake Mac has its key inside, so that key has to stay, even if the user taps it on another day.
     func shortcutWasAdded() {
         guard case .open = phoneShortcut else { return }
         keepAddedShortcut()
@@ -1063,8 +1102,9 @@ struct NoPhone: PhoneLinking {
         phoneShortcut = .making
     }
 
-    /// The file has the key inside, so it goes as soon as macOS's window is closed or the user leaves the page. Only one that
-    /// was sent stays a little: macOS can say so before it has read the file. The iPhone's step ending or Yawn quitting deletes it too.
+    /// The file has the key inside, so it is deleted as soon as macOS's AirDrop window is closed or the user leaves the
+    /// page. If it was sent, it stays for 90 s more, because macOS can say so before it has read the file. It is also
+    /// deleted when the iPhone step ends or Yawn quits.
     func sendShortcut() async -> PhoneSending {
         guard let own = pieces.ownShortcut, let airDrop = pieces.airDrop, pieces.phone?.link.isPaired == true, removal == .no else { return .notPossible }
         guard let file = try? await own.file() else { return Task.isCancelled ? .closed : .notPossible }
@@ -1090,7 +1130,8 @@ struct NoPhone: PhoneLinking {
         show(.waiting, for: .phone)
     }
 
-    /// Someone who only looked at the code is still set up, or still has it off.
+    /// If the user only looked at the step, the iPhone stays set up. If waking from the iPhone was off before and no
+    /// wake request has arrived since, it is turned off again.
     func closePhoneStep() {
         guard phoneStepIsOpen else { return }
         phoneStepIsOpen = false
@@ -1114,7 +1155,7 @@ struct NoPhone: PhoneLinking {
     // MARK: - Removing
 
     func remove() async {
-        // The helper would come after Yawn is gone.
+        // Otherwise the helper would be installed after Yawn is gone.
         if settingUpBlocker != nil { return }
         if removing == nil, removal == .no {
             removal = .running
@@ -1126,10 +1167,11 @@ struct NoPhone: PhoneLinking {
         await removing?.value
     }
 
-    /// Returns how it ended. That is `no` if the user said no to macOS and nothing changed.
+    /// Returns how it ended. `.no` means that the user cancelled in macOS's password window and nothing changed.
     private func takeAway() async -> Removal {
         var left: [String] = []
-        // First, because the user can still change their mind at the password window. It gives sleep back too.
+        // The helper goes first, because the user can still cancel in the password window. Removing the
+        // helper also turns sleep back on.
         var helperGone = true
         do { try await pieces.blocker.uninstall() } catch BlockerError.cancelled { return .no } catch {
             helperGone = false
@@ -1163,7 +1205,8 @@ struct NoPhone: PhoneLinking {
         await forgetting?.value
         pieces.ownShortcut?.clean()
         let usedPhone = pieces.phone?.link.isPaired == true || coordinator.heardFromPhone
-        // Opened in Shortcuts, but never added. The one with the code comes another way, so nobody knows about that one.
+        // Whether Wake Mac was opened in Shortcuts but never added. The shared one from the QR code isn't added on this
+        // Mac, so Yawn can't tell for that one.
         let hasNoShortcut = coordinator.madePhoneKeys && !coordinator.heardFromPhone && phoneShortcut != .code
             ? await pieces.ownShortcut?.isThere() == false : false
         // The iPhone may wake another Mac by now, and then it still needs the shortcut.
@@ -1179,8 +1222,8 @@ struct NoPhone: PhoneLinking {
             shortcut = "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive."
         }
 
-        // Which entries in the agents' settings are Yawn's is only worth keeping if some are left there.
-        // Yawn's own go either way, above all the iPhone's keys.
+        // If Yawn's entries are left in an agent's settings, the files that say which ones are Yawn's are kept. The
+        // files in `own` are deleted in any case, above all the iPhone's keys.
         let own = ["state.json", "events", "iphone.json", "iphone-next.json", "messages.json", "server.txt"]
         let saved = hooksGone ? [pieces.folder] : own.map { pieces.folder.appending(path: $0) }
         saved.forEach { try? FileManager.default.removeItem(at: $0) }
@@ -1190,13 +1233,13 @@ struct NoPhone: PhoneLinking {
         pieces.forgetPreferences()
         readPairing()
 
-        // Before the user reads anything. They may close the window, restart the Mac or leave it open for days, and a new Yawn
-        // may be in the same place by then. This one runs on from the Trash.
+        // Move Yawn to the Trash before the user reads the last page. They may close the window, restart the Mac or leave
+        // the window open for days, and by then a new Yawn may be in the same place. This one keeps running from the Trash.
         var inTrash = true
         do { try pieces.trashYawn() } catch { inTrash = false }
         if left.isEmpty, inTrash {
             if shortcut == deleteShortcut { return .done("Now delete the Wake Mac shortcut on your iPhone.") }
-            // If macOS didn't say anything about sleep, neither does Yawn.
+            // If macOS didn't say whether sleep is on, Yawn doesn't claim that it is.
             return .done(shortcut ?? (off == false ? "Your Mac goes to sleep as usual again." : "The app is in the Trash."))
         }
         if let shortcut { left.append(shortcut) }

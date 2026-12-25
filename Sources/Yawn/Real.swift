@@ -8,7 +8,7 @@ import YawnMac
 import YawnPower
 
 enum Config {
-    /// Both are needed before "Wake from iPhone" can be offered. Until then its setup step doesn't show.
+    /// Both are needed for waking from the iPhone. Without them, setup doesn't show that step.
     static let relay: URL? = nil
     static let shortcut: URL? = nil
     /// Counts how many Macs use Yawn, see counter/. Without it nothing is sent, and nothing on the screens mentions it.
@@ -63,23 +63,23 @@ extension Pieces {
             // can't be started, this one stays open.
             reopen: { if OpenAgain().afterQuitting() != nil { kill(getpid(), SIGTERM) } },
             forgetPreferences: {
-                OpenAgain.stop()        // the end of removing Yawn
+                OpenAgain.stop()        // this is the end of removing Yawn, so it shouldn't open again
                 UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID)
             },
             trashYawn: {
-                NSApp.disableRelaunchOnLogin()      // its last page may still be open when the Mac restarts
+                NSApp.disableRelaunchOnLogin()      // the last page may still be open when the Mac restarts, and macOS would open Yawn again
                 try Trash.move(Bundle.main.bundleURL)
             },
             quit: quitYawn, surroundings: MacSurroundings(),
             keepPhoneReachable: reachable, isOnline: { Online.isOn() })
     }
 
-    /// Only in Applications. Anywhere else, every new version would ask again to be moved there.
+    /// Nil unless this copy is in Applications. Anywhere else, every new version would ask again to be moved there.
     @MainActor static func updates(at bundlePath: String, _ make: () -> (any Updating)?) -> (any Updating)? {
         MoveToApplications.isNeeded(bundlePath: bundlePath) ? nil : make()
     }
 
-    /// Setup and settings have a title bar. The open menu has the keyboard.
+    /// Setup and Settings have a title bar. The menu doesn't, but it has the keyboard while it is open.
     @MainActor static func isInUse(keyWindow: NSWindow?, windows: [NSWindow]) -> Bool {
         keyWindow != nil || windows.contains { ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled) }
     }
@@ -91,7 +91,7 @@ extension Pieces {
         return (try? PhoneLink(relay: relay, pairingFolder: shortcuts)).map { ($0, shortcut) }
     }
 
-    /// Whatever else may open such files on this Mac.
+    /// Uses Apple's Shortcuts, even if another app opens such files on this Mac.
     @Sendable private static func openInShortcuts(_ file: URL) async -> Bool {
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.shortcuts") else { return false }
         return (try? await NSWorkspace.shared.open([file], withApplicationAt: app, configuration: .init())) != nil
@@ -105,11 +105,12 @@ extension Pieces {
         }
     }
 
-    /// Where setup sends the user, and what that app opens.
+    /// Which app setup opens for an agent, and which page or folder in it.
     static func place(of agent: AgentKind, app: URL?, terminal: URL?) -> (app: URL, page: URL?)? {
         // Yawn gets approved in ChatGPT's settings. There is no link to the page inside them.
         if let app { return (app, agent == .codex ? URL(string: "codex://settings") : nil) }
-        // A folder gets a new window. The one that is open may be busy, and a Codex that already runs doesn't ask about Yawn.
+        // Opening a folder gives a new Terminal window. A window that is already open may be busy, and a Codex that
+        // already runs doesn't ask about Yawn.
         return terminal.map { ($0, .homeDirectory) }
     }
 }
@@ -118,8 +119,8 @@ extension Pieces {
     /// Something to open: a page in an app, only the app, or a page in the browser.
     struct Place: Equatable { var app: URL?, page: URL? }
 
-    /// Where the iPhone gets its permission to start work. The best place comes first. The last one says how it is done, for
-    /// someone whose app is gone or can't be opened.
+    /// The places where the user can allow the iPhone to start work, best one first. The last one is a help page, in
+    /// case the app is missing or can't be opened.
     static func remoteControl(of agent: AgentKind, app: URL?) -> [Place] {
         let (page, help) = switch agent {
         case .claude: ("claude://claude.ai/settings/claude-code", "https://code.claude.com/docs/en/remote-control")
@@ -145,7 +146,7 @@ extension Pieces {
 }
 
 enum PhoneConnection: Equatable {
-    /// The two in the middle are ones that macOS can't keep during sleep.
+    /// macOS can't keep `unusable` and `vpnOrCable` alive during sleep.
     case none, unusable, vpnOrCable, usable(KeptConnection)
 
     init(_ live: LiveConnection?, canKeep: (_ address: String) -> Bool = SleepNetwork.keeps,
@@ -159,10 +160,14 @@ enum PhoneConnection: Equatable {
     }
 }
 
-/// Tells the helper about every new connection of the iPhone link. There only is one while an iPhone is paired and may
-/// wake this Mac. Asks again every minute, because the helper may have been restarted, updated or installed since, and
-/// sooner if it failed. `isOn` says whether macOS keeps connections at all. `log` gets a line for each connection, and one
-/// more whenever that changes. `tell` hears what keeps the iPhone from waking this Mac, or nil once the helper has the connection.
+/// Tells the helper about every new connection of the iPhone link, so that it is kept alive during sleep. There is only
+/// a connection while an iPhone is paired and may wake this Mac.
+///
+/// This asks again every minute, because the helper may have been restarted, updated or installed since, and already
+/// after 20 s if it didn't work.
+///
+/// `isOn` says whether macOS keeps connections alive at all. `log` gets a line for each connection, and one more
+/// whenever the result changes. `tell` gets the reason if the iPhone can't wake this Mac, or nil if none is known.
 func keepReachable<Connections: AsyncSequence>(_ connections: Connections, clock: any TimeKeeping = SystemClock(),
                    isOn: @escaping @Sendable () -> Bool, log: @escaping @Sendable (String) -> Void = { _ in }, tell: @escaping @Sendable (PhoneTrouble?) async -> Void,
                    _ keep: @escaping @Sendable (KeptConnection?) async throws -> Void) async
@@ -191,7 +196,8 @@ where Connections.Element == PhoneConnection {
                     line += (error as? HelperError).map { "\($0)" } ?? "error"
                     switch error as? HelperError {
                     case .refused: trouble = .macOS
-                    // The helper wouldn't do it for this user now, whatever macOS says. Nobody is looking either.
+                    // The helper refuses because this user isn't on screen, so what macOS would say isn't known. This
+                    // user can't see Yawn now either.
                     case .notOnScreen: trouble = nil
                     default: break
                     }
@@ -221,7 +227,7 @@ enum Trash {
             && ["/Applications", home.appending(path: "Applications").path].contains(app.deletingLastPathComponent().path)
     }
 
-    /// As it is on the disk now.
+    /// The app's ID, read from the disk now.
     static func id(of app: URL) -> String? { MoveToApplications.info(app)?["CFBundleIdentifier"] as? String }
 
     static func move(_ app: URL) throws {

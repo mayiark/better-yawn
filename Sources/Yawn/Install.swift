@@ -1,7 +1,7 @@
 import AppKit
 import Security
 
-/// Makes sure only one Yawn runs. macOS drops the lock when the app ends, however it ends.
+/// Makes sure that each user runs only one Yawn. macOS releases the lock when the app ends, however it ends.
 final class InstanceLock {
     private let file: Int32
 
@@ -38,7 +38,7 @@ enum MoveToApplications {
     /// What is in the way of the copy.
     enum Existing: Equatable {
         case nothing, sameOrOlder, newer(String), differentApp
-        /// The very same Yawn. Its download may still be there when somebody means to open a new one.
+        /// Exactly the same Yawn. The user may have opened an old download, although they meant to open a new one.
         case same(String)
     }
     struct DifferentApp: Error {}
@@ -127,7 +127,7 @@ enum MoveToApplications {
         sorry.runModal()
     }
 
-    /// Asks other copies to quit, which gives sleep back first, and waits for them.
+    /// Asks other copies to quit, which gives sleep back first, and waits up to 22 s for them.
     @MainActor private static func quitOthers() async {
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Launch.bundleID).filter { $0 != .current }
         others.forEach { $0.terminate() }

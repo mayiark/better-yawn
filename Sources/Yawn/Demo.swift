@@ -6,7 +6,7 @@ import YawnCore
 // seconds. With YAWN_DEMO=last-page-iphone it can already wake the Mac.
 
 extension Pieces {
-    /// With `lastPage` everything is set up, and nothing happens in the meantime.
+    /// With `lastPage`, everything is set up, the iPhone only with `iPhone`, and no agent works or waits.
     @MainActor static func demo(lastPage: Bool = false, iPhone: Bool = false) -> Pieces {
         let story = DemoStory(scenes: lastPage ? [.init()] : DemoStory.scenes)
         return Pieces(
@@ -138,8 +138,8 @@ final class DemoShortcut: ShortcutMaking, @unchecked Sendable {
     func clean() {}
 }
 
-/// The pretend iPhone presses the button a while after there are keys, and opens Claude a while after that. If it is `paired`,
-/// it did that before.
+/// The pretend iPhone sends a tap on Wake Mac a while after it got keys, and opens Claude ten seconds later. If it is `paired`,
+/// one wake request has already arrived.
 final class DemoPhone: PhonePairing, @unchecked Sendable {
     private let lock = NSLock()
     private var paired: Bool

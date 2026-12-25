@@ -5,12 +5,12 @@ import YawnCore
 /// for example Bluetooth.
 @MainActor final class AirDrop: NSObject, NSSharingServiceDelegate {
     private let find: () -> NSSharingService?
-    private var service: NSSharingService?      // it only knows this weakly
+    private var service: NSSharingService?      // to tell its answers from those of an older window
     private var waiting: (id: UUID, done: CheckedContinuation<PhoneSending, Never>)?
 
     init(_ find: @escaping () -> NSSharingService? = { NSSharingService(named: .sendViaAirDrop) }) { self.find = find }
 
-    /// Ends once that window is closed. The file has to stay until then.
+    /// Returns once that window is closed, or the task is cancelled. The file has to stay until then.
     func send(_ file: URL) async -> PhoneSending {
         end(.closed)        // an older window that never said how it ended
         guard let service = find(), service.canPerform(withItems: [file]) else { return .notPossible }

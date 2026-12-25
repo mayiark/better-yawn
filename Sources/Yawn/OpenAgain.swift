@@ -8,13 +8,14 @@ import YawnCrash
 @MainActor struct OpenAgain {
     /// Yawn gets this when it is opened after a crash.
     static let mark = "--after-crash"
-    /// If Yawn crashes again before that, it stays closed. Otherwise it could go on like that forever.
+    /// If Yawn crashes again this soon after it was opened because of a crash, it stays closed. Otherwise it
+    /// could crash and open forever.
     static let proven = 600.0
 
     var app = Bundle.main.bundleURL
     var opener = "/usr/bin/open"
     var arguments = CommandLine.arguments
-    /// Open as long as Yawn runs.
+    /// Kept open as long as Yawn runs.
     private static var pipe: Pipe?
     var sleep: @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0), clock: .suspending) }
 
@@ -23,7 +24,8 @@ import YawnCrash
         watch()
     }
 
-    /// Returns the shell. It opens nothing if Yawn is still there, or there again. Another user's Yawn doesn't count.
+    /// Starts the shell and returns it. After a crash, the shell opens nothing if this Yawn hasn't ended after 30
+    /// seconds, or if this user already runs Yawn again. Another user's Yawn doesn't count.
     @discardableResult func watch() -> Process? {
         let shell = shell(first: "read -r line || exit 0", with: ["--args", Self.mark])
         let pipe = Pipe(), end = pipe.fileHandleForWriting.fileDescriptor
