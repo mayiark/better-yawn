@@ -1,4 +1,5 @@
 import AppKit
+import Security
 
 /// Makes sure only one Yawn runs. macOS drops the lock when the app ends, however it ends.
 final class InstanceLock {
@@ -150,5 +151,37 @@ enum MoveToApplications {
         case .same, .sameOrOlder, .newer: _ = try files.replaceItemAt(target, withItemAt: fresh)
         case .differentApp: throw DifferentApp()
         }
+    }
+}
+
+/// Notices when another Yawn was put in this one's place. install.sh and Yawn's own updates first ask the Yawn of the user who
+/// runs them to quit. They can't ask the one of another user who is logged in too.
+struct OwnPlace {
+    private let app: URL, program: UInt64?
+    private let isWhole: (URL) -> Bool
+
+    /// Make it when Yawn starts, while its own program is surely still there.
+    init(_ app: URL = Bundle.main.bundleURL, isWhole: @escaping (URL) -> Bool = Self.isWhole) {
+        self.app = app
+        self.isWhole = isWhole
+        program = Self.program(in: app)
+    }
+
+    /// False while nothing is there, or only a part of it.
+    var hasAnotherYawn: Bool {
+        guard let program, let now = Self.program(in: app), now != program else { return false }
+        return MoveToApplications.info(app)?["CFBundleIdentifier"] as? String == Launch.bundleID && isWhole(app)
+    }
+
+    /// The number of the file on the disk. A new copy gets another one, even if it's the same version.
+    private static func program(in app: URL) -> UInt64? {
+        var file = stat()
+        return lstat(app.appending(path: "Contents/MacOS/Yawn").path, &file) == 0 ? file.st_ino : nil
+    }
+
+    static func isWhole(_ app: URL) -> Bool {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else { return false }
+        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckNestedCode), nil) == errSecSuccess
     }
 }

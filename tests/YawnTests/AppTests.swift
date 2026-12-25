@@ -2396,6 +2396,31 @@ private func quitClosed(byInstaller: Bool) async throws -> Never {
     }
 }
 
+/// Another user of this Mac may update Yawn while this one runs.
+@Test func anotherYawnInTheSamePlaceIsNoticed() throws {
+    let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "yawn-place-\(UUID())"), home = folder.appending(path: "Yawn.app")
+    defer { try? files.removeItem(at: folder) }
+    func put(_ id: String = Launch.bundleID) throws {
+        let new = folder.appending(path: "new.app")
+        try files.createDirectory(at: new.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
+        try PropertyListEncoder().encode(["CFBundleIdentifier": id]).write(to: new.appending(path: "Contents/Info.plist"))
+        try Data("program".utf8).write(to: new.appending(path: "Contents/MacOS/Yawn"))
+        if files.fileExists(atPath: home.path) { try files.moveItem(at: home, to: folder.appending(path: "old \(UUID()).app")) }
+        try files.moveItem(at: new, to: home)
+    }
+    try put()
+    let place = OwnPlace(home) { _ in true }, careful = OwnPlace(home)
+    #expect(!place.hasAnotherYawn)
+    try put()
+    #expect(place.hasAnotherYawn, "the same version counts too")
+    #expect(!careful.hasAnotherYawn, "this one isn't signed, so it may be half a copy")
+    #expect(!OwnPlace(home) { _ in true }.hasAnotherYawn, "the new one belongs there")
+    try put("com.example.yawn")
+    #expect(!place.hasAnotherYawn)
+    try files.removeItem(at: home)
+    #expect(!place.hasAnotherYawn)
+}
+
 @Test func movingItselfCopiesReplacesAndLeavesTheDownload() throws {
     #expect(MoveToApplications.isNeeded(bundlePath: "/Users/me/Applications/Yawn.app"))
     #expect(MoveToApplications.isNeeded(bundlePath: "/private/var/folders/x/AppTranslocation/y/d/Yawn.app"))

@@ -87,12 +87,15 @@ private final class Parts: RemovableBlocking, HookInstalling, @unchecked Sendabl
     let folder = FileManager.default.temporaryDirectory.appending(path: "yawn-popup-test-\(UUID())")
     var agents: [AgentKind: AgentForm] = [.claude: .app, .codex: .app]
     lazy var blocker: any RemovableBlocking = parts
+    /// For a Yawn that was replaced while it runs.
+    var isReplaced = false, isInUse = false, reopened = 0, reachable: Pieces.KeepReachable?
 
     /// The first thing Yawn shows about itself in this many seconds.
     func popUp(within seconds: Double, setup: Bool? = nil, then: (Controller) async -> Void = { _ in }) async -> PopUp? {
         let app = Controller(Pieces(agents: mac, hooks: parts, installedAgents: { self.agents }, sensors: mac, blocker: blocker,
-                                    phone: nil, login: PretendLogin(), clock: clock, folder: folder, sleepIsOff: { false },
-                                    open: { _ in }, forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac))
+                                    phone: nil, login: PretendLogin(), isInUse: { self.isInUse }, clock: clock, folder: folder, sleepIsOff: { false },
+                                    open: { _ in }, wasReplaced: { self.isReplaced }, reopen: { self.reopened += 1 },
+                                    forgetPreferences: {}, trashYawn: {}, quit: {}, surroundings: mac, keepPhoneReachable: reachable))
         await app.start()
         if let setup { #expect(app.opensSetup(quietly: true) == setup) }
         _ = await clock.until(within: seconds) { app.popUps?.popUp != nil }
@@ -143,6 +146,49 @@ private let silent = BlockerStatus.unavailable("Not answering.")
         #expect(await mac.clock.until(within: 200) { app.popUps?.popUp == .yawn(.password) })
         mac.parts.helper = .ready
         #expect(await mac.clock.until(within: 200) { app.popUps?.popUp == nil && app.steps[.keepAwake] == .done && app.status.problem == nil })
+    }
+    mac.end()
+}
+
+/// Another user of this Mac updated Yawn. The helper hangs up on the old one from then on, and no password changes that.
+@MainActor @Test func aYawnThatWasReplacedOpensTheNewOne() async {
+    let mac = Launches()
+    _ = await mac.popUp(within: 5) { app in
+        mac.parts.helper = silent
+        (mac.isReplaced, mac.isInUse) = (true, true)
+        mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+        #expect(await mac.clock.until(within: 200) { app.steps[.keepAwake] == .waiting })
+        #expect(mac.reopened == 0, "a window is open")
+        mac.isInUse = false
+        #expect(await mac.clock.until(within: 200) { mac.reopened > 0 })
+        await mac.clock.pass(100)
+        #expect(mac.reopened == 1, "it is quitting already")
+    }
+    mac.end()
+}
+
+/// The helper waits 15 seconds for a Yawn it listens to. After that a closed Mac sleeps, also in the middle of the work.
+@MainActor @Test func aClosedMacThatWorksGetsTheNewYawnInTime() async {
+    let mac = Launches()
+    mac.mac.state = MacState(lidClosedSince: Date())
+    _ = await mac.popUp(within: 5) { app in
+        mac.mac.agents.continuation.yield([AgentSession(id: "a", agent: .claude, state: .working, since: Date())])
+        #expect(await mac.clock.until(within: 20) { app.status.decision == .hold(.agentsWorking) })
+        await mac.clock.pass(1)
+        (mac.parts.helper, mac.isReplaced) = (silent, true)
+        #expect(await mac.clock.until(within: 10) { mac.reopened > 0 }, "at the next renewal, 8 seconds later at most")
+    }
+    mac.end()
+}
+
+/// No agent works, so only the iPhone's connection shows that the helper no longer listens.
+@MainActor @Test(arguments: [true, false]) func aReplacedYawnIsNoticedByTheIPhonesConnectionToo(isReplaced: Bool) async {
+    let mac = Launches()
+    mac.isReplaced = isReplaced
+    mac.reachable = { tell in await tell(.helper) }
+    _ = await mac.popUp(within: 5) { _ in
+        _ = await mac.clock.until(within: 60) { mac.reopened > 0 }
+        #expect(mac.reopened == (isReplaced ? 1 : 0))
     }
     mac.end()
 }

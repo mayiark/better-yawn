@@ -92,6 +92,16 @@ import Testing
         #expect(try await opened() == "")
     }
 
+    /// Another Yawn is in its place, so this one quits and opens that.
+    @Test func afterQuittingForAnotherYawn() async throws {
+        await #expect(processExitsWith: .exitCode(0)) {
+            let shell = await OpenAgain(app: URL(filePath: "/nowhere/Yawn.app"), opener: Self.inside.appending(path: "open").path).afterQuitting()!
+            try! "\(shell.processIdentifier)".write(to: Self.inside.appending(path: "shell"), atomically: true, encoding: .utf8)
+            exit(0)
+        }
+        #expect(try await opened() == "-g /nowhere/Yawn.app\n")
+    }
+
     /// The programs that are running.
     private static func names() -> [String] {
         let list = Process(), pipe = Pipe()

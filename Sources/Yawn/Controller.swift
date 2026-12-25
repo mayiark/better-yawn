@@ -42,6 +42,10 @@ struct Pieces {
     var allowSleep: @MainActor () async throws -> Void = { throw CancellationError() }
     var open: @MainActor (AgentKind) -> Void
     var openRemoteControl: @MainActor (AgentKind) -> Void = { _ in }
+    /// Whether another Yawn is in this one's place now.
+    var wasReplaced: @MainActor () -> Bool = { false }
+    /// Quits, and opens the Yawn that is in this one's place.
+    var reopen: @MainActor () -> Void = {}
     var forgetPreferences: @MainActor () -> Void
     /// Moves Yawn itself to the Trash. Throws if it can't.
     var trashYawn: @MainActor () throws -> Void
@@ -242,6 +246,8 @@ struct NoPhone: PhoneLinking {
     @ObservationIgnored private var counting: Task<Void, Never>?
     /// Yawn was just asked to quit for a new version.
     @ObservationIgnored private var quitsForUpdate = false
+    /// Yawn is quitting for the one in its place.
+    @ObservationIgnored private var isReopening = false
     private(set) var sleepTrouble: SleepTrouble?
     @ObservationIgnored private var isTurningSleepOn = false
     @ObservationIgnored private var sleepWatch: Task<Void, Never>?
@@ -413,6 +419,8 @@ struct NoPhone: PhoneLinking {
 
     /// Nothing tells Yawn when somebody turns the helper off or takes it away, but then the Mac can't be kept awake.
     private func missHelper() {
+        // At the first failure, because the helper lets a closed Mac sleep after 15 s.
+        if status.problem != nil { reopenIfReplaced() }
         if status.decision == .allowSleep(.yawnFailed), steps[.keepAwake] == .done { Task { await checkSteps() } }
     }
 
@@ -646,6 +654,14 @@ struct NoPhone: PhoneLinking {
     /// Yawn is asked to quit for a new version, but something began a moment ago. Logging out is never held up.
     func updateCameTooLate(macOSAsked: Bool = false) -> Bool { !macOSAsked && quitsForUpdate && !mayUpdate }
 
+    /// The helper only listens to the app in Applications. Another user of this Mac can put a new Yawn there without this one
+    /// being asked to quit. Then the helper ignores this one, and entering the password again wouldn't change that.
+    private func reopenIfReplaced() {
+        guard !isReopening, removal == .no, !pieces.isInUse(), pieces.wasReplaced() else { return }
+        (isReopening, quitsForUpdate) = (true, false)
+        pieces.reopen()
+    }
+
     // MARK: - Telemetry
 
     /// Looks once an hour, and first an hour after Yawn was opened, so there is time to turn it off. After sleep an overdue
@@ -736,6 +752,7 @@ struct NoPhone: PhoneLinking {
     private func phoneHas(_ new: PhoneTrouble?) {
         let old = trouble
         trouble = new
+        if new == .helper { reopenIfReplaced() }
         if lastingTrouble != nil, new != nil {
             guard new != lastingTrouble else { return }
             lastingTrouble = new
@@ -804,6 +821,7 @@ struct NoPhone: PhoneLinking {
         helperIsGone = found == .notInstalled
         if helperIsOutdated != (found == .outdated) { helperIsOutdated.toggle() }
         coordinator.helperStopsAtHot = helperIsOutdated
+        if case .unavailable = found { reopenIfReplaced() }
         return found
     }
 

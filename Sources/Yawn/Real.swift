@@ -31,7 +31,7 @@ extension Pieces {
                 }
             }
         }
-        let airDrop = AirDrop()
+        let airDrop = AirDrop(), place = OwnPlace()
         let hooks = HookInstaller(program: Bundle.main.bundleURL.appending(path: "Contents/MacOS/YawnHook"))
         return Pieces(
             agents: AgentMonitor(hooks: hooks),
@@ -58,6 +58,10 @@ extension Pieces {
             allowSleep: { do { try await helper.allowSleep() } catch { macOSLog("helper: \(error)"); throw error } },
             open: { open($0) },
             openRemoteControl: { agent in Task { await openFirst(remoteControl(of: agent, app: AgentFinder().app(of: agent)), with: openPage) } },
+            wasReplaced: { !MoveToApplications.isNeeded(bundlePath: Bundle.main.bundlePath) && place.hasAnotherYawn },
+            // Quits as if install.sh asked for it, so that a closed Mac isn't put to sleep. If the shell that opens the new Yawn
+            // can't be started, this one stays open.
+            reopen: { if OpenAgain().afterQuitting() != nil { kill(getpid(), SIGTERM) } },
             forgetPreferences: {
                 OpenAgain.stop()        // the end of removing Yawn
                 UserDefaults.standard.removePersistentDomain(forName: Launch.bundleID)
