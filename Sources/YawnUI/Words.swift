@@ -39,8 +39,8 @@ enum Wait: CaseIterable {
     var title: String {
         switch self {
         case .agent: "After an agent stops, stay awake for"
-        case .tap: "After you tap Wake Mac, stay awake for"
-        case .open: "After you open Claude or ChatGPT, stay awake for"
+        case .tap: "Awake after tapping Wake Mac"
+        case .open: "Awake after opening Claude or ChatGPT"
         }
     }
     var choices: [Double] { self == .agent ? [0, 5, 10, 15, 30] : [5, 10, 15, 30] }
@@ -66,7 +66,7 @@ extension PhoneTrouble {
         }
     }
 
-    /// Shown above the button "Set up again", which asks for the password if the helper is missing.
+    /// Shown near "Set up again", which asks for the password if the helper is missing.
     var text: String {
         switch self {
         case .noServer: "Your iPhone can’t wake this Mac now, because Yawn isn’t connected to its server."
@@ -83,7 +83,7 @@ extension ServerProblem {
     var text: String {
         switch self {
         case .notAnAddress: "A server’s address looks like https://yawn-relay.example.workers.dev."
-        case .noAnswer: "No Yawn server answers there. A new one can take a few minutes."
+        case .noAnswer: "No Yawn server answers there. A\u{A0}new one can take a few minutes."
         case .offline: "Your Mac isn’t connected to the internet."
         case .setupIsOpen: "Close the window “Set up Yawn” first."
         case .notSaved: "macOS didn’t let Yawn save this. Restart your Mac, then try again."

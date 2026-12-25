@@ -1,6 +1,7 @@
 import SwiftUI
 import YawnCore
 
+/// Everything at once, in four groups. The page for the user's own server and the question before removing Yawn take their place.
 struct SettingsView: View {
     let controller: any YawnControlling
 
@@ -11,7 +12,9 @@ struct SettingsView: View {
     /// Only true for a helper before version 6. A test says when this can go.
     static let oldHelper = "\(MenuWords.update). Until then, your Mac sleeps when it gets hot."
 
+    static let wakes = "Let my iPhone wake this Mac"
     static let taken = "Your iPhone already wakes another Mac."
+    static let cannotUpdate = "Yawn can’t update itself from this account."
 
     /// The question before removing Yawn is open. From then on `controller.removal` says how far it is.
     @State var asking = false
@@ -22,8 +25,8 @@ struct SettingsView: View {
     @State private var needsPassword = true
     /// `PasswordAnswers.count` when the removal began.
     @State private var answersBefore = 0
-    /// The tallest the window can be. Only a small screen or large text needs to scroll.
-    var tallest = (NSScreen.main?.visibleFrame.height ?? 900) - 10
+    /// The largest the window can be.
+    var room = NSScreen.main?.visibleFrame.insetBy(dx: 5, dy: 5).size ?? .init(width: 1430, height: 800)
     /// The user asked for the field.
     @State var opensServer = false
     /// What is in the field, if that isn't the server in use.
@@ -37,53 +40,52 @@ struct SettingsView: View {
     @Environment(\.moving) private var seen
     @AccessibilityFocusState private var titleFocused: Bool
 
-    private static let picture = 344.0
-    private var column: Double { 430 * u }
+    private var column: Double { 436 * u }
+    /// The space beside the columns, from 0 to 1. On a small screen there is less.
+    private var space: Double { min(1, (room.width - 2 * column) / 172) }
+    /// Large text on a small screen has room for only one column.
+    private var isWide: Bool { space > 0.45 }
+    private var side: Double { isWide ? 54 * space : 54 }
+    private var gap: Double { isWide ? 64 * space : 0 }
+
     private var on: Bool { controller.settings.enabled }
     /// The limits also count while a wake request from the iPhone keeps the Mac awake.
     var limitsCount: Bool { on || phoneIsOurs && controller.settings.wakesFromPhone }
     private var phoneIsOurs: Bool { controller.phoneIsPaired && !controller.phoneIsTaken }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ZStack(alignment: .leading) {
-                // The settings stay in place, so the window keeps its size.
-                fitting(settings)
-                    .opacity(page == .settings ? 1 : 0)
-                    .offset(x: page == .settings || still ? 0 : -34)
-                    .disabled(page != .settings)
-                    .accessibilityHidden(page != .settings)
-                if page != .settings {
-                    question.transition(still ? .opacity : .offset(x: 34).combined(with: .opacity))
-                }
-            }
-            .frame(width: column)
-            .padding(.leading, 44)
-            Color.clear.frame(width: Self.picture)
-        }
-        .background(alignment: .trailing) {
-            SettingsScene(stage: stage, mood: mood, settings: controller.settings).frame(width: Self.picture)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            VStack(alignment: .trailing, spacing: 0) {
-                if offersServer, !showsServer { Button("Use your own server…") { opensServer = true } }
-                Button("Remove Yawn…") { needsPassword = controller.removingNeedsPassword; asking = true }
-            }
-            .buttonStyle(QuietButton(size: 14))
-            .padding(EdgeInsets(top: 0, leading: 0, bottom: 20, trailing: 30))
+        // The settings stay in place, so the window keeps its size. An opacity of 0 hides them from VoiceOver too.
+        settings
             .opacity(page == .settings ? 1 : 0)
+            .offset(x: page == .settings || still ? 0 : -34)
             .disabled(page != .settings)
-            .accessibilityHidden(page != .settings)
-        }
-        .background(Sky(scheme).back)
-        .foregroundStyle(Sky(scheme).text)
-        .animation(still ? .easeOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.8), value: page)
+            .overlay(alignment: isWide ? .leading : .topLeading) {
+                // Beside the big pillow. Without room for that, the title is beside the small one, and the rest below it.
+                Group {
+                    if page == .server, let server = controller.ownServer { serverPage(server) } else if page != .settings { question }
+                }
+                .frame(width: column, alignment: .leading)
+                .padding(EdgeInsets(top: isWide ? 40 : header - 72 * u, leading: side, bottom: isWide ? 40 : 14, trailing: 0))
+                .transition(comesIn)
+            }
+            .overlay(alignment: .topLeading) {
+                heading("Settings", 40).padding(EdgeInsets(top: 100, leading: side, bottom: 0, trailing: 0)).opacity(page == .settings ? 1 : 0)
+                    .accessibilitySortPriority(5)
+            }
+            .background(alignment: .trailing) {
+                SettingsScene(stage: stage, mood: mood, settings: controller.settings, isBig: isWide && page != .settings).frame(width: column + side)
+            }
+            .background(Sky(scheme).back)
+            .foregroundStyle(Sky(scheme).text)
+            .animation(still ? .easeOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.8), value: page)
     }
 
-    private enum Page: Equatable { case settings, question, removing, over(String, [String]) }
+    private var comesIn: AnyTransition { still ? .opacity : .offset(x: 34).combined(with: .opacity) }
+
+    private enum Page: Equatable { case settings, server, question, removing, over(String, [String]) }
     private var page: Page {
         switch controller.removal {
-        case .no: isRemoving ? .removing : asking ? .question : .settings
+        case .no: isRemoving ? .removing : asking ? .question : opensServer && offersServer ? .server : .settings
         case .running: .removing
         case .done(let sentence): .over("Yawn is removed", [sentence])
         case .left(let left): .over("Almost done", left)
@@ -92,7 +94,7 @@ struct SettingsView: View {
 
     private var mood: SettingsStage.Mood {
         switch page {
-        case .settings: on ? .awake : .off
+        case .settings, .server: on ? .awake : .off
         case .question: .sad
         case .removing: Self.moodWhileRemoving(needsPassword, answersBefore)
         case .over: .crying
@@ -107,17 +109,72 @@ struct SettingsView: View {
 
     // MARK: - Settings
 
+    /// With the usual space, with less of it, or as much as there is room for.
     private var settings: some View {
-        Rows(spacing: 9 * u, u: u, tallest: tallest - 44) {
-            heading("Settings", 34).padding(.bottom, 6)
+        Room(tallest: room.height) {
+            VStack(alignment: .leading, spacing: 0) {
+                Color.clear.frame(width: 1, height: header)
+                ViewThatFits(in: .vertical) {
+                    groups(51, 6)
+                    groups(30, 4)
+                    groups(20, 3)
+                    ScrollView { groups(20, 3, bar: SteadyBar.width).background(SteadyBar()) }
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+    /// Above the groups are the title and the pillow. They never scroll.
+    private var header: Double { SettingsStage.header + 5 + 10 * (u - 1) }
+
+    private func groups(_ between: Double, _ spacing: Double, bar: Double = 0) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isWide {
+                // Two groups beside each other begin at the same height, also when one above them has gotten longer.
+                Grid(alignment: .topLeading, horizontalSpacing: gap, verticalSpacing: between) {
+                    // VoiceOver would read from left to right, and so from one group to the other and back.
+                    GridRow {
+                        agentRows(spacing).accessibilitySortPriority(4)
+                        if hasPhone { phoneRows(spacing).accessibilitySortPriority(3) } else { yawnRows(spacing).accessibilitySortPriority(1) }
+                    }
+                    GridRow {
+                        limitRows(spacing).accessibilitySortPriority(2)
+                        if hasPhone { yawnRows(spacing).accessibilitySortPriority(1) }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: between) { agentRows(spacing); if hasPhone { phoneRows(spacing) }; limitRows(spacing); yawnRows(spacing) }
+            }
+            links.padding(.top, between * 0.5)
+        }
+        .padding(EdgeInsets(top: 0, leading: side, bottom: 0, trailing: side - bar))
+    }
+
+    private func agentRows(_ spacing: Double) -> some View {
+        group("Agents", spacing) {
             switched("Keep my Mac awake while agents work", bind(\.enabled))
-            wait(.agent)
-                .modifier(Off(!on))
+            wait(.agent).modifier(Off(!on))
             switched("Show when an agent needs you", bind(\.popsUp))
+        }
+    }
+
+    /// False in a copy without an iPhone part.
+    private var hasPhone: Bool { controller.steps[.phone] != .notNeeded }
+
+    private func phoneRows(_ spacing: Double) -> some View {
+        group("iPhone", spacing) {
             // If the iPhone can't wake this Mac any more, the user can give it up here. Otherwise the menu would
             // never stop asking to finish setup.
-            if phoneIsOurs || controller.phoneIsLost { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
-            if phoneIsOurs, let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
+            with(phoneIsOurs ? controller.phoneTrouble?.text : controller.phoneIsPaired ? Self.taken : nil) {
+                if phoneIsOurs || controller.phoneIsLost {
+                    switched(Self.wakes, bind(\.wakesFromPhone))
+                } else {
+                    HStack(spacing: 10) {
+                        RowTitle(Self.wakes).frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
+                        PillButton(words: "Set up", action: setUpPhone).accessibilityLabel("Set up iPhone")
+                    }
+                }
+            }
             if phoneIsOurs {
                 Group {
                     wait(.tap)
@@ -125,68 +182,93 @@ struct SettingsView: View {
                 }
                 .modifier(Off(!controller.settings.wakesFromPhone))
             }
-            if controller.phoneIsPaired, controller.phoneIsTaken { Lines(Self.taken, 13, 600, line: 17, width: column) }
-            if controller.steps[.phone] != .notNeeded {
-                HStack(spacing: 10) {
-                    RowTitle("iPhone").frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
-                    PillButton(words: phoneIsOurs ? "Set up again" : "Set up") { YawnWindows.showSetup(controller, phoneAgain: true) }
-                        .accessibilityLabel(phoneIsOurs ? "Set up iPhone again" : "Set up iPhone")
-                }
+        } beside: {
+            if phoneIsOurs || controller.phoneIsLost {
+                Button(phoneIsOurs ? "Set up again" : "Set up", action: setUpPhone).accessibilityLabel(phoneIsOurs ? "Set up iPhone again" : "Set up iPhone")
             }
+        }
+    }
+
+    private func limitRows(_ spacing: Double) -> some View {
+        group("Let it sleep anyway when", spacing) {
+            choice("Battery drops to", \.batteryFloor, [10, 15, 20, 30, 40, 50]) { "\($0)%" }
+            with(controller.helperIsOutdated && controller.settings.heatLimit == .critical ? Self.oldHelper : nil, Self.limits) {
+                choice("The Mac gets", \.heatLimit, [.serious, .critical]) { $0 == .critical ? "Very hot" : "Hot" }
+            }
+        }
+        .modifier(Off(!limitsCount))
+    }
+
+    private func yawnRows(_ spacing: Double) -> some View {
+        group("Yawn", spacing) {
             switched("Open Yawn when your Mac starts", Binding { controller.opensAtLogin } set: { controller.opensAtLogin = $0 })
             if let updates = controller.updatesItself {
                 switched("Update Yawn automatically", Binding { updates } set: { controller.updatesItself = $0 })
             } else if controller.accountCannotUpdate {
-                Lines("Yawn can’t update itself from this account.", 13, 600, line: 17, width: column)
+                sentence(Self.cannotUpdate)
             }
             if let counts = controller.countsThisMac {
-                switched("Count this Mac", Binding { counts } set: { controller.countsThisMac = $0 })
-                Lines(Self.counting, 13, 600, line: 17, width: column).padding(.top, 1)
+                with(Self.counting) { switched("Count this Mac", Binding { counts } set: { controller.countsThisMac = $0 }) }
             }
-            Group {
-                heading("Let it sleep anyway when", 22).padding(EdgeInsets(top: 15, leading: 0, bottom: 2, trailing: 0))
-                choice("Battery drops to", \.batteryFloor, [10, 15, 20, 30, 40, 50]) { "\($0)%" }
-                choice("The Mac gets", \.heatLimit, [.serious, .critical]) { $0 == .critical ? "Very hot" : "Hot" }
-                if controller.helperIsOutdated, controller.settings.heatLimit == .critical {
-                    Lines(Self.oldHelper, 13, 600, line: 17, width: column).padding(.top, 3)
-                }
-                Lines(Self.limits, 13, 600, line: 17, width: column).padding(.top, 3)
-            }
-            .modifier(Off(!limitsCount))
-            if showsServer, let server = controller.ownServer { serverRows(server) }
         }
-        .padding(EdgeInsets(top: 44, leading: 0, bottom: 34, trailing: 0))
     }
+
+    private var links: some View {
+        HStack(spacing: gap) {
+            if let server = controller.ownServer, offersServer {
+                Button(server.isEmpty ? "Use your own server…" : "\(Self.ownServer): \(server)") { opensServer = true }
+                    .truncationMode(.middle)
+                    .accessibilityLabel(server.isEmpty ? "Use your own server…" : Self.ownServer).accessibilityValue(server)
+                    .frame(maxWidth: column, alignment: .leading)
+            }
+            Spacer(minLength: 0)
+            Button("Remove Yawn…") { needsPassword = controller.removingNeedsPassword; asking = true }.fixedSize()
+        }
+        // Each has 4 around it for the line that shows the keyboard.
+        .buttonStyle(QuietButton(size: 14)).frame(width: (isWide ? 2 * column + gap : column) + 8, alignment: .leading).padding(.horizontal, -4).padding(.bottom, 11)
+    }
+
+    private func setUpPhone() { YawnWindows.showSetup(controller, phoneAgain: true) }
 
     // MARK: - The server
 
-    /// Nearly nobody needs it, so there is only a link until they ask or have one.
-    private var showsServer: Bool { offersServer && (opensServer || controller.ownServer?.isEmpty == false) }
-    private var offersServer: Bool { controller.ownServer != nil && controller.steps[.phone] != .notNeeded }
+    /// Nearly nobody needs it, so there is only a link. It opens a page of its own, so the window keeps its size.
+    private var offersServer: Bool { controller.ownServer != nil && hasPhone }
 
-    @ViewBuilder private func serverRows(_ server: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            heading("Your own server", 22).frame(maxWidth: .infinity, alignment: .leading)
-            Link("How to make one", destination: Self.howTo).buttonStyle(QuietButton(size: 14))
-        }
-        .padding(.top, 9)
-        LineField(label: "Your own server", prompt: "https://", startsHere: opensServer, text: Binding { newServer ?? server } set: {
-            guard !triesServer, $0 != newServer ?? server else { return }
-            (newServer, serverProblem) = ($0 == server ? nil : $0, nil)
-        }, submit: useServer)
-        // Without a server of the user's own, this is there from the start, or the window would grow with the first letter.
-        if newServer != nil || server.isEmpty {
-            HStack(spacing: 10) {
-                Lines(serverProblem?.text ?? (phoneIsOurs ? Self.addAgain : ""), 13, 600, line: 17, width: column - 152 * u)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                PillButton(words: triesServer ? "Trying…" : newServer?.isEmpty == true ? "Use Yawn’s" : "Use it", action: useServer)
+    private func serverPage(_ server: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                asked(Self.ownServer)
+                if let words = serverProblem?.text ?? (phoneIsOurs ? Self.addAgain : nil) { paragraphs([words]) }
+            }
+            // Room for two lines, so the field doesn't move when a sentence comes or goes.
+            .frame(minHeight: isWide ? 82 * u + 14 : 0, alignment: .bottomLeading)
+            LineField(label: Self.ownServer, prompt: "https://", text: Binding { newServer ?? server } set: {
+                guard !triesServer, $0 != newServer ?? server else { return }
+                (newServer, serverProblem) = ($0 == server ? nil : $0, nil)
+            }, submit: useServer)
+            .onExitCommand(perform: closeServer)        // the field keeps Escape from the button
+            .padding(.top, 24)
+            HStack(spacing: 16) {
+                Button(triesServer ? "Trying…" : newServer?.isEmpty == true ? "Use Yawn’s" : "Use it", action: useServer)
+                    .buttonStyle(FatButton())
                     .modifier(Off(newServer == nil))
                     .disabled(triesServer)
+                Button("Cancel", action: closeServer).keyboardShortcut(.cancelAction).disabled(triesServer).opacity(triesServer ? 0 : 1)
+                Spacer(minLength: 0)
+                Link("How to make one", destination: Self.howTo).padding(.trailing, -4)
             }
-            .padding(.top, 5)       // room for the line around the field
+            .buttonStyle(QuietButton())
+            .padding(.top, 24)
         }
     }
 
+    private func closeServer() {
+        guard !triesServer else { return }
+        (opensServer, newServer, serverProblem) = (false, nil, nil)
+    }
+
+    static let ownServer = "Your own server"
     /// The part of the README about it.
     static let howTo = URL(string: "https://github.com/starlit-sh/yawn#your-own-server")!
     static let addAgain = "You’ll have to add Wake Mac to your iPhone again."
@@ -205,20 +287,7 @@ struct SettingsView: View {
         }
     }
 
-    private func fitting(_ content: some View) -> some View {
-        Room(tallest: tallest) {
-            ViewThatFits(in: .vertical) {
-                content
-                ScrollView {
-                    content.frame(width: column).frame(maxWidth: .infinity, alignment: .leading).background(SteadyBar())
-                }
-                .contentMargins(.vertical, EdgeInsets(top: 44, leading: 0, bottom: 14, trailing: 0), for: .scrollIndicators)
-                .defaultScrollAnchor(opensServer ? .bottom : .top)
-                .frame(width: column + 7 + SteadyBar.width)        // room for the line around a control, then the bar, then the pillow
-                .padding(.trailing, -7 - SteadyBar.width)
-            }
-        }
-    }
+    // MARK: - Parts of a group
 
     private struct Off: ViewModifier {
         let off: Bool
@@ -227,7 +296,29 @@ struct SettingsView: View {
     }
 
     private func heading(_ words: String, _ size: Double) -> some View {
-        Text(words).font(.fat(size * u)).tracking(NSFont.fatTracking(size) - 0.3).accessibilityAddTraits(.isHeader)
+        Text(words).font(.fat(size * u)).tracking(NSFont.fatTracking(size) - 0.3).lineLimit(1).accessibilityAddTraits(.isHeader)
+    }
+
+    private func group(_ title: String, _ spacing: Double, @ViewBuilder _ rows: () -> some View, @ViewBuilder beside: () -> some View = { EmptyView() }) -> some View {
+        VStack(alignment: .leading, spacing: 8 * u) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                heading(title, 22).frame(maxWidth: .infinity, alignment: .leading)
+                beside().buttonStyle(QuietButton(size: 14)).padding(.vertical, -8).padding(.trailing, -4)
+            }
+            VStack(alignment: .leading, spacing: spacing * u, content: rows)
+        }
+        .frame(width: column, alignment: .leading)
+        .focusSection()
+    }
+
+    private func sentence(_ words: String) -> some View { Lines(words, 13, 600, line: 17, width: column) }
+
+    /// A row with sentences about it right below.
+    private func with(_ words: String?..., @ViewBuilder row: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 2 * u) {
+            row()
+            ForEach(words.compactMap { $0 }, id: \.self) { sentence($0).padding(.bottom, 4 * u) }
+        }
     }
 
     private func bind<Value>(_ path: WritableKeyPath<YawnSettings, Value>) -> Binding<Value> {
@@ -252,13 +343,15 @@ struct SettingsView: View {
 
     // MARK: - Removing
 
-    @ViewBuilder private var question: some View {
+    private var question: some View {
         VStack(alignment: .leading, spacing: 0) {
             if case .over(let title, let sentences) = page {
-                asked(title, sentences.map(\.curly))
+                asked(title)
+                sentencesThatFit(sentences.map(\.curly))
                 Button("Done", action: controller.quit).buttonStyle(FatButton()).keyboardShortcut(.defaultAction).padding(.top, 24)
             } else {
-                asked("Remove Yawn from this Mac?", ["Your Mac goes to sleep as usual again. Yawn’s settings are deleted, "
+                asked("Remove Yawn from this Mac?")
+                paragraphs(["Your Mac goes to sleep as usual again. Yawn’s settings are deleted, "
                     + "it’s taken out of your agents’ settings, and the app moves to the Trash."
                     + (needsPassword ? Account.isAdmin ? " macOS asks for your password." : " An administrator has to enter their password." : "")])
                 HStack(spacing: 16) {
@@ -272,7 +365,6 @@ struct SettingsView: View {
                 .padding(.top, 24)
             }
         }
-        .fixedSize()
         .onAppear { titleFocused = true }
         .onChange(of: page) {       // another title, so VoiceOver has to be sent there again
             titleFocused = false
@@ -280,10 +372,21 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private func asked(_ title: String, _ texts: [String]) -> some View {
-        let width = 340.0
-        Lines(title, 34, 900, line: 36, tracking: -0.4, width: width * u).accessibilityAddTraits(.isHeader).accessibilityFocused($titleFocused)
-        ForEach(texts, id: \.self) { Lines($0, 17, 600, line: 23, width: width * u).padding(.top, 14) }
+    private func asked(_ title: String) -> some View {
+        Lines(title, 34, 900, line: 36, tracking: -0.4, width: 400 * u).accessibilityAddTraits(.isHeader).accessibilityFocused($titleFocused)
+            .frame(minHeight: isWide ? 0 : 72 * u, alignment: .bottomLeading)
+    }
+
+    private func paragraphs(_ texts: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 14) { ForEach(texts, id: \.self) { Lines($0, 17, 600, line: 23, width: 400 * u) } }.padding(.top, 14)
+    }
+
+    /// Nearly always one or two. If a lot went wrong they scroll, and "Done" stays in the window.
+    private func sentencesThatFit(_ texts: [String]) -> some View {
+        ViewThatFits(in: .vertical) {
+            paragraphs(texts)
+            ScrollView { paragraphs(texts).frame(maxWidth: .infinity, alignment: .leading).background(SteadyBar()) }
+        }
     }
 
     private func remove() {

@@ -4,6 +4,9 @@ import YawnCore
 @testable import YawnUI
 
 @MainActor struct SettingsTests {
+    /// What VoiceOver reads, one after another.
+    static func read(_ fake: FakeController) -> [String] { Accessible.elements(SettingsView(controller: fake)).map(\.label).filter { !$0.isEmpty } }
+
     /// Another Mac took over the iPhone that was set up here.
     @Test(arguments: [true, false]) func saysWhenTheIPhoneWakesAnotherMac(wasOurs: Bool) {
         let fake = FakeController()
@@ -18,46 +21,209 @@ import YawnCore
         #expect(!SettingsView(controller: fake).limitsCount)
     }
 
-    @Test func theIPhoneSwitchShowsOnlyOncePaired() throws {
-        let fake = FakeController()
-        let without = try Shots.render(SettingsView(controller: fake), .light).height
+    @Test func theIPhoneSwitchShowsOnlyOncePaired() {
+        let fake = FakeController(), wakes = "Let my iPhone wake this Mac"
+        #expect(!Self.read(fake).contains(wakes) && Self.read(fake).contains("Set up iPhone"))
         fake.phoneIsPaired = true
-        #expect(try Shots.render(SettingsView(controller: fake), .light).height > without)
+        #expect(Self.read(fake).contains(wakes))
     }
 
-    @Test func theIPhoneRowIsHiddenWithoutAnIPhonePart() throws {
+    @Test func theIPhoneGroupIsHiddenWithoutAnIPhonePart() {
         let fake = FakeController(steps: [.phone: .notNeeded])
-        let without = try Shots.render(SettingsView(controller: fake), .light).height
+        #expect(!Self.read(fake).contains { $0.contains("iPhone") } && Self.read(fake).contains("Yawn"))
         for state in [StepState.waiting, .needsYou(""), .done] {
             fake.steps[.phone] = state
-            #expect(try Shots.render(SettingsView(controller: fake), .light).height > without)
+            #expect(Self.read(fake).contains("iPhone") && Self.read(fake).contains("Set up iPhone"))
         }
     }
 
-    @Test func theUpdateSwitchIsHiddenIfYawnCannotUpdateItself() throws {
-        let fake = FakeController()
-        let without = try Shots.render(SettingsView(controller: fake), .light).height
+    @Test func theUpdateSwitchIsHiddenIfYawnCannotUpdateItself() {
+        let fake = FakeController(), row = "Update Yawn automatically"
+        #expect(!Self.read(fake).contains(row) && !Self.read(fake).contains(SettingsView.cannotUpdate))
         for state in [true, false] {
             fake.updatesItself = state
-            #expect(try Shots.render(SettingsView(controller: fake), .light).height > without)
+            #expect(Self.read(fake).contains(row))
         }
         fake.updatesItself = nil
         fake.accountCannotUpdate = true
-        #expect(try Shots.render(SettingsView(controller: fake), .light).height > without, "says why instead")
+        #expect(!Self.read(fake).contains(row) && Self.read(fake).contains(SettingsView.cannotUpdate), "says why instead")
     }
 
-    @Test func theTelemetrySwitchIsHiddenIfNothingIsEverSent() throws {
+    @Test func theTelemetrySwitchIsHiddenIfNothingIsEverSent() {
         let fake = FakeController()
-        #expect(!Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.counting })
+        #expect(!Self.read(fake).contains(SettingsView.counting))
         for state in [true, false] {
             fake.countsThisMac = state
-            #expect(Accessible.elements(SettingsView(controller: fake)).contains { $0.label == SettingsView.counting })
+            #expect(Self.read(fake).contains("Count this Mac") && Self.read(fake).contains(SettingsView.counting))
         }
     }
 
-    @Test func aSmallScreenScrollsInsteadOfCuttingOff() throws {
-        let view = SettingsView(controller: FakeController(), tallest: 500).environment(\.textScale, 1.3)
-        #expect((440...500).contains(NSHostingView(rootView: view).fittingSize.height))
+    private static let agents = ["Agents", "Keep my Mac awake while agents work", "After an agent stops, stay awake for", "Show when an agent needs you"]
+    private static let limits = ["Let it sleep anyway when", "Battery drops to", "The Mac gets", SettingsView.limits]
+
+    /// Everything Settings can offer, one group after the other, also where they are below each other.
+    @Test(arguments: [CGSize(width: 1430, height: 800), .init(width: 700, height: 2000)]) func voiceOverReadsGroupByGroup(room: CGSize) {
+        let said = Accessible.elements(SettingsView(controller: Self.full(true), room: room)).map(\.label).filter { !$0.isEmpty }
+        let phone = ["iPhone", "Set up iPhone again", "Let my iPhone wake this Mac", PhoneTrouble.vpnOrCable.text, Wait.tap.title, Wait.open.title]
+        let yawn = ["Yawn", "Open Yawn when your Mac starts", "Update Yawn automatically", "Count this Mac", SettingsView.counting]
+        #expect(said == ["Settings"] + Self.agents + phone + Self.limits + yawn + ["Use your own server…", "Remove Yawn…"])
+    }
+
+    /// A copy that somebody built has no updates, isn't counted, and has no iPhone at first.
+    @Test func aCopyWithoutUpdatesHasTheSameGroups() {
+        #expect(Self.read(FakeController()) == ["Settings"] + Self.agents + ["iPhone", "Set up iPhone"] + Self.limits + ["Yawn", "Open Yawn when your Mac starts", "Remove Yawn…"])
+    }
+
+    /// Every state that Settings can be in.
+    static var states: [(name: String, view: SettingsView)] {
+        func view(trouble: Bool = false, _ change: (FakeController) -> Void = { _ in }) -> SettingsView {
+            let fake = full(trouble)
+            change(fake)
+            return SettingsView(controller: fake)
+        }
+        func server(_ typed: String?, _ problem: ServerProblem? = nil) -> SettingsView {
+            SettingsView(controller: full(true), opensServer: true, newServer: typed, serverProblem: problem)
+        }
+        let mine = "https://yawn-relay.example.workers.dev"
+        let troubles = [PhoneTrouble.noServer, .network, .vpnOrCable, .helper, .macOS, .noKey].map { trouble in
+            ("\(trouble) with a server", view { ($0.phoneTrouble, $0.ownServer) = (trouble, mine) })
+        }
+        let problems = [ServerProblem.notAnAddress, .noAnswer, .offline, .setupIsOpen, .notSaved, .diskFull].map { ("\($0)", server(mine, $0)) }
+        let ends = [Removal.running, .left(["Delete the Wake Mac shortcut on your iPhone."]), .done("Now delete the Wake Mac shortcut on your iPhone."),
+                    .done("If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive."), .left(manyLeft)]
+            .map { removal in ("\(removal)", view { $0.removal = removal }) }
+        return [
+            ("usual", view()),
+            ("bare", SettingsView(controller: FakeController())),
+            ("off", view { $0.settings.enabled = false }),
+            ("phone off", view { $0.settings.wakesFromPhone = false }),
+            ("both off", view { ($0.settings.enabled, $0.settings.wakesFromPhone) = (false, false) }),
+            ("no iPhone", view { ($0.phoneIsPaired, $0.steps[.phone]) = (false, .waiting) }),
+            ("lost", view { ($0.phoneIsPaired, $0.phoneIsLost, $0.ownServer) = (false, true, mine) }),
+            ("taken", view { ($0.phoneIsTaken, $0.ownServer) = (true, mine) }),
+            ("no iPhone part", view { ($0.phoneIsPaired, $0.steps[.phone]) = (false, .notNeeded) }),
+            ("no automation", view(trouble: true) { $0.sendsAutomation = false }),
+            ("a long address", view { $0.ownServer = longServer }),
+            ("old helper", view { $0.helperIsOutdated = true }),
+            ("cannot update", view { ($0.updatesItself, $0.accountCannotUpdate) = (nil, true) }),
+            ("everything is wrong", view(trouble: true) { ($0.helperIsOutdated, $0.updatesItself, $0.accountCannotUpdate) = (true, nil, true) }),
+            ("empty field", server(nil)), ("typed", server(mine)),
+            ("question", SettingsView(controller: full(true), asking: true)),
+        ] + troubles + problems + ends
+    }
+
+    static let longServer = "https://a-very-long-name-for-a-server.that-someone-made.example.workers.dev/and-more"
+    /// All that can go wrong during the removal.
+    static let manyLeft = ["Sleep may still be turned off. If no other app does that, run this in Terminal: sudo pmset -a disablesleep 0",
+                           "Yawn’s helper is still on this Mac. It does nothing without Yawn.", "Remove Yawn in System Settings, under General > Login Items.",
+                           "Yawn is still in Claude Code’s settings. That does nothing once the app is gone.", "Yawn is still in Codex’s settings. That does nothing once the app is gone.",
+                           "If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive.",
+                           "Click Done, then drag Yawn to the Trash."]
+
+    /// The room on a MacBook's screen beside and below the menu bar and the Dock, and whether everything fits without scrolling.
+    static let screens: [(room: CGSize, scale: Double, fits: Bool)] = [
+        (.init(width: 1430, height: 800), 1, true), (.init(width: 1430, height: 800), 1.3, true),    // 1440 x 900
+        (.init(width: 1270, height: 700), 1, true), (.init(width: 1270, height: 700), 1.3, true),    // 1280 x 800
+        (.init(width: 1137, height: 636), 1, true), (.init(width: 1137, height: 636), 1.3, false),   // 1147 x 745
+        (.init(width: 1014, height: 520), 1, false), (.init(width: 1014, height: 460), 1.3, false),  // 1024 x 640, the second with a big Dock
+    ]
+
+    @Test(arguments: 0..<8) func nothingIsCutOffOrCovered(screen: Int) {
+        let (room, scale, all) = Self.screens[screen]
+        for (name, var view) in Self.states {
+            view.room = room
+            let scaled = view.environment(\.textScale, scale), size = NSHostingView(rootView: scaled).fittingSize
+            #expect(size.width <= room.width && size.height <= room.height, "\(name): \(size)")
+            let long = Self.manyLeft + [SettingsView.limits]
+            let parts = Accessible.elements(scaled).filter { !$0.label.isEmpty && !long.contains($0.label) }
+            #expect(parts.count > 1)
+            for part in parts {
+                #expect(part.frame.minX >= 22 && part.frame.maxX <= size.width - 20, "\(name): \(part.label) at \(part.frame)")
+                #expect(part.frame.minY >= SettingsStage.header || part.frame.maxX <= size.width - (view.asking || view.opensServer || view.controller.removal != .no ? 230 : 290), "\(name): \(part.label) is where the pillow is, at \(part.frame)")
+                if ["Cancel", "Done", "Remove Yawn", "Removing…", "Use it"].contains(part.label) { #expect(part.frame.maxY <= size.height - 8, "\(name): \(part.label) at \(part.frame) in \(size)") }
+                if name == "usual", all { #expect(part.frame.minY >= 36 && part.frame.maxY <= size.height - 10, "\(name): \(part.label) at \(part.frame) in \(size)") }
+            }
+            for (i, part) in parts.enumerated() {
+                for other in parts[(i + 1)...] {
+                    let both = part.frame.intersection(other.frame)
+                    #expect(both.isNull || both.height < 3 || both.width < 3, "\(name): \(part.label) over \(other.label) \(both)")
+                }
+            }
+        }
+    }
+
+    /// The title and the pillow stay where they are, so there has to be a sign that more follows.
+    @Test(arguments: 0..<8) func scrollsOnlyIfItMust(screen: Int) throws {
+        let (room, scale, all) = Self.screens[screen]
+        let host = NSHostingView(rootView: SettingsView(controller: Self.full(false), room: room).environment(\.textScale, scale))
+        try Self.checkBar(in: host, scrolls: !all)
+        guard all, scale == 1 else { return }
+        // With the usual text, a sentence about the iPhone has room there too.
+        try Self.checkBar(in: NSHostingView(rootView: SettingsView(controller: Self.full(true), room: room).environment(\.textScale, scale)), scrolls: false)
+    }
+
+    static func checkBar(in host: NSView, scrolls: Bool, hidden: Int = 0) throws {
+        let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        Shots.settle()
+        func find(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(find) }
+        let all = find(host)
+        #expect(all.count == (scrolls ? 1 : 0) + hidden, "\(all.map(\.frame)) in \(host.frame.size)")
+        guard scrolls, let scroll = all.last else { return }
+        let bar = try #require(scroll.verticalScroller), page = try #require(scroll.documentView)
+        for _ in 0..<40 where page.frame.width != scroll.contentView.frame.width { RunLoop.main.run(until: .now + 0.05) }     // macOS 15 may need a moment
+        #expect(!bar.isHidden && bar.knobProportion > 0.15 && bar.knobProportion < 1 && bar.frame.height > 100)
+        #expect(!type(of: bar).isCompatibleWithOverlayScrollers, "one that is would fade away")
+        #expect(page.frame.width == scroll.contentView.frame.width && page.frame.height > scroll.contentView.frame.height, "only up and down: \(page.frame.size) in \(scroll.contentView.frame.size)")
+    }
+
+    /// The last sentence may be the one that matters, and "Done" always stays in the window.
+    @Test(arguments: [1, 1.3]) func aLongLastPageScrolls(scale: Double) throws {
+        for (left, scrolls) in [(Array(Self.manyLeft.suffix(2)), false), (Self.manyLeft, true)] {
+            let fake = Self.full(false), room = CGSize(width: 1270, height: 560)
+            fake.removal = .left(left)
+            let view = SettingsView(controller: fake, room: room).environment(\.textScale, scale), parts = Accessible.elements(view)
+            let end = try #require(parts.first { $0.label == left.last })
+            let done = try #require(parts.first { $0.label == "Done" })
+            #expect(done.frame.maxY < room.height - 20 && (end.frame.maxY > done.frame.minY) == scrolls)
+            // The hidden settings behind it scroll too.
+            if scrolls { try Self.checkBar(in: NSHostingView(rootView: view), scrolls: true, hidden: 1) }
+        }
+    }
+
+    /// "Let it sleep anyway when" and "Yawn" beside it stay in line, whatever is above them.
+    @Test func groupsBesideEachOtherBeginAtTheSameHeight() {
+        for (name, view) in Self.states {
+            let parts = Accessible.elements(view)
+            func top(_ title: String) -> CGFloat? { parts.first { $0.label == title }?.frame.minY }
+            guard let agents = top("Agents"), name != "no iPhone part" else { continue }
+            #expect(top("iPhone") == agents, "\(name)")
+            #expect(top("Let it sleep anyway when") == top("Yawn"), "\(name)")
+        }
+    }
+
+    /// Only a sentence about something that is wrong makes the window taller.
+    @Test func thePagesHaveTheSizeOfTheSettings() {
+        func size(_ view: SettingsView) -> CGSize { NSHostingView(rootView: view).fittingSize }
+        let usual = size(SettingsView(controller: Self.full(false)))
+        #expect(size(.init(controller: Self.full(false), opensServer: true, newServer: "x", serverProblem: .notSaved)) == usual && size(.init(controller: Self.full(false), asking: true)) == usual)
+        let fake = Self.full(false)
+        fake.ownServer = Self.longServer
+        #expect(size(.init(controller: fake)) == usual)
+        fake.removal = .left(Self.manyLeft)
+        #expect(size(.init(controller: fake)) == usual)
+    }
+
+    /// A window rounds its size up, so half a point less would leave a thin line in another color at its edge.
+    @Test(arguments: [1, 14.0 / 13, 1.3]) func fillsItsWindow(scale: Double) {
+        for (name, view) in Self.states {
+            let window = HostWindow(title: "Test") { _ in view.environment(\.textScale, scale) }.window
+            window.contentView?.layoutSubtreeIfNeeded()
+            Shots.settle()
+            #expect(window.contentView?.frame.size == window.frame.size, "\(name)")
+        }
     }
 
     static func full(_ trouble: Bool) -> FakeController {
@@ -65,30 +231,6 @@ import YawnCore
         (fake.phoneIsPaired, fake.updatesItself, fake.countsThisMac, fake.ownServer) = (true, true, true, "")
         fake.phoneTrouble = trouble ? .vpnOrCable : nil
         return fake
-    }
-
-    /// The room on a MacBook's screen between the menu bar and the Dock: 1024 x 640, 1280 x 800 and 1440 x 900. The last value says if it scrolls.
-    @Test(arguments: [(530.0, true, 1.0, true), (530, false, 1.3, true), (686, true, 1, true), (686, false, 1, true), (786, true, 1, true), (786, false, 1, false), (786, true, 1.3, true)])
-    func showsThatThereIsMore(room: Double, trouble: Bool, scale: Double, scrolls: Bool) throws {
-        let host = NSHostingView(rootView: SettingsView(controller: Self.full(trouble), tallest: room).environment(\.textScale, scale))
-        let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        Shots.settle()
-        func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
-        guard let scroll = find(host) else { #expect(!scrolls && host.frame.height <= room); return }
-        #expect(scrolls && host.frame.height <= room && host.frame.height > room - 60)
-        let bar = try #require(scroll.verticalScroller), page = try #require(scroll.documentView)
-        for _ in 0..<40 where page.frame.width != scroll.contentView.frame.width { RunLoop.main.run(until: .now + 0.05) }     // macOS 15 may need a moment
-        #expect(!bar.isHidden && bar.knobProportion > 0.3 && bar.knobProportion < 1 && bar.frame.height > 300)
-        #expect(!type(of: bar).isCompatibleWithOverlayScrollers, "one that is would fade away")
-        #expect(page.frame.width == scroll.contentView.frame.width && page.frame.height > scroll.contentView.frame.height, "only up and down: \(page.frame.size) in \(scroll.contentView.frame.size)")
-    }
-
-    @Test func neverEndsBetweenTwoRows() {
-        let words = [100.0...105, 140...145, 180...185]
-        for (tallest, end) in [(200.0, 200.0), (190, 185), (143, 143), (130, 105), (146, 145), (90, 90)] { #expect(Rows.cut(tallest, words, 198) == end, "\(tallest)") }
     }
 
     @Test func anUnusualValueCanStillBeChosen() {
@@ -126,10 +268,14 @@ import YawnCore
         #expect(row(tap) == nil)
     }
 
-    /// Its end would be missing, and with it what the minutes are for.
-    @Test(arguments: [1, 1.3]) func aLongRowGoesOnInASecondLine(scale: Double) {
-        func height(_ words: String) -> Double { NSHostingView(rootView: RowTitle(words).environment(\.textScale, scale).frame(width: 270 * scale)).fittingSize.height }
-        #expect(height(Wait.open.title) > 1.8 * height("iPhone") && height("Keep my Mac awake while agents work") == height("iPhone"))
+    /// The end would be missing, and with it what the row is for. "Awake after opening Claude or ChatGPT" only just fits.
+    @Test(arguments: [1, 1.3]) func everyRowFitsBesideItsSwitch(scale: Double) {
+        func width(_ words: String) -> Double { NSHostingView(rootView: RowTitle(words).environment(\.textScale, scale)).fittingSize.width }
+        let room = (436 - 150 - 10) * scale
+        for words in ["Keep my Mac awake while agents work", "Show when an agent needs you", "Let my iPhone wake this Mac", "Open Yawn when your Mac starts", "Update Yawn automatically",
+                      "Battery drops to", "The Mac gets"] + Wait.allCases.map(\.title) {
+            #expect(width(words) <= room, "\(words)")
+        }
     }
 
     /// Set up on the Mac before this one. The menu asks for setup, so there has to be a way to say no.
@@ -160,11 +306,10 @@ import YawnCore
     @Test(arguments: [PhoneTrouble.noServer, .network, .vpnOrCable, .helper, .macOS, .noKey]) func saysWhyAnIPhoneCannotWakeTheMac(trouble: PhoneTrouble) throws {
         let fake = FakeController(steps: [.phone: .done])
         fake.phoneIsPaired = true
-        let without = NSHostingView(rootView: SettingsView(controller: fake)).fittingSize
         fake.phoneTrouble = trouble
-        let view = NSHostingView(rootView: SettingsView(controller: fake))
-        #expect(view.fittingSize.width == without.width && (20...70).contains(view.fittingSize.height - without.height), "at most three lines")
-        #expect(Accessible.elements(SettingsView(controller: fake)).contains { $0.label == trouble.text })
+        let all = Accessible.elements(SettingsView(controller: fake)), row = try #require(all.firstIndex { $0.label == trouble.text })
+        #expect(all[row - 1].label == "Let my iPhone wake this Mac" && (0...6).contains(all[row].frame.minY - all[row - 1].frame.maxY), "right below its switch")
+        #expect(all[row].frame.height <= 2 * 17, "at most two lines")
         #expect(trouble.text.hasPrefix(trouble == .noKey ? "Your iPhone might not wake " : "Your iPhone can’t wake "))
     }
 
@@ -215,6 +360,37 @@ import YawnCore
         #expect(stage.prop == nil)
     }
 
+    /// Nothing is cut off at the top of the window, and nothing lies on the words below, also while it moves.
+    @Test(arguments: [nil, .battery(0.1), .battery(1), .clock(0.5), .heat(drops: 3), .phone] as [SettingsStage.Prop?]) func staysInTheHeader(prop: SettingsStage.Prop?) {
+        let stage = SettingsStage(), body = Shapes.pillow.boundingRect, window = CGSize(width: 484, height: 653)
+        stage.mood = .off
+        stage.settle()
+        for (i, mood) in [SettingsStage.Mood.awake, .off, .awake, .sad, .awake].enumerated() {
+            (stage.mood, stage.isBig) = (mood, mood == .sad)
+            for frame in 0..<240 {
+                if frame == 60, mood != .sad { stage.show(i == 1 ? nil : prop) }
+                stage.advance(by: 1 / 60)
+                let pillow = stage.pillow, scale = pillow.size / Shapes.box
+                let top = stage.height(Shapes.starPlace.applying(pillow.placement).y - (Shapes.starSize / 2 * pillow.starScale + 18) * scale, in: window)
+                #expect(top >= 0, "\(mood) \(frame)")
+                guard i < 3 else { continue }
+                let bottom = [body.minX, body.maxX].map { CGPoint(x: $0, y: body.maxY).applying(pillow.placement).y }.max()! + 18 * scale
+                #expect(stage.height(bottom, in: window) <= SettingsStage.header + 4, "\(mood) \(frame)")
+            }
+        }
+    }
+
+    /// Beside the page for the server it is as awake as before.
+    @Test(arguments: [true, false]) func comesDownBesideAPage(still: Bool) {
+        let stage = SettingsStage(), window = CGSize(width: 484, height: 653)
+        stage.still = still
+        for (isBig, middle) in [(false, SettingsStage.corner.y), (true, 326.5), (false, SettingsStage.corner.y)] {
+            stage.isBig = isBig
+            for _ in 0..<120 { stage.advance(by: 1 / 60) }
+            #expect(abs(stage.height(0, in: window) - middle) < 1 && stage.pillow.shut == 0 && stage.isDry)
+        }
+    }
+
     @Test(arguments: StageTests.moments) func neverJumpsWhenItFallsAsleepOrWakesUp(moment: Int) {
         for (old, new) in [(SettingsStage.Mood.awake, SettingsStage.Mood.off), (.awake, .sad), (.off, .awake)] {
             let stage = SettingsStage()
@@ -250,7 +426,7 @@ import YawnCore
     private func crying(for question: Double, then removing: Double = 0) -> SettingsStage {
         let stage = SettingsStage()
         run(stage, 1)
-        stage.mood = .sad
+        (stage.mood, stage.isBig) = (.sad, true)
         run(stage, question)
         if removing > 0 { stage.mood = .crying; run(stage, removing) }
         return stage
@@ -359,7 +535,7 @@ import YawnCore
         #expect(stage.isDry && stage.pillow.cry == 0)
     }
 
-    /// The drops jump out of the picture on that side.
+    /// The drops jump out of the puddle, but not as far as the words.
     @Test(arguments: [1, 1.3]) func theQuestionStaysDry(scale: Double) {
         let ends = [Removal.left(["Delete the Wake Mac shortcut on your iPhone."]), .done("Now delete the Wake Mac shortcut on your iPhone."),
                     .done("If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive.")]
@@ -367,8 +543,8 @@ import YawnCore
             let fake = FakeController()
             fake.removal = removal
             let view = SettingsView(controller: fake, asking: true).environment(\.textScale, scale)
-            let picture = 44 + 430 * scale, words = Accessible.elements(view).filter { !$0.label.isEmpty }
-            #expect(words.count > 2 && words.allSatisfy { $0.frame.maxX < picture - SettingsStage.spill }, "\(words)")
+            let width = NSHostingView(rootView: view).fittingSize.width, words = Accessible.elements(view).filter { !$0.label.isEmpty }
+            #expect(words.count > 2 && words.allSatisfy { $0.frame.maxX < width / 2 - 20 }, "\(words)")
         }
     }
 
@@ -409,24 +585,24 @@ import YawnCore
         Accessible.elements(SettingsView(controller: fake, opensServer: opened, newServer: typed, serverProblem: problem)).map(\.label)
     }
 
-    @Test func thereIsOnlyALinkUntilSomeoneAsks() throws {
-        let fake = FakeController(), without = try Shots.render(SettingsView(controller: fake), .light).height
+    @Test func thereIsOnlyALinkUntilSomeoneAsks() {
+        let fake = FakeController()
         #expect(!read(fake).contains(Self.link) && !read(fake).contains(Self.field), "this copy can't choose")
         fake.ownServer = ""
         #expect(read(fake, opened: false).contains(Self.link) && !read(fake, opened: false).contains(Self.field))
-        #expect(try Shots.render(SettingsView(controller: fake), .light).height == without)
         #expect(!read(fake).contains(Self.link) && read(fake).contains(Self.field) && read(fake).contains("How to make one"))
-        #expect(read(fake).filter { $0 == Self.field }.count == 2, "VoiceOver has a name for the field too, not only for the heading")
         fake.steps[.phone] = .notNeeded
         #expect(!read(fake, opened: false).contains(Self.link) && !read(fake).contains(Self.field))
     }
 
-    @Test func aServerInUseAlwaysShows() {
+    @Test func aServerInUseAlwaysShows() throws {
         let fake = FakeController()
         fake.ownServer = Self.mine
+        let row = try #require(Accessible.elements(SettingsView(controller: fake)).first { $0.label == Self.field })
+        #expect(row.value == Self.mine)
         #expect(read(fake, opened: false).contains(Self.field) && !read(fake, opened: false).contains(Self.link))
         #expect(!read(fake, opened: false).contains("Use it") && !read(fake, opened: false).contains("Use Yawn’s"))
-        #expect(read(fake, opened: false, "").contains("Use Yawn’s"))
+        #expect(read(fake).contains("Use it") && read(fake, "").contains("Use Yawn’s"))
     }
 
     @Test func saysWhatHappensToTheIPhone() {
@@ -442,11 +618,32 @@ import YawnCore
         fake.ownServer = ""
         fake.phoneIsPaired = true
         #expect(read(fake, Self.mine, problem).contains(problem.text))
-        func size(_ typed: String?, _ problem: ServerProblem?) -> CGSize {
-            NSHostingView(rootView: SettingsView(controller: fake, opensServer: true, newServer: typed, serverProblem: problem)).fittingSize
+    }
+
+    /// The sentence goes away with the next letter, while the user looks at the field.
+    @Test(arguments: [1, 1.3], [true, false]) func theFieldStaysInPlace(scale: Double, phone: Bool) {
+        let fake = SettingsTests.full(false)
+        fake.phoneIsPaired = phone
+        func field(_ problem: ServerProblem?) -> CGRect? {
+            let view = SettingsView(controller: fake, room: .init(width: 1430, height: 800), opensServer: true, newServer: Self.mine, serverProblem: problem)
+            return Accessible.elements(view.environment(\.textScale, scale)).last { $0.label == Self.field }?.frame
         }
-        let empty = size(nil, nil)
-        #expect(size(Self.mine, nil) == empty, "or the field could lose the keyboard on a small screen")
-        #expect(size(Self.mine, problem).width == empty.width && abs(size(Self.mine, problem).height - empty.height) <= 20, "at most one line more or less")
+        for problem in [ServerProblem.notAnAddress, .noAnswer, .offline, .setupIsOpen, .notSaved, .diskFull] { #expect(field(problem) == field(nil), "\(problem)") }
+    }
+
+    /// Only the server is on this page, and the way back.
+    @Test func thePageForTheServerReplacesTheGroups() {
+        let view = SettingsView(controller: SettingsTests.full(true))
+        func said(_ presses: String...) -> [String] { Accessible.elements(view, after: presses).map(\.label).filter { !$0.isEmpty } }
+        #expect(said(Self.link) == [Self.field, SettingsView.addAgain, Self.field, "Use it", "Cancel", "How to make one"])
+        #expect(said(Self.link, "Cancel") == said())
+    }
+
+    /// It may never have been sent anywhere, so the old one stays.
+    @Test func cancellingForgetsWhatWasTyped() {
+        let fake = SettingsTests.full(false)
+        let view = SettingsView(controller: fake, opensServer: true, newServer: "", serverProblem: .noAnswer)
+        #expect(Accessible.elements(view).contains { $0.label == ServerProblem.noAnswer.text })
+        #expect(!Accessible.elements(view, after: ["Cancel", Self.link]).contains { $0.label == ServerProblem.noAnswer.text } && fake.ownServer == "")
     }
 }

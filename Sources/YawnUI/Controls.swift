@@ -141,17 +141,13 @@ struct PillButton: View {
     }
 }
 
-/// A white field for one line of text, as high as the switches.
+/// A white field for one line of text, as high as the switches. The keyboard goes there at once.
 struct LineField: View {
     let label: String, prompt: String
-    /// The keyboard goes here at once.
-    var startsHere = false
     @Binding var text: String
     let submit: () -> Void
     @Environment(\.textScale) private var u
     @FocusState private var focused: Bool
-    /// Without `startsHere`, the field is disabled for a moment, or the window would open with the keyboard in it.
-    @State private var isReady = false
 
     var body: some View {
         TextField(label, text: $text, prompt: Text(prompt).foregroundStyle(.black.opacity(0.6)))
@@ -170,11 +166,9 @@ struct LineField: View {
             .padding(4 * u)
             .background(.black, in: Capsule(style: .circular))
             .modifier(FocusLine(focused: focused))
-            .disabled(!isReady && !startsHere)
             .task {
-                if startsHere { focused = true }
-                try? await Task.sleep(for: .seconds(0.3))
-                isReady = true
+                try? await Task.sleep(for: .milliseconds(50))       // in the same moment as the field comes, SwiftUI ignores it
+                focused = true
             }
     }
 }
@@ -183,8 +177,7 @@ struct RowTitle: View {
     let words: String
     init(_ words: String) { self.words = words }
     @Environment(\.textScale) private var u
-    /// In two lines if there isn't enough room for one.
-    var body: some View { Text(words).font(.fat(15 * u, 700)).tracking(NSFont.fatTracking(15)).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+    var body: some View { Text(words).font(.fat(15 * u, 700)).tracking(NSFont.fatTracking(15)).lineLimit(1) }
 }
 
 /// One of a few values, with minus and plus. The arrow keys change it too.

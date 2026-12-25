@@ -203,7 +203,7 @@ public struct YawnKeys: Scene {
         sight.visible = window.occlusionState.contains(.visible)
     }
 
-    /// Settings grows downwards, for example when someone asks for the server's field. That must not end up under the Dock.
+    /// Settings grows downwards, for example when the iPhone can't wake the Mac any more. That must not end up under the Dock.
     func windowDidResize(_ notification: Notification) {
         guard !resizes, let room = room(), window.frame.minY < room.minY else { return }
         window.setFrameOrigin(.init(x: window.frame.minX, y: min(room.minY, room.maxY - window.frame.height)))

@@ -24,18 +24,39 @@ import SwiftUI
         return pressed
     }
 
-    static func elements(_ view: some View) -> [Element] {
+    /// `after`: buttons to press first, one after another.
+    static func elements(_ view: some View, after presses: [String] = []) -> [Element] {
         var found: [Element] = []
-        look(at: view) { part, window in
-            // From the top left, like in SwiftUI.
-            var frame = frame(part)
-            frame.origin = .init(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY)
-            found.append(.init(label: name(part), value: object(part, "accessibilityValueDescription") as? String, isSelected: flag(part, "isAccessibilitySelected"), isOn: flag(part, "isAccessibilityEnabled"), frame: frame))
-        }
+        look(at: view, after: presses) { found.append(element($0, $1)) }
         return found
     }
 
-    private static func look(at view: some View, _ found: (NSObject, NSWindow) -> Void) {
+    /// The same for a window that a test keeps.
+    static func press(_ label: String, in window: NSWindow) {
+        turnOn()
+        var button: NSObject?
+        if let view = window.contentView {
+            find(in: view) { if name($0) == label, flag($0, "isAccessibilityEnabled"), $0.responds(to: NSSelectorFromString("accessibilityPerformPress")) { button = button ?? $0 } }
+        }
+        _ = button?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        Shots.settle()
+    }
+
+    static func elements(in window: NSWindow) -> [Element] {
+        turnOn()
+        var found: [Element] = []
+        if let view = window.contentView { find(in: view) { found.append(element($0, window)) } }
+        return found
+    }
+
+    private static func element(_ part: NSObject, _ window: NSWindow) -> Element {
+        // From the top left, like in SwiftUI.
+        var frame = frame(part)
+        frame.origin = .init(x: frame.minX - window.frame.minX, y: window.frame.maxY - frame.maxY)
+        return .init(label: name(part), value: (object(part, "accessibilityValueDescription") ?? object(part, "accessibilityValue")) as? String, isSelected: flag(part, "isAccessibilitySelected"), isOn: flag(part, "isAccessibilityEnabled"), frame: frame)
+    }
+
+    private static func look(at view: some View, after presses: [String] = [], _ found: (NSObject, NSWindow) -> Void) {
         let host = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
         turnOn()
         let window = Key(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: true)
@@ -43,13 +64,18 @@ import SwiftUI
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         Shots.settle()
-        // SwiftUI's own elements answer these questions without saying that they conform to NSAccessibility.
+        for label in presses { press(label, in: window) }
+        find(in: host) { found($0, window) }
+    }
+
+    /// SwiftUI's own elements answer these questions without saying that they conform to NSAccessibility.
+    private static func find(in view: NSView, _ found: (NSObject) -> Void) {
         func look(_ any: Any) {
             guard let part = any as? NSObject else { return }
-            if flag(part, "isAccessibilityElement") { found(part, window) }
+            if flag(part, "isAccessibilityElement") { found(part) }
             (object(part, "accessibilityChildren") as? [Any])?.forEach(look)
         }
-        look(host)
+        look(view)
     }
 
     /// Plain text is its own value.

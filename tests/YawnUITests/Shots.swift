@@ -112,6 +112,7 @@ import YawnCore
         fake.phoneIsPaired = true
         fake.updatesItself = true
         fake.countsThisMac = true
+        fake.ownServer = ""
         return AnyView(SettingsView(controller: fake))
     }
 
@@ -156,6 +157,7 @@ import YawnCore
             Shot(name: "Settings: iPhone", view: settingsWithPhone),
             Shot(name: "Settings: iPhone trouble", view: settingsWithTrouble),
             Shot(name: "Settings: everything", view: settingsWithAll),
+            Shot(name: "Settings: server", view: AnyView(SettingsView(controller: SettingsTests.full(false), opensServer: true))),
             Shot(name: "Settings: removing", view: AnyView(SettingsView(controller: FakeController(), asking: true))),
             Shot(name: "Settings: removed", view: leaving(.done("Your Mac goes to sleep as usual again."))),
             Shot(name: "Settings: removed, iPhone", view: leaving(.done("Now delete the Wake Mac shortcut on your iPhone."))),

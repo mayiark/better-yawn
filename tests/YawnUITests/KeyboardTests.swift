@@ -30,9 +30,11 @@ import YawnCore
         return try #require(rep.cgImage?.dataProvider?.data)
     }
 
+    nonisolated private static let isNew = ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 26, minorVersion: 0, patchVersion: 0))
+
     /// macOS 15 gives the keyboard to no button in a window that is never on the screen. On the screen it does, and the line shows.
-    @Test(.enabled(if: ProcessInfo.processInfo.isOperatingSystemAtLeast(.init(majorVersion: 26, minorVersion: 0, patchVersion: 0))),
-          arguments: ["welcome", "password", "none", "phonecode", "readyskipped", "Settings: removing", "Settings: everything"]) func everyButtonShowsThatItHasTheKeyboard(name: String) throws {
+    @Test(.enabled(if: isNew),
+          arguments: ["welcome", "password", "none", "phonecode", "readyskipped", "Settings: removing", "Settings: everything", "Settings: server"]) func everyButtonShowsThatItHasTheKeyboard(name: String) throws {
         _ = NSApplication.shared
         try Self.withKeyboardNavigation {
             let view = try #require(Shots.moments().first { $0.picture == name }?.view ?? Shots.smallShots.first { $0.name == name }?.view)
@@ -54,5 +56,83 @@ import YawnCore
                 #expect(try Self.picture(host) != without, "the button at \(stop.frame)")
             }
         }
+    }
+
+    /// Settings in a window that is never shown, with real key presses.
+    @MainActor private final class Typed {
+        let window: Key, host: NSView
+        init(_ view: some View) {
+            _ = NSApplication.shared
+            host = NSHostingView(rootView: view.environment(\.controlActiveState, .key).environment(\.accessibilityEnabled, true))
+            window = Key(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+            KeyboardTests.wait(0.3)
+        }
+
+        func press(_ code: UInt16, _ letters: String) {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, characters: letters, charactersIgnoringModifiers: letters, isARepeat: false, keyCode: code)!
+                // As an app does it: a key goes to buttons with a shortcut only if nothing else wants it.
+                window.sendEvent(event)
+            }
+            KeyboardTests.wait(0.3)
+        }
+        func escape() { press(53, "\u{1B}") }
+
+        func wait(_ done: () -> Bool) async throws {
+            for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(done())
+        }
+        /// The way that Tab goes, once around. A window that is never shown gives the keyboard to nothing with a real Tab.
+        var way: [String] {
+            window.recalculateKeyViewLoop()
+            guard let first = KeyboardTests.stops(host).first else { return [] }
+            var names = name(first).map { [$0] } ?? [], view = first.nextKeyView
+            while let next = view, next !== first, names.count < 100 { names += name(next).map { [$0] } ?? []; view = next.nextKeyView }
+            return names
+        }
+        private func name(_ view: NSView) -> String? {
+            guard "\(type(of: view))".contains("KeyViewProxy") else { return nil }
+            let frame = view.convert(view.bounds, to: nil), middle = CGPoint(x: frame.midX, y: window.frame.height - frame.midY)
+            return Accessible.elements(in: window).first { !$0.label.isEmpty && $0.frame.contains(middle) }?.label
+        }
+        var said: [String] { Accessible.elements(in: window).map(\.label).filter { !$0.isEmpty } }
+    }
+
+    /// Everything in one group, and then the next one.
+    @Test(.enabled(if: isNew), arguments: [CGSize(width: 1430, height: 800), .init(width: 1014, height: 520), .init(width: 700, height: 2000)]) func tabGoesFromGroupToGroup(room: CGSize) {
+        _ = NSApplication.shared
+        Self.withKeyboardNavigation {
+            let way = Typed(SettingsView(controller: SettingsTests.full(false), room: room)).way
+            #expect(way == ["Keep my Mac awake while agents work", "After an agent stops, stay awake for", "Show when an agent needs you",
+                            "Set up iPhone again", "Let my iPhone wake this Mac", Wait.tap.title, Wait.open.title, "Battery drops to", "The Mac gets",
+                            "Open Yawn when your Mac starts", "Update Yawn automatically", "Count this Mac", "Use your own server…", "Remove Yawn…"])
+        }
+    }
+
+    /// Also while somebody types, although the field takes the key first.
+    @Test(arguments: ["Use your own server…", "Remove Yawn…"]) func escapeLeadsBack(link: String) async throws {
+        let typed = Typed(SettingsView(controller: SettingsTests.full(false)))
+        Accessible.press(link, in: typed.window)
+        try await typed.wait { typed.said.contains("Cancel") && (link == "Remove Yawn…" || typed.window.firstResponder is NSTextView) }
+        typed.escape()
+        try await typed.wait { !typed.said.contains("Cancel") && typed.said.contains(link) }
+    }
+
+    /// Whoever asks for the field wants to type there, and Return sends it.
+    @Test func theFieldForTheServerHasTheKeyboard() async throws {
+        let fake = SettingsTests.full(false)
+        fake.serverProblem = .noAnswer
+        let typed = Typed(SettingsView(controller: fake))
+        Accessible.press("Use your own server…", in: typed.window)
+        try await typed.wait { typed.window.firstResponder is NSTextView }
+        let editor = try #require(typed.window.firstResponder as? NSTextView)
+        editor.insertText("https://yawn.example.invalid", replacementRange: .init(location: 0, length: 0))
+        typed.press(36, "\r")
+        try await typed.wait { typed.said.contains(ServerProblem.noAnswer.text) }
     }
 }

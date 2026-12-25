@@ -1,55 +1,17 @@
 import SwiftUI
 
-extension VerticalAlignment {
-    private enum Cut: AlignmentID { static func defaultValue(in size: ViewDimensions) -> CGFloat { size.height } }
-    /// Where the window can end if not everything fits.
-    static let cut = VerticalAlignment(Cut.self)
-}
-
-/// A VStack that also knows where the window can end. `tallest` counts from its own top.
-struct Rows: Layout {
-    let spacing: Double, u: Double, tallest: Double
-    private var stack: AnyLayout { .init(VStackLayout(alignment: .leading, spacing: spacing)) }
-
-    func makeCache(subviews: Subviews) -> AnyLayout.Cache { stack.makeCache(subviews: subviews) }
-    func updateCache(_ cache: inout AnyLayout.Cache, subviews: Subviews) { stack.updateCache(&cache, subviews: subviews) }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout AnyLayout.Cache) -> CGSize {
-        stack.sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout AnyLayout.Cache) {
-        stack.placeSubviews(in: bounds, proposal: proposal, subviews: subviews, cache: &cache)
-    }
-
-    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout AnyLayout.Cache) -> CGFloat? {
-        guard guide == .cut else { return stack.explicitAlignment(of: guide, in: bounds, proposal: proposal, subviews: subviews, cache: &cache) }
-        var y = 0.0, letters: [ClosedRange<Double>] = [], end = 0.0
-        for row in subviews {
-            let size = row.dimensions(in: .init(width: proposal.width, height: nil))
-            for line in [size[explicit: .firstTextBaseline], size[explicit: .lastTextBaseline]].compactMap({ $0 }) { letters.append(y + line - 9 * u...y + line - 4 * u) }
-            end = y + size.height
-            y = end + spacing
-        }
-        return bounds.minY + Self.cut(tallest, letters, end).rounded(.down)
-    }
-
-    /// A page that ends neatly between two rows looks as if that were all. So it ends in the middle of some words.
-    static func cut(_ tallest: Double, _ letters: [ClosedRange<Double>], _ end: Double) -> Double {
-        if tallest >= end || letters.contains(where: { $0.contains(tallest) }) { return tallest }
-        return letters.map(\.upperBound).filter { $0 < tallest }.max() ?? tallest
-    }
-}
-
-/// As tall as what's inside, or as the screen has room for.
+/// As tall as what's inside, or as the screen has room for. A `ViewThatFits` in here chooses by that too. The size is in whole
+/// points like a window's, or a thin line of the window behind it would show at the edge.
 struct Room: Layout {
     let tallest: Double
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let all = subviews[0].dimensions(in: .init(width: proposal.width, height: nil))
-        return .init(width: all.width, height: all.height <= tallest ? all.height : all[.cut])
+        let size = subviews[0].sizeThatFits(.init(width: proposal.width, height: tallest))
+        return .init(width: size.width.rounded(.up), height: size.height.rounded(.up))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, proposal: .init(bounds.size))
+        subviews[0].place(at: bounds.origin, proposal: .init(width: bounds.width, height: tallest))
     }
 }
 

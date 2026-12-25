@@ -1,13 +1,15 @@
 import SwiftUI
 import YawnCore
 
-/// The pillow in Settings. It shows what was just changed, watches the pointer, and is asleep while the switch for
-/// keeping the Mac awake is off. It drops a tear now and then at the question before Yawn is removed, and cries
-/// during the removal and after it.
+/// The pillow in Settings, at the top right. It shows what was just changed, watches the pointer, and is asleep while the
+/// switch for keeping the Mac awake is off. Beside the page for the server and the question before Yawn is removed, it comes
+/// down and gets bigger. At the question it drops a tear now and then. It cries during the removal and after it.
 struct SettingsScene: View {
     let stage: SettingsStage
     let mood: SettingsStage.Mood
     let settings: YawnSettings
+    /// Beside the page for the server and the question, if there is room.
+    let isBig: Bool
 
     @Environment(\.moving) private var moving
     @Environment(\.accessibilityReduceMotion) private var still
@@ -15,43 +17,45 @@ struct SettingsScene: View {
 
     @State private var pointer = Pointer()
 
-    private struct Moment: Hashable { var mood: SettingsStage.Mood, prop: SettingsStage.Prop? }
+    private struct Moment: Hashable { var mood: SettingsStage.Mood, prop: SettingsStage.Prop?, isBig: Bool }
 
     var body: some View {
         Group {
             if still {
-                Canvas { [mood, prop = stage.prop, dark = scheme == .dark] context, size in
+                Canvas { [mood, prop = stage.prop, dark = scheme == .dark, isBig] context, size in
                     let stage = SettingsStage()
                     stage.still = true
                     stage.dark = dark
+                    stage.isBig = isBig
                     stage.mood = mood
                     if let prop { stage.show(prop) }
                     stage.draw(in: context, size)
                 }
-                .padding(.leading, -SettingsStage.spill)
-                .id(Moment(mood: mood, prop: stage.prop))
+                .id(Moment(mood: mood, prop: stage.prop, isBig: isBig))
                 .transition(.opacity)
             } else {
                 TimelineView(.animation(minimumInterval: mood != .awake && mood != .off ? 1 / 60 : stage.isLively ? nil : 1 / 30, paused: !moving)) { time in
                     let _ = stage.advance(to: time.date, mouse: pointer.place)
                     // Without the time in here, SwiftUI sees nothing new and doesn't draw again.
-                    Canvas { [now = time.date] context, size in _ = now; stage.draw(in: context, size) }.padding(.leading, -SettingsStage.spill)
+                    Canvas { [now = time.date] context, size in _ = now; stage.draw(in: context, size) }
                 }
                 .overlay { GeometryReader { space in Color.clear.onChange(of: space.size, initial: true) { stage.room = space.size } } }
                 .tracked(by: pointer)
             }
         }
-        .animation(still ? .easeOut(duration: 0.2) : nil, value: Moment(mood: mood, prop: stage.prop))
+        .animation(still ? .easeOut(duration: 0.2) : nil, value: Moment(mood: mood, prop: stage.prop, isBig: isBig))
         .accessibilityHidden(true)
         .onAppear {
             stage.still = still
             stage.dark = scheme == .dark
+            stage.isBig = isBig
             stage.mood = .off
             stage.settle()
             stage.mood = mood       // it wakes up as the window opens
         }
         .onChange(of: still) { stage.still = still; stage.settle() }
         .onChange(of: scheme) { stage.dark = scheme == .dark }
+        .onChange(of: isBig) { stage.isBig = isBig }
         .onChange(of: mood) { stage.mood = mood }
         .onChange(of: settings) { old, new in stage.changed(from: old, to: new) }
         .task(id: stage.shows) {
@@ -76,13 +80,15 @@ struct SettingsScene: View {
     }
 
     private enum Part: Int, CaseIterable {
-        case y, tilt, left, right, squash, sunk, lookX, lookY, shut, away, cry, sobs, star, starTurn
+        case y, tilt, left, right, squash, sunk, lookX, lookY, shut, away, cry, sobs, star, starTurn, big
         case battery, level, clock, pie, drop1, drop2, drop3, phone
     }
 
-    static let size = CGSize(width: 344, height: 400)
-    /// Tears jump this far out on the left, where the question leaves room.
-    static let spill = 36.0
+    /// The middle of the small pillow, from the top right corner.
+    static let corner = CGPoint(x: 160, y: 92)
+    static let small = 0.616
+    /// How high the header is that the small pillow has to itself. Nothing it does reaches the rows below.
+    static let header = 178.0
 
     private(set) var isLively = true
     private(set) var prop: Prop?
@@ -90,6 +96,7 @@ struct SettingsScene: View {
     private(set) var shows = 0
     @ObservationIgnored var still = false
     @ObservationIgnored var dark = false
+    @ObservationIgnored var isBig = false { didSet { if isBig != oldValue { pose() } } }
     @ObservationIgnored var mood = Mood.awake { didSet { if mood != oldValue { moodChanged(from: oldValue) } } }
     /// How big the drawing is, and where the mouse is from its top left corner. It can be outside.
     @ObservationIgnored var room = CGSize.zero
@@ -207,6 +214,7 @@ struct SettingsScene: View {
         go(.tilt, mood == .awake ? -3 : isCrying && !isWaiting ? 0 : 4)
         go(.star, mood == .off ? 0.86 : 1); go(.sunk, mood == .off ? 0.05 : 0)
         go(.shut, isCrying ? 1 : 0); go(.away, isWaiting ? 1 : 0)
+        go(.big, isBig ? 1 : 0)
         go(.cry, isCrying ? 1 : 0); go(.sobs, !isCrying ? 0 : mood == .sad || isWaiting ? 0.5 : 1)
         var battery = 0.0, face = 0.0, drops = 0, phone = 0.0
         switch prop {
@@ -216,7 +224,7 @@ struct SettingsScene: View {
         case .phone: phone = 1
         case nil: break
         }
-        go(.battery, battery); go(.y, -30 * battery - 22 * max(face, phone)); go(.clock, face); go(.phone, phone)
+        go(.battery, battery); go(.y, -20 * battery - 8 * max(face, phone) + (drops > 0 ? 6 : 0)); go(.clock, face); go(.phone, phone)
         for (i, part) in [Part.drop1, .drop2, .drop3].enumerated() { go(part, i < drops ? 1 : 0) }
         aim()
     }
@@ -230,7 +238,7 @@ struct SettingsScene: View {
         case .phone: .init(x: 1, y: 0.8)
         case nil:
             if let pointer, !isCrying {
-                .init(x: clamp((pointer.x - room.width / 2) / 180, -1, 1), y: clamp((pointer.y - room.height / 2) / 180, -1, 1))
+                .init(x: clamp((pointer.x - middle(of: room).x) / 180, -1, 1), y: clamp((pointer.y - middle(of: room).y) / 180, -1, 1))
             } else { .zero }
         }
         go(.lookX, to.x); go(.lookY, to.y)
@@ -261,17 +269,24 @@ struct SettingsScene: View {
 
     // MARK: - Drawing
 
+    /// At the top right, or in the middle of its side once it is big.
+    private func middle(of size: CGSize) -> CGPoint {
+        .init(x: mix(size.width - Self.corner.x, size.width / 2, self[.big]), y: mix(Self.corner.y, size.height / 2, self[.big]))
+    }
+    private var scale: Double { mix(Self.small, 1.1, self[.big]) }
+    /// How far down the window something in the drawing is.
+    func height(_ y: Double, in size: CGSize) -> Double { middle(of: size).y + y * scale }
+
     func draw(in context: GraphicsContext, _ size: CGSize) {
-        let width = size.width - Self.spill
-        let c = context.at(Self.spill + width / 2, size.height / 2, scale: min(width / Self.size.width, 1.2)), pillow = pillow, breath = breath
-        drawBattery(in: c.at(-4, 122 + 300 * (1 - self[.battery])))
+        let middle = middle(of: size), c = context.at(middle.x, middle.y, scale: scale), pillow = pillow, breath = breath
         pillow.draw(in: c) { tears.draw(in: c, from: pillow) }
 
-        for (part, x, y, scale) in [(Part.drop1, -112.0, -112.0, 2.0), (.drop2, -66, -146, 1.6), (.drop3, -146, -62, 1.4)] where self[part] > 0.02 {
+        for (part, x, y, scale) in [(Part.drop1, -140.0, -74.0, 2.0), (.drop2, -100, -106, 1.6), (.drop3, -176, -28, 1.4)] where self[part] > 0.02 {
             Drop.draw(in: c.at(x, y + breath * 2, turn: -14, scale: scale * self[part]))
         }
-        drawClock(in: c.at(-100, 128, scale: max(0, self[.clock])))
-        if self[.phone] > 0.02 { Phone.draw(in: c.at(112 - Phone.place.x, 126 - 366), y: 366 + 300 * (1 - self[.phone]), star: 34, turn: breath * 10) }
+        drawBattery(in: c.at(-4, 98, scale: 0.86 * max(0, self[.battery])))
+        drawClock(in: c.at(-144, 62, scale: max(0, self[.clock])))
+        if self[.phone] > 0.02 { Phone.draw(in: c.at(128, 40, scale: 0.9 * self[.phone]).at(-Phone.place.x, -Phone.place.y), y: Phone.place.y, star: 34, turn: breath * 10) }
     }
 
     private var breath: Double { still ? 0 : sin(breathing) }
@@ -279,7 +294,7 @@ struct SettingsScene: View {
     /// As it is right now.
     var pillow: Pillow {
         let sobs = self[.sobs], breath = breath * (1 - sobs), blink = still ? 1 : blink.open
-        var pillow = Pillow(x: 2 - 14 * self[.phone], y: self[.y] - breath * 1.5, size: 318)
+        var pillow = Pillow(x: 2 - 24 * self[.phone], y: self[.y] - breath * 1.5, size: 318)
         pillow.tilt = self[.tilt] + 0.7 * sin(Double.pi * tears.time / 3.4) * sobs
         pillow.left = self[.left] * blink
         pillow.right = self[.right] * blink
