@@ -28,9 +28,10 @@ pretend() {   # folder, version, program to use as Yawn
 }
 echo '#include <unistd.h>
 int main(void) { sleep(300); }' | clang -arch arm64 -x c - -o "$lab/bin/polite"
-echo '#include <signal.h>
+echo '#include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
-int main(void) { signal(SIGTERM, SIG_IGN); alarm(60); for (;;) pause(); }' | clang -arch arm64 -x c - -o "$lab/bin/stubborn"
+int main(int count, char **words) { signal(SIGTERM, SIG_IGN); alarm(60); if (count > 1) close(creat(words[1], 0600)); for (;;) pause(); }' | clang -arch arm64 -x c - -o "$lab/bin/stubborn"
 pretend "$lab/build" "$VERSION" "$lab/bin/polite"
 zip=Yawn-$VERSION.zip
 (cd "$lab/build" && zip -q -r -X "$lab/files/$zip" Yawn.app)
@@ -133,7 +134,9 @@ expect "replaced" is_version "$lab/Applications" "$VERSION"
 expect "left nothing behind" clean
 
 begin "old copy won't quit" good; pretend "$lab/Applications" 0.0.1 "$lab/bin/stubborn"
-"$lab/Applications/Yawn.app/Contents/MacOS/Yawn" & sleeper=$!; disown; sleep 0.3; run
+"$lab/Applications/Yawn.app/Contents/MacOS/Yawn" "$lab/deaf" & sleeper=$!; disown
+for _ in {1..100}; do [ ! -e "$lab/deaf" ] || break; sleep 0.1; done    # only then does it ignore the signal
+run
 expect "says so" says "still open"
 expect "doesn't open it twice" [ ! -e "$lab/opened" ]
 expect "keeps the old copy" old_kept
