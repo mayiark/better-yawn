@@ -166,6 +166,17 @@ private func command(_ pid: pid_t = 9, at start: Double, cpu: Double = 0, listen
         #expect(asleep(until: 1000, events).first.map { abs($0 - 30 - Self.grace) <= 4 } ?? false)
     }
 
+    /// While it asks, Claude Code draws every second. That can take as much CPU as work does.
+    @Test mutating func aToolThatNobodyApprovesDoesNotCountForever() {
+        share = 0.004
+        let events = [event("UserPromptSubmit", 0, .claude), event("ToolRequest", 10, .claude)]
+        #expect(asleep(until: 3 * 3600, events).isEmpty, "it may have been approved and still run")
+        #expect(asleep(until: 4 * 3600, events).count > 1790)
+        let clock = Clock(now: Moment(time: 1_000_000 + now, total: 7000 + now, awake: 5000 + now), boot: "b")
+        let process = AgentProcess(agent: .claude, pid: 7, started: 1, cpu: now * share)
+        #expect(tracker.sessions(events: events, processes: [process], hooked: [.claude], clock: clock).first?.question != nil)
+    }
+
     /// Its end says nothing new about a chat that has ended or whose request failed.
     @Test(arguments: ["SessionEnd", "ModelRequestFailed", "IdleReminder"]) mutating func aSubagentRevivesNothing(last: String) {
         let events = [event("UserPromptSubmit", 0, .claude), event(last, 10, .claude), event("SubagentStop", 20, .claude, shells: 0, tasks: 0, by: "one")]

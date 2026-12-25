@@ -211,8 +211,12 @@ struct SessionTracker {
                 }
             }
             // Some requests to the model never end. An agent that shows that it is busy takes enough CPU to look like work
-            // forever, so Yawn gives the session up after 3 hours without news.
-            if running ?? 0 == 0, session.state == .working, session.question == nil, min(silent, clock.age(of: last)) > 3 * 3600 { continue }
+            // forever, so Yawn gives the session up after 3 hours without news. While Claude Code asks whether it may use an MCP tool,
+            // it keeps drawing, which can look like work too. The question stays, in case the user still answers it.
+            if running ?? 0 == 0, session.state == .working, min(silent, clock.age(of: last)) > 3 * 3600 {
+                if session.question == nil { continue }
+                session.state = .waitingForUser; session.since = clock.date(of: last)
+            }
             let patience = item.state.reviewed || item.state.shortens || item.state.unannounced ? 600 : item.state.tools.isEmpty ? patience(session.agent) : 3600     // an MCP tool may be running, and the agent is quiet meanwhile
             // In a shared process, CPU use only counts for the session with the newest event, even if that one has been closed.
             // Otherwise it would keep a forgotten turn of another session. The session is compared too, because its own newest
