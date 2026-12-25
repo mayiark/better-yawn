@@ -6,12 +6,14 @@ import YawnCore
 import notify
 import os
 
-/// Reads the lid, battery, charger and heat. macOS says when something changed, so nothing runs in between.
+/// Reads the lid, displays, screen, battery, charger and heat. macOS says when something
+/// has changed, so nothing runs in between.
 public struct MacSensor: MacSensing {
     public init() {}
     private let watching = OSAllocatedUnfairLock<Watcher?>(initialState: nil)
 
-    /// Sends the current state at once, then again after every change. Displays need the app's main run loop.
+    /// Sends the current state at once, then again after every change. Changes of the displays only
+    /// arrive if the app's main run loop runs.
     public func states() -> AsyncStream<MacState> {
         AsyncStream { continuation in
             let watcher = Watcher { continuation.yield($0) }
@@ -21,7 +23,8 @@ public struct MacSensor: MacSensing {
         }
     }
 
-    /// Takes less than a millisecond. `states` gets the same news.
+    /// Takes less than a millisecond. If something has changed, `states` sends it too. Nil before
+    /// `states` was called and after it ended.
     public func look() async -> MacState? { await watching.withLock { $0 }?.look() }
 
     public func lidIsClosed() async -> Bool {
@@ -160,7 +163,7 @@ enum Reading {
         return IORegistryEntryCreateCFProperty(root, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool
     }
 
-    /// Displays that are connected, also while they are asleep. The "active" list leaves those out.
+    /// Counts every connected display, even one that is asleep. macOS's list of "active" displays leaves those out.
     static func hasExternalDisplay() -> Bool {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
@@ -184,8 +187,8 @@ enum Reading {
         return power(from: sources)
     }
 
-    /// A Mac without a battery counts as full and plugged in. A battery that can't be read counts as empty, so
-    /// Yawn lets the Mac sleep instead of draining it.
+    /// A Mac without a battery counts as full and plugged in. A battery whose level can't be read counts as empty, so
+    /// on battery Yawn lets the Mac sleep instead of draining it.
     static func power(from sources: [[String: Any]]) -> (onBattery: Bool, percent: Int) {
         guard let battery = sources.first(where: { $0[kIOPSTypeKey] as? String == kIOPSInternalBatteryType }) else {
             return (false, 100)

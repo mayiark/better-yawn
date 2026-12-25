@@ -4,16 +4,17 @@ import SystemConfiguration
 
 /// Whether macOS can keep a connection alive while the Mac sleeps. It leaves that to the network hardware, usually the Wi-Fi.
 public enum SleepNetwork {
-    /// Goes by the network the connection leaves by, so a VPN only counts if this connection goes through it, and a cable
-    /// only if this connection uses it.
+    /// Looks at the network interface that this connection uses. So a VPN or a cable only
+    /// matters if this connection goes through it.
     public static func keeps(connectionFrom address: String) -> Bool { keeps(connectionFrom: address, on: interfaces(with: address)) }
 
     static func keeps(connectionFrom address: String, on networks: [String], canKeep: (String) -> Bool = canKeep) -> Bool {
         !isTranslated(address) && networks.contains(where: canKeep)
     }
 
-    /// On a network that only has IPv6, like the hotspot of an iPhone with some providers, macOS gives itself such an address and
-    /// turns every IPv4 packet into IPv6 (RFC 7335, 192.0.0.0 to 192.0.0.7). The Wi-Fi hardware doesn't do that during sleep.
+    /// Some networks only have IPv6, like the hotspot of an iPhone with some providers. There macOS gives itself
+    /// an address from 192.0.0.0 to 192.0.0.7 (RFC 7335) and turns every IPv4 packet into IPv6. The Wi-Fi
+    /// hardware doesn't do that during sleep.
     private static func isTranslated(_ address: String) -> Bool {
         var ip = in_addr()
         return inet_pton(AF_INET, address, &ip) == 1 && UInt32(bigEndian: ip.s_addr) >> 3 == 0xC000_0000 >> 3
@@ -31,7 +32,8 @@ public enum SleepNetwork {
         return Set(all.filter { SCNetworkInterfaceGetInterfaceType($0) == kSCNetworkInterfaceTypeIEEE80211 }.compactMap { SCNetworkInterfaceGetBSDName($0) as String? })
     }
 
-    /// What macOS itself looks for before it sleeps. A VPN has no hardware at all, and most network adapters can't do it.
+    /// Whether the network hardware has the property that macOS itself looks for before it sleeps. A VPN has no
+    /// hardware at all, and most network adapters can't do this.
     static func canKeep(_ interface: String) -> Bool {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, interface))
         guard service != 0 else { return false }
@@ -40,9 +42,11 @@ public enum SleepNetwork {
                                                IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) != nil
     }
 
-    /// False if macOS will drop every connection when the Mac sleeps, as after `pmset tcpkeepalive 0`. This is the question it
-    /// asks itself then. The answer can be no for a moment while macOS has no connection to Apple.
-    /// In a public library but in none of its headers, so it is looked up at run time. Without it nothing is said.
+    /// False if macOS will drop every connection when the Mac sleeps, for example after `pmset tcpkeepalive 0`. macOS
+    /// asks itself the same question then. The answer can be no for a moment while macOS has no connection to Apple.
+    ///
+    /// The function is in a public library but in none of its headers, so it is looked up at run time.
+    /// Without it or its answer, this returns true.
     public static func isOn() -> Bool { isOn(asking: "IOPlatformCopyFeatureActive") }
 
     static func isOn(asking name: String) -> Bool {
@@ -54,7 +58,7 @@ public enum SleepNetwork {
         return answer.takeRetainedValue() as? Bool ?? true
     }
 
-    /// The names of the networks, like en0, on which this Mac has this address.
+    /// The names of the network interfaces, like en0, that have this address.
     static func interfaces(with address: String) -> [String] {
         var wanted = in_addr(), wanted6 = in6_addr(), first: UnsafeMutablePointer<ifaddrs>?
         let isIPv4 = inet_pton(AF_INET, address, &wanted) == 1

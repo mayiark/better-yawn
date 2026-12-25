@@ -60,7 +60,7 @@ struct Screen: Equatable {
     static let news: [(Listener.Center, Notification.Name)] = [
         (.everyone, locked), (.everyone, unlocked),
         (.workspace, NSWorkspace.screensDidSleepNotification), (.workspace, NSWorkspace.screensDidWakeNotification),
-        // Another user's turn, with fast user switching.
+        // Another user takes over the screen with fast user switching, or this one comes back.
         (.workspace, NSWorkspace.sessionDidResignActiveNotification), (.workspace, NSWorkspace.sessionDidBecomeActiveNotification),
     ]
 
@@ -68,7 +68,8 @@ struct Screen: Equatable {
         Screen(session: CGSessionCopyCurrentDictionary() as? [String: Any], isOn: CGDisplayIsAsleep(CGMainDisplayID()) == 0)
     }
 
-    /// Without an answer from macOS it counts as unlocked, or the pop-up might never show.
+    /// Without an answer from macOS, the screen counts as unlocked and as this user's.
+    /// Otherwise the pop-up might never show.
     init(session: [String: Any]?, isOn: Bool) {
         self.isOn = isOn
         isLocked = session?["CGSSessionScreenIsLocked"] as? Bool ?? false
@@ -88,7 +89,7 @@ struct Screen: Equatable {
     }
 }
 
-/// Hears notifications until `stop`.
+/// Calls `heard` for each of these notifications until `stop`.
 final class Listener: NSObject, @unchecked Sendable {
     enum Center { case workspace, everyone }
     private let heard: @MainActor (Notification.Name) -> Void
@@ -99,7 +100,8 @@ final class Listener: NSObject, @unchecked Sendable {
         for (center, name) in names {
             switch center {
             case .workspace: NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(news), name: name, object: nil)
-            // Otherwise macOS keeps these back until Yawn is the active app, which it almost never is.
+            // Without `.deliverImmediately`, macOS keeps these back until Yawn is the
+            // active app, which it almost never is.
             case .everyone: DistributedNotificationCenter.default().addObserver(self, selector: #selector(news), name: name, object: nil,
                                                                                 suspensionBehavior: .deliverImmediately)
             }
@@ -150,12 +152,14 @@ struct ProcessTable {
         return app(showing: pid, find, besides: [])
     }
 
-    /// A window may be kept by the next one: Codex's server has its window in tmux, and that has its own in Terminal.
+    /// The window may itself run in another keeper: Codex's server has its window in tmux,
+    /// and tmux has its window in Terminal.
     private func app(showing pid: pid_t, _ find: (pid_t) -> (app: HostApp, isNormal: Bool)?, besides known: Set<String>) -> HostApp? {
         let (found, top) = climb(from: pid, find)
         guard found == nil, let keeper = entries[top], Self.keepers.contains(keeper.name), !known.contains(keeper.name) else { return found }
-        // The window that shows it belongs to another process of the same name. Only sure if all of those are in one app.
-        // The ChatGPT app has a Codex of its own, which is in no terminal.
+        // The window that shows the session belongs to another process with the keeper's name. Yawn only knows the app
+        // for sure if all of those are in the same one. Only processes in a terminal count, because the ChatGPT app has
+        // a Codex of its own, which isn't in one.
         let shown = entries.filter { $0.value.name == keeper.name && $0.key != top && $0.value.inTerminal }
             .compactMap { app(showing: $0.key, find, besides: known.union([keeper.name])) }
         return shown.allSatisfy { $0 == shown[0] } ? shown.first : nil
@@ -169,7 +173,8 @@ struct ProcessTable {
                 fallback = app
             }
             top = pid; pid = entry.parent
-            // iTerm2 keeps its shells in a program of its own, which macOS counts as nobody's once iTerm2 was updated or crashed.
+            // iTerm2 runs its shells in a separate program. After iTerm2 was updated or has crashed, macOS doesn't show
+            // iTerm2 as the parent of that program any more.
             if pid <= 1, entry.name.hasPrefix("iTermServer") { pid = entries.first { $0.value.name == "iTerm2" }?.key ?? pid }
         }
         return (fallback, top)
