@@ -38,7 +38,8 @@ struct MenuCard: Equatable {
             main = .init(title: "Turn it on") { controller.settings.enabled = true }
             later = setup
         } else if !isLeaving, controller.status.nextRun != nil, controller.status.problem == nil,
-                  !controller.sleepIsOffElsewhere {      // or neither button would be true
+                  // Or neither button would be true. In the minutes after an agent stops, the Mac stays awake without the run too.
+                  !controller.sleepIsOffElsewhere, controller.status.wait == nil {
             main = .init(title: controller.status.decision == .hold(.plannedRun) ? "Let it sleep" : "Don’t wake it", press: controller.skipPlannedRuns)
             later = setup       // it may stay for good, and nothing else cancels a wake
         } else {

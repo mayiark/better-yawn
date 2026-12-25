@@ -526,6 +526,7 @@ public struct SystemClock: TimeKeeping {
         let now = clock.now, steady = clock.steady
         func date(_ time: Double) -> Date { now.addingTimeInterval(time - steady) }
         var decision = Decision.allowSleep(quitting ? .turnedOff : .agentsDone)
+        var nobodyHasToReply = false
         plans = Plans()
         if let mac, !quitting {
             noticeSleep()
@@ -536,7 +537,8 @@ public struct SystemClock: TimeKeeping {
             // If the Mac slept through the time of a run, Claude Code can only continue after the wake. So Yawn waits for
             // the run from then on. Otherwise it would send the Mac back to sleep at that moment.
             func sinceTheWake(_ run: Date) -> Date { lastNap.map { $0.from < run && run < $0.until ? $0.until : run } ?? run }
-            plans = settings.enabled ? Plans(sessions.flatMap(\.runs).filter { !saved.skipped.contains($0) }.map(sinceTheWake)) : Plans()
+            func planned(_ sessions: [AgentSession]) -> Plans { Plans(sessions.flatMap(\.runs).filter { !saved.skipped.contains($0) }.map(sinceTheWake)) }
+            plans = settings.enabled ? planned(sessions) : Plans()
             if let slept = sleptAnyway, let screenOn, screenOn > slept { sleptAnyway = nil }
             if mac.lidClosedSince == nil { stopped = nil }
             if !mac.onBattery, stopped == .batteryFloor { stopped = nil }
@@ -562,11 +564,18 @@ public struct SystemClock: TimeKeeping {
                 else if gaveUp { decision = .allowSleep(.yawnFailed) }
                 else { midHold = true }
             }
+            // An agent that soon continues by itself needs no reply. If no other agent waits for one, the menu shows when it
+            // continues. The Mac stays awake just as long either way.
+            if decision == .hold(.waitingForYou), plans.needMac(at: now) {
+                let others = sessions.filter { !$0.hasEnded && ($0.question != nil || !planned([$0]).needMac(at: now)) }
+                nobodyHasToReply = !decide(sessions: others, phoneSeen: nil, mac: MacState(), settings: limits, now: now).isHold
+            }
         }
+        let shown = nobodyHasToReply ? .hold(.plannedRun) : decision
         let working = AgentKind.allCases.filter { kind in
             sessions.contains { $0.agent == kind && $0.isBusy }
         }
-        var new = YawnStatus(decision: decision, workingAgents: working, mac: mac ?? status.mac, lastSleep: saved.lastSleep,
+        var new = YawnStatus(decision: shown, workingAgents: working, mac: mac ?? status.mac, lastSleep: saved.lastSleep,
                              problem: Part.allCases.lazy.compactMap { self.problems[$0] }.first)
         new.questions = sessions.compactMap(\.question)
         // While the lid is closed, the user may be on the iPhone, and the work may even be
@@ -576,7 +585,7 @@ public struct SystemClock: TimeKeeping {
             new.phoneWay = phoneSeen.max { $0.value + settings.minutes(after: $0.key) * 60 < $1.value + settings.minutes(after: $1.key) * 60 }?.key
         }
         if [.hold(.waitingForYou), .hold(.agentEnded)].contains(decision) { new.wait = limits.graceMinutes }
-        if decision == .hold(.plannedRun) { new.nextRun = plans.next(at: now) }
+        if shown == .hold(.plannedRun) { new.nextRun = plans.next(at: now) }
         else if decision == .allowSleep(.agentsDone), let wake = plans.nextWake(after: now), wake == timedWake.date { new.nextRun = wake + Plans.ahead }
         if new != status { status = new; statusChanged() }
         return decision

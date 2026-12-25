@@ -2636,6 +2636,43 @@ private extension World {
         #expect(w.blocker.count(.sleep) == 0 && w.yawn.status.decision == .hold(.plannedRun))
     }
 
+    /// Claude Code continues by itself, so the user doesn't have to reply, and the menu must not ask for it.
+    @Test(arguments: [5.0, 9]) func aLoopThatContinuesSoonWaitsForNobody(minutes: Double) async {
+        let w = await World()
+        await w.agent(.working)
+        let run = w.clock.now + minutes * 60
+        await w.loop(minutes)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.yawn.status.nextRun == run && w.yawn.status.wait == 5)
+        await w.wait(290)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.yawn.status.nextRun == run)
+        await w.wait(20)
+        #expect(w.yawn.status.decision == .hold(.plannedRun) && w.yawn.status.nextRun == run && w.yawn.status.wait == nil)
+    }
+
+    /// The Mac may sleep before a run that is further away, so until then the usual wait goes on.
+    @Test func aLoopThatContinuesMuchLaterStillWaitsForTheUser() async {
+        let w = await World()
+        await w.loop(40)
+        #expect(w.yawn.status.decision == .hold(.waitingForYou) && w.yawn.status.wait == 5)
+    }
+
+    @Test func anotherAgentThatWaitsForTheUserComesBeforeTheLoop() async {
+        let w = await World()
+        let now = w.clock.now
+        let loop = AgentSession(id: "loop", agent: .claude, state: .waitingForUser, since: now, runs: [now + 300])
+        func shown(_ sessions: AgentSession...) async -> Decision {
+            w.agents.input.yield(sessions)
+            await w.settle()
+            return w.yawn.status.decision
+        }
+        #expect(await shown(loop, .init(id: "b", agent: .codex, state: .waitingForUser, since: now)) == .hold(.waitingForYou))
+        #expect(await shown(loop, .init(id: "b", agent: .codex, state: .waitingForUser, since: now - 400)) == .hold(.plannedRun))
+        #expect(await shown(loop, .init(id: "b", agent: .codex, state: .waitingForUser, since: now, hasEnded: true)) == .hold(.plannedRun))
+        var asks = loop
+        asks.question = AgentQuestion(session: "loop", agent: .claude, asked: w.clock.steady)
+        #expect(await shown(asks) == .hold(.waitingForYou), "it can't continue before the user has answered")
+    }
+
     @Test func aRunThatNeverComesWakesTheMacOnce() async throws {
         let w = await asleep()
         try await timedWake(w)

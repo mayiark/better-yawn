@@ -245,8 +245,8 @@ public struct YawnStatus: Equatable, Sendable {
     public var nextRun: Date?
     /// What the iPhone did that keeps the Mac awake for longest. Only with `phoneInUse`.
     public var phoneWay: PhoneWay?
-    /// How many minutes the Mac stays awake after an agent stops. Only set during that wait. It can be longer than the
-    /// user's setting if the iPhone woke the Mac.
+    /// How many minutes the Mac stays awake after an agent stops. Only set during that wait, also if `decision` is
+    /// `plannedRun` because no agent needs a reply. It can be longer than the user's setting if the iPhone woke the Mac.
     public var wait: Double?
     public init(decision: Decision = .allowSleep(.agentsDone), workingAgents: [AgentKind] = [], mac: MacState = .init(),
                 lastSleep: SleepReason? = nil, problem: String? = nil) {

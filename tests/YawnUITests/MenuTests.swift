@@ -138,6 +138,18 @@ import YawnCore
         }
     }
 
+    /// Until the usual wait after an agent is over, the button would promise more than it does.
+    @Test func letItSleepIsOnlyOfferedAfterTheUsualWait() {
+        var status = YawnStatus(decision: .hold(.plannedRun))
+        status.nextRun = Date() + 300
+        status.wait = 5
+        let fake = controller(status)
+        func card() -> MenuCard { MenuCard(fake, enterPassword: {}, openSetup: {}, openSettings: {}) }
+        #expect(card().words.text.hasPrefix("Claude Code continues\n") && card().face == .work && card().main == nil)
+        fake.status.wait = nil
+        #expect(card().main?.title == "Let it sleep")
+    }
+
     /// Something else turned sleep off, so the Mac neither sleeps nor needs to be woken, and that matters more.
     @Test func saysNothingAboutAWakeWhileSleepIsOff() {
         for known in [false, true] {
