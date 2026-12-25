@@ -657,7 +657,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
     }
 
     private func startServer(requirement: String? = ownRequirement, user: @escaping @Sendable () -> uid_t? = { getuid() }, leaving: Leaving? = nil,
-                             allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, Endpoint) {
+                             listening: Bool = true, allows: @escaping @Sendable (xpc_object_t) -> Bool = { _ in true }) -> (HelperServer, Endpoint) {
         let mac = mac, keeping = keeping, wakes = wakes
         let queue = DispatchQueue(label: "test.helper")
         let listener = xpc_connection_create(nil, queue)
@@ -666,7 +666,7 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
                                   wake: TimedWake(list: wakes, now: { FakeWakes.now }), leaving: leaving,
                                   rules: CallerRules(requirement: { requirement }, consoleUser: user, allows: allows),
                                   tickEvery: 0.02, watchdog: { mac.alarm = $0 })
-        server.start()
+        server.start(listening: listening)
         return (server, Endpoint(xpc_endpoint_create(listener)))
     }
 
@@ -826,6 +826,19 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         let (server, link) = start()
         #expect(!mac.disabled)
         withExtendedLifetime((server, link)) {}
+    }
+
+    /// How the helper starts if others could have changed its files.
+    @Test func aHelperThatMayNotListenOnlyRestoresSleep() async {
+        mac.disabled = true
+        mac.marker = true
+        let (server, endpoint) = startServer(listening: false)
+        #expect(!mac.disabled && !mac.marker)
+        await #expect(throws: HelperError.noAnswer) {
+            try await XPCHelperLink(timeout: 1, holdTimeout: 0.3) { _ in xpc_connection_create_from_endpoint(endpoint.value) }.send(.hold)
+        }
+        #expect(!mac.disabled && mac.changes == 1)
+        _ = Unmanaged.passRetained(server)      // XPC doesn't allow letting go of a listener that never started
     }
 
     @Test(arguments: ["cdhash H\"0000000000000000000000000000000000000000\"", "not a requirement", nil])
