@@ -68,7 +68,7 @@ import YawnCore
     }
 
     /// The room on a MacBook's screen between the menu bar and the Dock: 1024 x 640, 1280 x 800 and 1440 x 900. The last value says if it scrolls.
-    @Test(arguments: [(530.0, true, 1.0, true), (530, false, 1.3, true), (686, true, 1, true), (686, false, 1, false), (786, true, 1, false), (786, true, 1.3, true)])
+    @Test(arguments: [(530.0, true, 1.0, true), (530, false, 1.3, true), (686, true, 1, true), (686, false, 1, true), (786, true, 1, true), (786, false, 1, false), (786, true, 1.3, true)])
     func showsThatThereIsMore(room: Double, trouble: Bool, scale: Double, scrolls: Bool) throws {
         let host = NSHostingView(rootView: SettingsView(controller: Self.full(trouble), tallest: room).environment(\.textScale, scale))
         let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: true)
@@ -108,6 +108,28 @@ import YawnCore
         fake.phoneTrouble = .noServer
         let said = Accessible.elements(SettingsView(controller: fake)).map(\.label)
         #expect(said.contains("Set up iPhone") && !said.contains("Let my iPhone wake this Mac") && !said.contains(PhoneTrouble.noServer.text))
+    }
+
+    /// Only for an iPhone that can wake this Mac, and the second only where opening an app can do that.
+    @Test func theIPhoneHasItsOwnWaits() throws {
+        let fake = FakeController(steps: [.phone: .done]), tap = Wait.tap.title, open = Wait.open.title
+        func row(_ name: String) -> Accessible.Element? { Accessible.elements(SettingsView(controller: fake)).first { $0.label == name } }
+        #expect(row(tap) == nil && row(open) == nil)
+        fake.phoneIsPaired = true
+        #expect(row(tap)?.isOn == true && row(open)?.isOn == true)
+        #expect(row(tap)?.value == "15 minutes" && row(open)?.value == "5 minutes")
+        fake.settings.wakesFromPhone = false
+        #expect(row(tap)?.isOn == false && row(open)?.isOn == false)
+        fake.sendsAutomation = false
+        #expect(row(tap) != nil && row(open) == nil)
+        fake.phoneIsTaken = true
+        #expect(row(tap) == nil)
+    }
+
+    /// Its end would be missing, and with it what the minutes are for.
+    @Test(arguments: [1, 1.3]) func aLongRowGoesOnInASecondLine(scale: Double) {
+        func height(_ words: String) -> Double { NSHostingView(rootView: RowTitle(words).environment(\.textScale, scale).frame(width: 270 * scale)).fittingSize.height }
+        #expect(height(Wait.open.title) > 1.8 * height("iPhone") && height("Keep my Mac awake while agents work") == height("iPhone"))
     }
 
     /// Set up on the Mac before this one. The menu asks for setup, so there has to be a way to say no.

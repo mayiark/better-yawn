@@ -115,6 +115,13 @@ struct SettingsView: View {
             // One that is lost can be given up here, or the menu would ask for good.
             if phoneIsOurs || controller.phoneIsLost { switched("Let my iPhone wake this Mac", bind(\.wakesFromPhone)) }
             if phoneIsOurs, let trouble = controller.phoneTrouble { Lines(trouble.text, 13, 600, line: 17, width: column) }
+            if phoneIsOurs {
+                Group {
+                    wait(.tap)
+                    if controller.sendsAutomation { wait(.open) }
+                }
+                .modifier(Off(!controller.settings.wakesFromPhone))
+            }
             if controller.phoneIsPaired, controller.phoneIsTaken { Lines(Self.taken, 13, 600, line: 17, width: column) }
             if controller.steps[.phone] != .notNeeded {
                 HStack(spacing: 10) {

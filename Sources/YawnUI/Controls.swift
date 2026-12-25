@@ -181,7 +181,8 @@ struct RowTitle: View {
     let words: String
     init(_ words: String) { self.words = words }
     @Environment(\.textScale) private var u
-    var body: some View { Text(words).font(.fat(15 * u, 700)).tracking(NSFont.fatTracking(15)).lineLimit(1) }
+    /// In two lines if there isn't enough room for one.
+    var body: some View { Text(words).font(.fat(15 * u, 700)).tracking(NSFont.fatTracking(15)).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
 }
 
 /// One of a few values, with minus and plus. The arrow keys change it too.
