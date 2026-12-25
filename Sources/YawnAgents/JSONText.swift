@@ -14,12 +14,17 @@ struct JSONText {
         subscript(key: String) -> Node? { isObject ? children.last { $0.key == key } : nil }
     }
 
+    /// What it was made from, before any change.
+    let source: Data
     private(set) var bytes: [UInt8]
     private(set) var root = Node()
 
-    init?(_ data: Data) {
+    init?(_ source: Data) {
+        // To Claude Code, an empty file just has no settings in it.
+        let data = source.allSatisfy(Self.isSpace) ? Data("{}\n".utf8) : source
         // JSONSerialization also reads UTF-16, which is full of zero bytes. JSON in UTF-8 never has any.
         guard !data.contains(0), String(data: data, encoding: .utf8) != nil, (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return nil }
+        self.source = source
         bytes = Array(data)
         guard bytes.first(where: { !Self.isSpace($0) }) == UInt8(ascii: "{") else { return nil }
         scan()

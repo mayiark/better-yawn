@@ -1912,12 +1912,23 @@ extension SessionTracker {
         #expect(!FileManager.default.fileExists(atPath: box.paths.settings(.claude).path))
     }
 
-    @Test(arguments: ["{ \"a\": 1, ", "[]", "// note\n{}", "", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"])
+    @Test(arguments: ["{ \"a\": 1, ", "[]", "// note\n{}", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"])
     func refusesWhatItCannotUnderstand(text: String) throws {
         let box = try Sandbox(); defer { box.remove() }
         try box.write(text, .claude)
         #expect(throws: HookError.unreadable(box.paths.settings(.claude).lastPathComponent)) { try box.installer.install(for: .claude) }
         #expect(try box.text(.claude) == text)
+    }
+
+    /// Claude Code starts with one as if it wasn't there.
+    @Test(arguments: ["", "\n", " \n\n"]) func anEmptyFileHasNoSettings(text: String) throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.write(text, .claude)
+        #expect(box.installer.status(of: .claude) == .notInstalled)
+        try box.installer.install(for: .claude)
+        #expect(box.installer.status(of: .claude) == .installed)
+        try box.installer.uninstall(for: .claude)
+        #expect(try box.text(.claude) == "{}\n")
     }
 
     /// JSONSerialization can read it, so it could look fine.

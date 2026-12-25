@@ -249,7 +249,7 @@ public struct HookInstaller: HookInstalling {
         if !same(found, wanted) {
             let text = try addingOurs(wanted, to: original, agent), file = paths.settings(agent)
             guard JSONText(text.data) != nil else { throw HookError.unreadable(file.lastPathComponent) }
-            try save(text.data, to: file, replacing: original.data)
+            try save(text.data, to: file, replacing: original.source)
         }
         let made = Record(entries: wanted, madeFile: madeFile, madeFolder: madeFolder || record(agent)?.madeFolder == true)
         try write(try JSONEncoder().encode(made), to: paths.record(agent), mode: 0o600)
@@ -294,10 +294,10 @@ public struct HookInstaller: HookInstalling {
         if text.bytes != original.bytes {
             let file = paths.settings(agent)
             if record(agent)?.madeFile == true, text.data == Self.empty, !isLink(file) {
-                guard try Data(contentsOf: file) == original.data else { throw HookError.changedMeanwhile(file.lastPathComponent) }
+                guard try Data(contentsOf: file) == original.source else { throw HookError.changedMeanwhile(file.lastPathComponent) }
                 try FileManager.default.removeItem(at: file)
                 if record(agent)?.madeFolder == true { rmdir(paths.claude.path) }      // only if it's empty
-            } else { try save(text.data, to: file, replacing: original.data) }
+            } else { try save(text.data, to: file, replacing: original.source) }
         }
     }
 
