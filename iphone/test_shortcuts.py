@@ -242,7 +242,8 @@ class Relay:
     def __call__(self, p):
         assert re.fullmatch(r"https://relay\.example/send\?region=" + self.region, p["WFURL"])
         assert p["WFHTTPMethod"] == "POST" and p["WFHTTPBodyType"] == "JSON"
-        assert p["WFHTTPHeaders"] == {"Authorization": "Bearer " + R}
+        # Without the last two, iOS tells the server its version and the user's languages.
+        assert p["WFHTTPHeaders"] == {"Authorization": "Bearer " + R, "User-Agent": "Yawn", "Accept-Language": "*"}
         m = p["WFJSONValues"]
         assert set(m) == {"v", "type", "ts", "nonce", "lane", "proof"} and m["v"] == 1 and m["type"] == "wake"
         assert m["ts"] == int(NOW.timestamp()) and re.fullmatch("[0-9a-f]{32}", m["nonce"])

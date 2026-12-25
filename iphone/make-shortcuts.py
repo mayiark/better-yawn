@@ -394,7 +394,9 @@ def send_wake(s, started, url, key, relay_pass, region, lane, nonce=None):
     time, nonce = named("Time"), nonce or make_nonce(s, key)
     proof = s.proof("Proof", key, "yawn1\nwake\n", time, "\n", nonce, "\n", lane)
     answer = s.make("Answer", "downloadurl", WFURL=text(url, "/send?region=", region), WFHTTPMethod="POST",
-                    WFHTTPHeaders=fields(("Authorization", text("Bearer ", relay_pass), TEXT)), ShowHeaders=True,
+                    # iOS would fill the last two in with its version and the user's languages.
+                    WFHTTPHeaders=fields(("Authorization", text("Bearer ", relay_pass), TEXT), ("User-Agent", "Yawn", TEXT),
+                                         ("Accept-Language", "*", TEXT)), ShowHeaders=True,
                     WFHTTPBodyType="JSON",
                     WFJSONValues=fields(("v", "1", NUMBER), ("type", "wake", TEXT), ("ts", text(time), NUMBER),
                                         ("nonce", text(nonce), TEXT), ("lane", text(lane), TEXT), ("proof", text(proof), TEXT)))

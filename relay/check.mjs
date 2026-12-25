@@ -10,7 +10,7 @@ import { connect } from "./ws.mjs";
 import { proof, replyText, requestText } from "./src/protocol.js";
 
 const LIMIT = 10_000;
-const PHONE = "BackgroundShortcutRunner/5037.0.19 CFNetwork/3860.100.1 Darwin/27.0.0"; // roughly what an iPhone says it is
+const PHONE = { "User-Agent": "Yawn", "Accept-Language": "*" }; // what Wake Mac says, see iphone/make-shortcuts.py
 
 // [{ what, ok, detail }]
 export async function check(server) {
@@ -19,7 +19,7 @@ export async function check(server) {
   const ask = async (path, { body, authorization = `Bearer ${pass}` } = {}) => {
     const answer = await fetch(new URL(path, server), {
       method: body ? "POST" : "GET", body, redirect: "error", signal: AbortSignal.timeout(LIMIT),
-      headers: { ...(authorization && { authorization }), "User-Agent": PHONE },
+      headers: { ...(authorization && { authorization }), ...PHONE },
     });
     const text = await answer.text();
     let json;
