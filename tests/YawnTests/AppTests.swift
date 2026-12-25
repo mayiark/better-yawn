@@ -2151,6 +2151,32 @@ private func quitClosed(byInstaller: Bool) async throws -> Never {
     #expect(MoveToApplications.explanation.contains("won't ask you again"))
 }
 
+/// Two files may have the same version, such as one for a test and the real one. Opening the old download again looks like an update.
+@Test func openingTheSameDownloadAgainSaysThatItIsThereAlready() throws {
+    let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "yawn-same-\(UUID())")
+    defer { try? files.removeItem(at: folder) }
+    func app(_ name: String, _ program: String) throws -> URL {
+        let app = folder.appending(path: name)
+        try files.createDirectory(at: app.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
+        try PropertyListEncoder().encode(["CFBundleIdentifier": Launch.bundleID, "CFBundleShortVersionString": "1.9"])
+            .write(to: app.appending(path: "Contents/Info.plist"))
+        try Data(program.utf8).write(to: app.appending(path: "Contents/MacOS/Yawn"))
+        return app
+    }
+    let first = try app("Downloads/Yawn.app", "first"), second = try app("Downloads/Yawn 2.app", "second"), home = folder.appending(path: "Yawn.app")
+    #expect(MoveToApplications.existing(at: home, comparedTo: first) == .nothing)
+    try MoveToApplications.copy(from: first, to: home)
+    #expect(MoveToApplications.existing(at: home, comparedTo: first) == .same("1.9"))
+    #expect(MoveToApplications.existing(at: home, comparedTo: second) == .sameOrOlder)
+    #expect(MoveToApplications.text(.same("1.9")).hasPrefix("Applications already has Yawn 1.9.\n\nIt can only"))
+    #expect(MoveToApplications.text(.newer("1.10")).hasPrefix("Applications already has Yawn 1.10. This copy is older.\n\nIt can only"))
+    #expect(MoveToApplications.text(.sameOrOlder) == MoveToApplications.explanation)
+    for app in [first, second] {      // the same one again changes nothing, the other one comes
+        try MoveToApplications.copy(from: app, to: home)
+        #expect(MoveToApplications.existing(at: home, comparedTo: app) == .same("1.9"))
+    }
+}
+
 @Test func movingItselfCopiesReplacesAndLeavesTheDownload() throws {
     #expect(MoveToApplications.isNeeded(bundlePath: "/Users/me/Applications/Yawn.app"))
     #expect(MoveToApplications.isNeeded(bundlePath: "/private/var/folders/x/AppTranslocation/y/d/Yawn.app"))

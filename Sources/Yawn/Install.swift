@@ -35,7 +35,11 @@ enum MoveToApplications {
     static func isNeeded(bundlePath: String) -> Bool { bundlePath != home.path }
 
     /// What is in the way of the copy.
-    enum Existing: Equatable { case nothing, sameOrOlder, newer(String), differentApp }
+    enum Existing: Equatable {
+        case nothing, sameOrOlder, newer(String), differentApp
+        /// The very same Yawn. Its download may still be there when somebody means to open a new one.
+        case same(String)
+    }
     struct DifferentApp: Error {}
 
     static func existing(at target: URL, comparedTo app: URL) -> Existing {
@@ -52,7 +56,8 @@ enum MoveToApplications {
             case .orderedSame: continue
             }
         }
-        return .sameOrOlder
+        let programs = [target, app].map { try? Data(contentsOf: $0.appending(path: "Contents/MacOS/Yawn")) }
+        return programs[0] != nil && programs[0] == programs[1] ? .same(old["CFBundleShortVersionString"] as? String ?? "") : .sameOrOlder
     }
 
     /// Read from the file each time, because `Bundle` remembers old answers.
@@ -65,19 +70,27 @@ enum MoveToApplications {
     static let explanation = "It can only keep your Mac awake from there. Because you have already opened Yawn, macOS "
         + "won't ask you again before it opens the moved copy."
 
+    static func text(_ existing: Existing) -> String {
+        switch existing {
+        case .same(let version): "Applications already has Yawn \(version).\n\n" + explanation
+        case .newer(let version): "Applications already has Yawn \(version). This copy is older.\n\n" + explanation
+        case .nothing, .sameOrOlder, .differentApp: explanation
+        }
+    }
+
     /// True if a copy in /Applications was opened and this one should quit. The download itself is left alone.
     @MainActor static func offer() async -> Bool {
         guard isNeeded(bundlePath: Bundle.main.bundlePath) else { return false }
         let question = NSAlert()
         question.messageText = "Move Yawn to Applications?"
-        question.informativeText = explanation
+        let existing = existing(at: home, comparedTo: Bundle.main.bundleURL)
+        question.informativeText = text(existing)
         question.addButton(withTitle: "Move and Reopen")
         question.addButton(withTitle: "Not Now")
-        switch existing(at: home, comparedTo: Bundle.main.bundleURL) {
-        case .nothing, .sameOrOlder: break
-        case .newer(let version):
+        switch existing {
+        case .nothing, .same, .sameOrOlder: break
+        case .newer:
             question.messageText = "Replace the newer Yawn in Applications?"
-            question.informativeText = "Applications already has Yawn \(version). This copy is older.\n\n" + explanation
             question.buttons[0].title = "Replace and Reopen"
             question.buttons[0].keyEquivalent = ""      // not by pressing Return without reading
         case .differentApp:
@@ -134,7 +147,7 @@ enum MoveToApplications {
         }
         switch existing(at: target, comparedTo: app) {
         case .nothing: try files.moveItem(at: fresh, to: target)
-        case .sameOrOlder, .newer: _ = try files.replaceItemAt(target, withItemAt: fresh)
+        case .same, .sameOrOlder, .newer: _ = try files.replaceItemAt(target, withItemAt: fresh)
         case .differentApp: throw DifferentApp()
         }
     }
