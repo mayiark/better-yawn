@@ -1432,7 +1432,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.app.stop()
 
         let next = World(folder: w.folder), other = Own(), later = Phone()
-        (next.phone, next.own, later.isPaired) = (later, other, true)
+        (next.phone, next.own, later.isPaired, other.wasThere) = (later, other, true, true)
         await next.app.start()
         try? await Task.sleep(for: .milliseconds(50))
         #expect(later.isPaired && next.app.phoneShortcut == .added)
@@ -1443,6 +1443,33 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await again.value
         #expect(next.app.steps[.phone] == .done)
         await next.end()
+    }
+
+    /// "Next" without having added it, or deleted again before the first press. The iPhone can't have it then, so waiting for
+    /// a press would lead nowhere.
+    @Test(arguments: [true, false]) func aWakeMacThatIsGoneIsAddedAgain(fromSettings: Bool) async {
+        let (w, phone, own) = await withOwn()
+        await w.app.run(.keepAwake)
+        let pace = SetupFlow.Pace(look: .zero, done: .milliseconds(20)), first = SetupFlow(controller: w.app, pace: pace)
+        first.start(at: .phone)
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 1 })
+        first.addShortcut()     // "Open it again"
+        #expect(await w.until { w.needsYou(.phone) && own.opened == 2 && first.hasNext })
+        first.next()
+        #expect(await w.until { first.phonePart == .press })
+        first.close()
+
+        let flow = SetupFlow(controller: w.app, pace: pace, phoneAgain: fromSettings)
+        flow.start(at: .phone)
+        #expect(flow.page == .phone && flow.phonePart == .press)
+        #expect(await w.until { own.opened == 3 && flow.phonePart == .add && flow.sentTo == .shortcuts })
+        own.isAdded = true
+        #expect(await w.until { flow.phonePart == .press && flow.sentTo == nil })
+        #expect(phone.newKeys == 0 && phone.unpaired == 0, "the iPhone may have it all the same")
+        phone.press(byHand: true)
+        #expect(await w.until { flow.phonePart == .automate })
+        flow.close()
+        await w.end()
     }
 
     /// Its window in Shortcuts is still open then.

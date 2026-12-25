@@ -900,7 +900,9 @@ struct NoPhone: PhoneLinking {
         let replacing = mayReplacePhone, usesCode = usesPhoneCode || replacing, isFirst = !phone.link.isPaired
         var newKey = makesNewKey
         (mayReplacePhone, usesPhoneCode, makesNewKey) = (false, false, false)
-        let isAdded = lacksOnlyPress && !newKey        // another shortcut would only be in the way
+        // Another shortcut would only be in the way. But "Next" was maybe pressed without adding it, or it was deleted since.
+        let isAdded = lacksOnlyPress && !newKey && !usesCode ? await pieces.ownShortcut?.isThere() == true : false
+        try Task.checkCancellation()
         var since: Date?        // only a press after this counts
 
         /// Only presses with these keys count. A new Mac may have got the old one's settings, with a press in them.

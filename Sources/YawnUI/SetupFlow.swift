@@ -658,11 +658,14 @@ import YawnCore
         case .phone where newKey == .wanted && phoneBegan && request != nil:
             newKey = .made
             show(.add)
-            if case .open = controller.phoneShortcut { sentTo = .shortcuts }
+            if isOpenInShortcuts { sentTo = .shortcuts }
             update()
         case .phone where phonePart == .add && phoneBegan && controller.phoneShortcut == .added:
             cameBack()
             show(.press)
+        case .phone where phonePart == .press && phoneBegan && !usesCode && isOpenInShortcuts:      // it was added once, but is gone
+            sentTo = .shortcuts
+            show(.add)
         case .phone where phonePart == .add && phoneBegan && controller.phoneShortcut == .code:
             usesCode = true
             show(.code)
@@ -674,6 +677,8 @@ import YawnCore
             said = news
         }
     }
+
+    private var isOpenInShortcuts: Bool { if case .open = controller.phoneShortcut { true } else { false } }
 
     /// The first press on this page didn't say that it was one. Unless it is the Wake Mac that comes with the code, that means
     /// that the iPhone is older than iOS 27 and has no such automation, or that the automation is on already.
