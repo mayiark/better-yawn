@@ -556,6 +556,27 @@ private struct FakeSensors: MacSensing {
         if asleep < 60 { #expect(await Press(w).reply?.awake == true, "pressed again after the wake") }
     }
 
+    /// Somebody on the iPhone answers only after the Mac was let go, without a new press. The message arrives while macOS falls
+    /// asleep, or when it wakes the Mac for a moment, and the hold may come too late for that. Claude still gets to answer.
+    @Test(arguments: [false, true], [0, 1, 3]) func aMessageThatCameTooLateToStopTheSleep(shortWake: Bool, after seconds: Int) async {
+        let w = await World()
+        w.change { $0.onBattery = true }
+        await w.lid(closed: true)
+        w.blocker.ignoresSleep = !shortWake
+        await w.pressWake()
+        await w.wait(290)
+        #expect(w.yawn.status.decision == .hold(.phoneInUse))
+        for _ in 0..<30 where w.blocker.count(.sleep) == 0 { await w.wait(1) }
+        #expect(w.blocker.count(.sleep) == 1)
+        if shortWake { w.clock.nap(600); await w.settle() }
+        await w.agent(.working)
+        if seconds > 0 { await w.wait(seconds) }
+        w.clock.nap(600)
+        await w.settle()
+        await w.wait(30)
+        #expect(w.yawn.status.decision == .hold(.agentsWorking) && w.blocker.calls.last == .block)
+    }
+
     /// Only a press right after Yawn sent the Mac to sleep waits. No time passes in any of these.
     @Test(arguments: ["asleep", "agent works", "agent works, lid open", "lid open", "never asked", "long ago", "lid opened"])
     func everyOtherPressIsAnsweredAtOnce(when: String) async {
