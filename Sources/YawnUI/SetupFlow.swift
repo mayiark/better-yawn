@@ -219,8 +219,14 @@ import YawnCore
     /// Wake Mac may not be on the iPhone. The button is there from the start, because nobody can know how long iCloud takes.
     var canSend: Bool { phonePart == .press && !usesCode }
 
+    /// The agents that are on this Mac, or both if none is. Nobody needs to hear about the other one.
+    var present: [AgentKind] {
+        let found = AgentKind.allCases.filter { controller.steps[$0 == .claude ? .claude : .codex] != .notNeeded }
+        return found.isEmpty ? AgentKind.allCases : found
+    }
+
     /// The app to open on the iPhone. Someone who only has Codex uses it in ChatGPT.
-    var phoneApp: String { controller.steps[.claude] == .notNeeded && controller.steps[.codex] != .notNeeded ? "ChatGPT" : "Claude" }
+    var phoneApp: String { RemoteStart.app(present[0]) }
 
     /// Yawn may not notice that the shortcut was added, or can't know that a part is done.
     var hasNext: Bool {
@@ -383,7 +389,7 @@ import YawnCore
         if part != .add, part != .send { sentTo = nil }
         isSlow = part == .press && airDrop == .closed       // the iPhone wasn't there, so this says why at once
         // VoiceOver goes to the new title by itself, and would read it twice.
-        let words = [news, PhoneWords.all(part, phoneApp), help].compactMap { $0 }.joined(separator: ". ")
+        let words = [news, PhoneWords.all(part, phoneApp, present), help].compactMap { $0 }.joined(separator: ". ")
         if words != PhoneWords.long(part, phoneApp) { announce(words) }
         guard !isSlow else { return }
         listening = Task { [weak self, pace, usesCode, airDrop] in

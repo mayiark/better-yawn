@@ -133,7 +133,7 @@ import YawnCore
 
     @Test func withoutAnAgentItSaysSo() {
         let none: [SetupStep: StepState] = [.claude: .notNeeded, .codex: .needsYou("Allow Yawn.")]
-        #expect(read(fake(none.merging([.phone: .notNeeded]) { $1 })) == [Self.notConnected, Self.mightSleep, "Go back", "Done"])
+        #expect(read(fake(none.merging([.phone: .notNeeded]) { $1 })) == ["Yawn isn’t connected to Codex yet", Self.mightSleep, "Go back", "Done"])
         #expect(read(fake(none.merging([.phone: .waiting]) { $1 }))[1] == Self.mightSleep)
         #expect(read(fake(none))[1] == "Your iPhone can wake your Mac, but it might not stay awake for an agent.")
         let trouble = fake(none)
@@ -142,6 +142,16 @@ import YawnCore
         let neither = read(fake(none.merging([.keepAwake: .waiting, .phone: .waiting]) { $1 }))
         #expect(neither == ["Yawn can’t keep your Mac awake yet", Self.sleeps, "Enter password", "Done"], "the password comes first")
         #expect(read(fake([.keepAwake: .failed(Shots.wrongPlace)])) == ["Yawn can’t keep your Mac awake yet", Shots.wrongPlace, "Done"], "the password doesn't help")
+    }
+
+    @Test func namesOnlyTheAgentThatIsThere() {
+        func title(_ steps: [SetupStep: StepState]) -> String { read(fake(steps))[0] }
+        func picture(_ steps: [SetupStep: StepState]) -> SetupPicture { SetupView(flow: SetupFlow(controller: fake(steps), page: .finish), settled: true) {}.picture }
+        #expect(picture([.claude: .notNeeded, .codex: .needsYou("")]) == .agents(claude: nil, codex: false) && picture([.claude: .waiting, .codex: .notNeeded]) == .agents(claude: false, codex: nil))
+        #expect(picture([.claude: .waiting, .codex: .waiting]) == .notConnected && picture([.claude: .notNeeded, .codex: .notNeeded]) == .notConnected)
+        #expect(title([.claude: .notNeeded, .codex: .needsYou("")]) == "Yawn isn’t connected to Codex yet")
+        #expect(title([.claude: .waiting, .codex: .notNeeded]) == "Yawn isn’t connected to Claude Code yet")
+        #expect(title([.claude: .waiting, .codex: .waiting]) == Self.notConnected && title([.claude: .notNeeded, .codex: .notNeeded]) == Self.notConnected)
     }
 
     /// Someone skipped both the password and the agents, and does both after all.

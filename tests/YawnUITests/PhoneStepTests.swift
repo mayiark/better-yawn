@@ -297,6 +297,21 @@ import YawnCore
         flow.close()
     }
 
+    /// Nobody needs to hear about an agent that isn't on this Mac.
+    @Test func namesOnlyTheAppThatIsUsed() async throws {
+        for (without, apps) in [(SetupStep?.none, "Claude or ChatGPT"), (.claude, "ChatGPT"), (.codex, "Claude")] {
+            var said: [String] = []
+            let (flow, fake) = try await start { if let without { $0.steps[without] = .notNeeded } }
+            flow.announce = { said.append($0) }
+            fake.steps[.phone] = .done
+            try await wait { flow.phonePart == .automate }
+            let sentence = "Opening \(apps) will then wake your Mac too."
+            #expect(words(flow).contains(sentence))
+            try await wait { said.contains { $0.hasSuffix(sentence) } }
+            flow.close()
+        }
+    }
+
     /// iPhones before iOS 27 have no such switch. Their owners must not get stuck here.
     @Test(arguments: [1, 1.3]) func withoutTheSwitchThePageSaysSo(scale: Double) {
         let page = Accessible.elements(Self.view(.automate, isSlow: true, scale: scale))

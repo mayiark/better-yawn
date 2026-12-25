@@ -83,7 +83,8 @@ struct SetupView: View {
         case .finish:
             switch flow.ending {
             case .notAllowed: return .notAllowed
-            case .notConnected: return .notConnected
+            // With only one, the page before it already shows its card without a plug.
+            case .notConnected: return flow.present.count > 1 ? .notConnected : flow.present == [.claude] ? .agents(claude: false, codex: nil) : .agents(claude: nil, codex: false)
             case .ready: return .ready(phone: flow.phone.map { $0 == .works })
             }
         }
@@ -223,7 +224,7 @@ struct SetupView: View {
             Screen {
                 title(flow.movesOn && !isAboutSwitch ? PhoneWords.works : PhoneWords.long(flow.phonePart, flow.phoneApp),
                       width: flow.phonePart == .send ? PhoneWords.wide : 296)       // the laptop is close
-                if flow.phonePart == .automate { text(PhoneWords.automation) }
+                if flow.phonePart == .automate { text(PhoneWords.automation(flow.present)) }
                 if flow.movesOn, !isAboutSwitch, flow.tapsEachTime { text(PhoneWords.eachTime(flow.phoneApp)) }
                 if let help = flow.help {
                     Lines(help, 14, 600, line: 18, width: Self.column).padding(.top, 12).transition(.opacity)
@@ -292,7 +293,7 @@ struct SetupView: View {
     /// The agents were skipped, or Codex still has to approve Yawn. Yawn may still notice that one works, but not always.
     private var notConnected: some View {
         Screen {
-            title("Yawn isn’t connected to Claude Code or Codex yet")
+            title("Yawn isn’t connected to \(flow.present.map(\.name).joined(separator: " or ")) yet")
             text(flow.phone == .works ? "Your iPhone can wake your Mac, but it might not stay awake for an agent."
                  : "Your Mac might sleep when you close the lid, even if an agent is working.")
             buttons {
@@ -427,7 +428,9 @@ private struct Screen<Content: View>: View {
 enum PhoneWords {
     static let works = "Your iPhone can wake your Mac"
     static func eachTime(_ app: String) -> String { "Tap Wake Mac each time before you open \(app)." }
-    static let automation = "Opening Claude or ChatGPT will then wake your Mac too."
+    static func automation(_ agents: [AgentKind]) -> String {
+        "Opening \(agents.map { RemoteStart.app($0) }.joined(separator: " or ")) will then wake your Mac too."
+    }
     static let noSwitch = "No switch? It needs iOS 27. Wake Mac works without it."
     /// The iPhone opened its list, so it has iOS 27. After another press this page shows the way there.
     static let pressAgain = "Can’t find the switch? Tap Wake Mac again."
@@ -455,9 +458,9 @@ enum PhoneWords {
     }
 
     /// For VoiceOver, which can't see the picture.
-    static func all(_ part: SetupFlow.PhonePart, _ app: String) -> String {
+    static func all(_ part: SetupFlow.PhonePart, _ app: String, _ agents: [AgentKind] = AgentKind.allCases) -> String {
         switch part {
-        case .automate: "\(long(part, app)). The switch is next to Wake Mac on your iPhone. \(automation)"
+        case .automate: "\(long(part, app)). The switch is next to Wake Mac on your iPhone. \(automation(agents))"
         case .again, .add, .code, .press, .send, .find: long(part, app)
         }
     }
