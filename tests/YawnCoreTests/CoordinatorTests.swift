@@ -2606,8 +2606,8 @@ private extension World {
         let w = await asleep()
         try await timedWake(w)
         w.blocker.calls = []
-        await w.wait(350)
-        #expect(w.yawn.status.decision == .hold(.plannedRun))
+        await w.wait(470)
+        #expect(w.yawn.status.decision == .hold(.plannedRun), "the Claude app may continue almost 6 minutes after the wake")
         await w.wait(120)
         #expect(w.blocker.count(.sleep) == 1 && w.yawn.status.decision == .allowSleep(.agentsDone))
         #expect(w.blocker.wake.map { $0 < w.clock.now } ?? true, "and no wake is left")
@@ -2734,7 +2734,7 @@ private extension World {
             #expect(w.blocker.wake == start + minutes * 60 - 60)
             try await timedWake(w)
             #expect(w.yawn.status.decision == .hold(.plannedRun))
-            await w.wait(420)       // it never comes
+            await w.wait(540)       // it never comes
             #expect(!w.holds)
         }
     }

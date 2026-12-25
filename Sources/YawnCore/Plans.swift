@@ -9,8 +9,9 @@ struct Plans: Equatable {
     /// If the next run is this many seconds away or less, the Mac stays awake, because sleeping isn't worth it.
     static let near = 600.0
     /// If a run hasn't started this many seconds after its time, Yawn stops waiting. Probably the user
-    /// cancelled it, and Claude Code doesn't say so.
-    static let late = 300.0
+    /// cancelled it, and Claude Code doesn't say so. It is this long because of the Claude app: if macOS doesn't tell
+    /// the app that a closed Mac woke, the app continues after a usage limit only once it has run for 5 minutes.
+    static let late = 420.0
 
     private let times: [Date]
     init(_ times: [Date] = []) { self.times = times.sorted() }
