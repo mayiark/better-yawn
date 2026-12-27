@@ -293,7 +293,7 @@ g:not(.done) > .check, .done > .prompt { display: none }
 <div class="get">
   <div class="install"><code>curl -fsSL <span>https://getyawn.dev/install | bash</span></code><button aria-live="polite">Copy</button></div>
   <p class="links"><a class="download" href="https://github.com/starlit-sh/yawn/releases/latest">Download</a><a class="github" href="https://github.com/starlit-sh/yawn">GitHub</a></p>
-  <p class="needs">Free and open source. macOS&nbsp;14 or newer, Apple&nbsp;silicon. Your iPhone needs the same Apple&nbsp;Account. Waking by opening an app needs macOS&nbsp;27 and iOS&nbsp;27.</p>
+  <p class="needs">Free and open source. macOS&nbsp;14 or newer, Apple&nbsp;silicon. Your iPhone needs the same Apple&nbsp;Account. Waking by opening Claude or ChatGPT needs macOS&nbsp;27 and iOS&nbsp;27.</p>
 </div>
 
 <script>
@@ -325,7 +325,6 @@ copy.addEventListener("click", async () => {
 
 // The picture: the button on the iPhone sends a star to Yawn, who wakes up.
 // While Claude Code and Codex work, Yawn stays awake. When both are done, Yawn falls asleep.
-// Everything that moves hangs on a spring, like in the app.
 const spring = (x, stiffness, damping) => ({ x, to: x, speed: 0, stiffness, damping });
 const awake = { stiffness: 320, damping: 24 }, drowsy = { stiffness: 60, damping: 15 };
 let eyes, squash, jump, tilt, lookX, lookY, claude, codex, button, shine, springs;

@@ -59,7 +59,7 @@ test("the font has every letter the page shows in it", async () => {
   const shown = html.replace(/^[^]*<body>/, "").replace(/<(script|code)\b[^]*?<\/\1>/g, "").replace(/<[^>]*>/g, "").replaceAll("&nbsp;", "\u00a0");
   const later = [...html.matchAll(/textContent = "(.*?)"/g)].map((found) => found[1]).join("");
   assert.match(shown, /Vibe code/);
-  assert.match(shown, /Your iPhone needs the same Apple\sAccount\. Waking by opening an app needs macOS\s27 and iOS\s27\./);   // or somebody installs it for nothing
+  assert.match(shown, /Your iPhone needs the same Apple\sAccount\. Waking by opening Claude or ChatGPT needs macOS\s27 and iOS\s27\./);   // or somebody installs it for nothing
   assert.match(later, /Copied/);
   assert.doesNotMatch(shown, /&\w+;/);                   // another one like &nbsp; would have to be read here too
   const missing = [...new Set(shown + later)].filter((letter) => letter !== "\n" && !has.has(letter));
