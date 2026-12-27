@@ -154,3 +154,12 @@ function lettersIn(file) {
   }
   return letters;
 }
+
+test("www.getyawn.dev leads to the same page on getyawn.dev", async () => {
+  const { default: www } = await import("../www/redirect.js");
+  for (const [from, to] of [["https://www.getyawn.dev/", "https://getyawn.dev/"], ["http://www.getyawn.dev/install?a=b", "https://getyawn.dev/install?a=b"]]) {
+    const answer = www.fetch(new Request(from));
+    assert.equal(answer.status, 301);
+    assert.equal(answer.headers.get("location"), to);
+  }
+});
