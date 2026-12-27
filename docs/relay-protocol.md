@@ -1,16 +1,23 @@
 # Relay protocol, version 1
 
-This document defines how the iPhone, the relay and the Mac talk to each other. Change it first, then the code.
+This is how your iPhone wakes your closed MacBook. "Relay" means Yawn's server, or your own if you set one up.
+
+1. As long as Yawn is open and the iPhone is set up, your Mac keeps a connection to the relay.
+2. Wake Mac, the shortcut on your iPhone, sends the relay a `wake` message.
+3. The relay passes it on over that connection, and this wakes the Mac.
+4. The Mac checks that the message was made with your key. Then it answers, for example with its battery and which agents are working.
+
+If you only want to know what the server sees, read [What the server stores and sees](#what-the-server-stores-and-sees) and [What a stranger could do](#what-a-stranger-could-do). The rest describes every message.
 
 ## Secrets
 
 | Name | Who has it | What it does |
 |---|---|---|
 | `K`, wake key | iPhone and Mac, and anyone who can read the shortcut or the pairing file | Proves that a message is genuine. Never sent to the relay. |
-| `R`, relay pass | the same, and the relay | Lets the relay refuse junk before it can wake the Mac. |
+| `R`, relay pass ("access token" in the README) | the same, and the relay | Lets the relay refuse junk before it can wake the Mac. |
 
 Both are 32 random bytes, written as 64 lowercase hex characters and always used as that text.
-Each Mac makes its own `K` and `R`. One relay serves many Macs. It turns `R` into a private name, `sha256hex("yawn-id\n" + R)`, and each name gets its own Durable Object, called "object" below. `R` itself is never stored, and there is no sign-up.
+Each Mac makes its own `K` and `R`. One relay serves many Macs. It turns `R` into a private name, `sha256hex("yawn-id\n" + R)`, and each name gets its own Durable Object, a separate small part of the server with its own storage, called "object" below. `R` itself is never stored, and there is no sign-up.
 Nobody can reach another Mac's object without its `R`.
 
 ## How the iPhone gets them
