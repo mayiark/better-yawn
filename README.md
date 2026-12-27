@@ -70,3 +70,7 @@ If you don't want to use my server, you can run your own. It's free, and you nee
 4. Add Wake Mac to your iPhone again
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/starlit-sh/yawn/tree/main/relay)
+
+---
+
+Made by [starlit.sh](https://starlit.sh)
