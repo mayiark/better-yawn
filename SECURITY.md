@@ -8,6 +8,13 @@ Say which versions of Yawn and macOS you have, and how to make it happen. Leave 
 
 What counts: anything that lets somebody else wake or control your Mac, get your key, misuse the part of Yawn that runs as root, or get a changed Yawn installed. Only the newest version gets fixes.
 
+## Known limits
+
+Yawn isn't notarized by Apple and has no Apple certificate. You don't need to report what follows from that:
+
+- Yawn's helper runs as root and only recognises Yawn by its name and its place in Applications. A bad program that already runs as you could replace Yawn before you type your password, and so get root. Later it could tell the helper to keep the Mac awake, put it to sleep, or wake it at a set time, but not to run anything.
+- Yawn installs its own updates without asking. It only takes updates signed with the key of the person who publishes Yawn, so you have to trust that person. An update can't replace the helper without your password. To turn updates off, use "Update Yawn automatically" in Settings.
+
 ## Don't share Wake Mac
 
 The key to your Mac is inside the shortcut. Anyone who has the shortcut, a link to it or a picture of the key can:
@@ -17,6 +24,8 @@ The key to your Mac is inside the shortcut. Anyone who has the shortcut, a link 
 - pose as your Mac, so that your own wake requests don't reach it
 
 They can't unlock your Mac, open or run anything on it, or read your files or chats.
+
+If setup sends Wake Mac with AirDrop, pick your own iPhone. Whoever accepts it has the key.
 
 If someone else might have it, open Yawn's Settings and click "Set up again" beside iPhone, then "Make a new key". The old Wake Mac stops working right away. Delete it and add the new one. If you lost the iPhone, remove it from your Apple Account first.
 
@@ -33,4 +42,11 @@ Yawn's server is only for waking your Mac from the iPhone. It never gets the key
 
 It never gets your chats, code or passwords. The details are in [docs/relay-protocol.md](docs/relay-protocol.md).
 
-On your Mac, Yawn doesn't open Claude Code's chat files. Of a chat, it only opens the small status file of each subagent, to see whether that subagent was stopped, is finished, or works in the background.
+## What else Yawn sends
+
+- Once a day, Yawn sends its version to `count.getyawn.dev`, a second server that counts how many Macs use Yawn. The first message also says that it's the first. Nothing else is in it. To turn this off, use "Count this Mac" in Settings. That server also runs at Cloudflare, which keeps the same samples as above.
+- Yawn asks GitHub for new versions, unless you turned updates off. GitHub sees your internet address then.
+
+## Your chats
+
+Yawn doesn't open Claude Code's chat files. Of a chat, it only opens the small status file of each subagent, to see whether that subagent was stopped, is finished, or works in the background.
