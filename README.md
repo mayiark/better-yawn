@@ -69,6 +69,4 @@ if you don't want to use my server, you can run your own. it's free, and you nee
 3. in yawn, go to Settings > "Use your own server…" and paste it
 4. add Wake Mac to your iPhone again
 
-your server doesn't update itself when i change yawn's server.
-
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/starlit-sh/yawn/tree/main/relay)
