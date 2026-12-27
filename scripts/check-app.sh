@@ -102,11 +102,16 @@ fi
 if [ -z "$test" ]; then
     echo "Addresses"
     # From Config in Sources/Yawn/Real.swift. The pretend shortcut in Demo.swift doesn't count.
-    addresses=$(LC_ALL=C grep -aoE 'https://(wake|count)\.getyawn\.dev|https://www\.icloud\.com/shortcuts/[0-9a-f]{32}' "$contents/MacOS/Yawn" 2>/dev/null | grep -v 0123456789abcdef0123456789abcdef)
+    addresses=$(LC_ALL=C grep -aoE 'https://(wake|count)\.getyawn\.dev|https?://[[:graph:]]*(icloud\.com|/shortcuts/)[[:graph:]]*' "$contents/MacOS/Yawn" 2>/dev/null \
+        | grep -vxF https://www.icloud.com/shortcuts/0123456789abcdef0123456789abcdef)
     address() { grep -qF "$2" <<<"$addresses" && good "$1" || bad "Config.$3 in Real.swift doesn't start with $2, so $4"; }
     address "server that wakes Macs" https://wake.getyawn.dev relay "nobody could wake a Mac from an iPhone"
-    address "Wake Mac shortcut" https://www.icloud.com/shortcuts/ shortcut "nobody could wake a Mac from an iPhone"
     address "counter" https://count.getyawn.dev counter "the first Macs would never be counted"
+    links=$(grep -E 'icloud\.com|/shortcuts/' <<<"$addresses")
+    wrong=$(grep -vxE 'https://www\.icloud\.com/shortcuts/[0-9a-f]{32}' <<<"$links" | first)
+    if [ -z "$links" ]; then note "no link to the shared Wake Mac, so setup never shows a QR code"
+    elif [ -z "$wrong" ]; then good "link to the shared Wake Mac"
+    else bad "Config.shortcut in Real.swift isn't the link of a shortcut: $wrong"; fi
 fi
 
 echo "Sparkle"

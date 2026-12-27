@@ -63,11 +63,20 @@ else echo "  ok    a Sparkle that isn't Sparkle's is refused"; fi
 # From here on, the app is checked like a release, without --test.
 mode=
 key=; [ -n "$UPDATE_KEY" ] || key="no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"$'\n'
-phone="so nobody could wake a Mac from an iPhone"
-fresh "$1"; perl -pi -e 's/(wake|count)(?=\.getyawn\.dev)/"x" x length $1/ge; s|(?<=icloud\.com/)shortcuts|nothing00|g' "$app/Contents/MacOS/Yawn"; seal
-expect "a release without its addresses${key:+ and without a key for updates} is noticed" "${key}Config.relay in Real.swift doesn't start with https://wake.getyawn.dev, $phone
-Config.shortcut in Real.swift doesn't start with https://www.icloud.com/shortcuts/, $phone
+missing="${key}Config.relay in Real.swift doesn't start with https://wake.getyawn.dev, so nobody could wake a Mac from an iPhone
 Config.counter in Real.swift doesn't start with https://count.getyawn.dev, so the first Macs would never be counted"
+# Also turns every link to a shortcut into this one, which has to be as long as a real one.
+release() { fresh "$1"; perl -pi -e "s/(wake|count)(?=\.getyawn\.dev)/'x' x length \$1/ge; s|https://www\.icloud\.com/shortcuts/[0-9a-f]{32}|$2|g" "$app/Contents/MacOS/Yawn"; seal; }
+link=https://www.icloud.com/shortcuts/
+release "$1" "${link}0123456789abcdef0123456789abcdef"      # the pretend one
+expect "a release without its addresses${key:+ and without a key for updates} is noticed, but it needs no Wake Mac link" "$missing"
+release "$1" "${link}00112233445566778899aabbccddeeff"
+expect "a link to the shared Wake Mac is fine" "$missing"
+for wrong in "${link}00112233445566778899aabbccddeefg" https://www.icloud.com/shortcutz/00112233445566778899aabbccddeeff; do
+    release "$1" "$wrong"
+    expect "a wrong link is noticed" "$missing
+Config.shortcut in Real.swift isn't the link of a shortcut: $wrong"
+done
 
 echo
 if [ $failures -eq 0 ]; then echo "All checker tests passed."; else echo "$failures failed."; exit 1; fi
