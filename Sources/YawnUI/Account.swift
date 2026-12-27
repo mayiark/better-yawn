@@ -15,9 +15,13 @@ enum Account {
     }()
 
     /// What setup, the menu and the pop-up say about the password.
-    static func setup(isAdmin: Bool = isAdmin) -> String {
-        isAdmin ? "macOS asks for your Mac password, and Yawn never sees it."
-            : "An administrator of this Mac has to enter their password. Yawn never sees it."
+    ///
+    /// Setup also says what the password is for, because the password window of macOS 27 leaves out Yawn's own words
+    /// about that (seen on 27.0.1). For an update of the helper, the title says it.
+    static func setup(isAdmin: Bool = isAdmin, isUpdate: Bool = false) -> String {
+        (isUpdate ? "" : "This installs a helper with administrator rights. ")
+            + (isAdmin ? "macOS asks for your Mac password, and Yawn never sees it."
+                : "An administrator of this Mac has to enter their password. Yawn never sees it.")
     }
     static func menu(isAdmin: Bool = isAdmin) -> String {
         isAdmin ? "It needs your Mac password first." : "An administrator has to enter their password first."

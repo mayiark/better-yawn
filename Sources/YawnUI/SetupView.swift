@@ -143,7 +143,7 @@ struct SetupView: View {
         } else {
             Screen {
                 title(flow.isUpdate ? MenuWords.update : "Let Yawn keep your Mac awake")
-                text(Account.setup(isAdmin: flow.isAdmin))
+                text(Account.setup(isAdmin: flow.isAdmin, isUpdate: flow.isUpdate))
                 buttons {
                     main("Enter password") { flow.enterPassword() }
                     notNow
