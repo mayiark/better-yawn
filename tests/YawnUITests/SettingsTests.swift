@@ -536,13 +536,14 @@ import YawnCore
     }
 
     /// The drops jump out of the puddle, but not as far as the words.
-    @Test(arguments: [1, 1.3]) func theQuestionStaysDry(scale: Double) {
+    /// Only where the big pillow is beside them, so not on the screen of whatever Mac runs this. `nothingIsCutOffOrCovered` has the small ones.
+    @Test(arguments: [1, 1.3], [1430.0, 1270]) func theQuestionStaysDry(scale: Double, room: Double) {
         let ends = [Removal.left(["Delete the Wake Mac shortcut on your iPhone."]), .done("Now delete the Wake Mac shortcut on your iPhone."),
                     .done("If your iPhone doesn’t wake another Mac, delete its Wake Mac shortcut, and “yawn-pairing.json” from Shortcuts in iCloud Drive.")]
         for removal in [.no] + ends {
             let fake = FakeController()
             fake.removal = removal
-            let view = SettingsView(controller: fake, asking: true).environment(\.textScale, scale)
+            let view = SettingsView(controller: fake, asking: true, room: .init(width: room, height: 700)).environment(\.textScale, scale)
             let width = NSHostingView(rootView: view).fittingSize.width, words = Accessible.elements(view).filter { !$0.label.isEmpty }
             #expect(words.count > 2 && words.allSatisfy { $0.frame.maxX < width / 2 - 20 }, "\(words)")
         }
