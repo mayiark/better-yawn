@@ -4,7 +4,7 @@ Yawn is a Mac app that wakes up your closed MacBook when you open Claude or Chat
 
 It also:
 - keeps your MacBook awake while agents are working, even with the lid closed
-- puts your MacBook to sleep once your agents are done
+- puts your closed MacBook to sleep once your agents are done
 - lets you wake it up by pressing a button on your iPhone
 ## Install
 You can install Yawn by going to [releases](https://github.com/starlit-sh/yawn/releases/latest) and installing the newest version. macOS will block it the first time you open Yawn because I don't have a paid developer account.
@@ -20,13 +20,13 @@ curl -fsSL https://getyawn.dev/install | bash
 ### Staying awake
 Yawn is notified by Claude Code/Codex when agents start working, when they're done, and when your attention is needed. Yawn does not [send or save](Sources/YawnHook/main.swift) your chats or code.
 
-Closing a MacBook's lid normally forces it to sleep. Yawn needs your password once to let your agents keep working when your MacBook is closed.
+Closing a MacBook's lid normally forces it to sleep. Yawn needs your password to install a small helper with admin access, which lets your agents keep working when your MacBook is closed.
 ### Sleeping
 When all agents are done, Yawn waits 5 minutes in case you want to work on anything, then your closed MacBook goes to sleep.
 ### Waking up
-After pressing the Yawn shortcut on your iPhone or opening the Claude/ChatGPT app, your iPhone notifies Yawn's server, which tells the MacBook to wake up.
+After pressing the Wake Mac shortcut on your iPhone or opening the Claude/ChatGPT app, your iPhone notifies Yawn's server, which tells the MacBook to wake up.
 
-Yawn is able to wake up your MacBook because while a MacBook is asleep, its Wi-Fi chip is still on. Yawn keeps the connection to its server open, so the server can wake up your MacBook at any time.
+Yawn is able to wake up your MacBook because while a MacBook is asleep, its Wi-Fi chip is still on. Yawn keeps the connection to its server open, so your iPhone can wake up your MacBook at any time.
 ## Compatibility
 Yawn works with Codex and Claude Code. Antigravity support is planned in the future.
 
@@ -60,7 +60,7 @@ Your MacBook sends:
 
 [How all of this works](docs/relay-protocol.md)
 ### Server safety
-The only thing the server can do is tell your Mac to wake up, and waking up your Mac needs a key, which the server does not have or store.
+The server can only pass on your iPhone's message. Keeping your Mac awake needs a key, which the server does not have or store.
 ## Your own server
 If you don't want to use my server, you can run your own. It's free, and you need a Cloudflare account and a GitHub account.
 
