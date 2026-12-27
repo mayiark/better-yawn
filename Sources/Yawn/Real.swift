@@ -9,7 +9,7 @@ import YawnPower
 
 enum Config {
     /// Without it, setup doesn't show the step about the iPhone.
-    static let relay: URL? = nil
+    static let relay = URL(string: "https://wake.getyawn.dev")
     /// The iCloud link of the shared Wake Mac, for the QR code. Without it, there is only the Wake Mac that Yawn makes.
     static let shortcut: URL? = nil
     /// Counts how many Macs use Yawn, see counter/. Without it nothing is sent, and nothing on the screens mentions it.
