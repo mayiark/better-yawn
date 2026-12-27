@@ -59,10 +59,10 @@ test("the font has every letter the page shows in it", async () => {
   const shown = html.replace(/^[^]*<body>/, "").replace(/<(script|code)\b[^]*?<\/\1>/g, "").replace(/<[^>]*>/g, "").replaceAll("&nbsp;", "\u00a0");
   const later = [...html.matchAll(/textContent = "(.*?)"/g)].map((found) => found[1]).join("");
   assert.match(shown, /Vibe code/);
-  assert.match(shown, /Your iPhone needs the same Apple\sAccount\. Waking by opening Claude or ChatGPT needs macOS\s27 and iOS\s27\./);   // or somebody installs it for nothing
+  assert.match(shown, /macOS\s15 or newer\./);
   assert.match(later, /Copied/);
   assert.doesNotMatch(shown, /&\w+;/);                   // another one like &nbsp; would have to be read here too
-  // The 5 in "macOS 15" comes from the visitor's own font. Apple's devices never use this one, and phones hide that text.
+  // The 5 in "macOS 15" comes from the visitor's own font. Apple's devices never use this one.
   const missing = [...new Set(shown + later)].filter((letter) => !"\n5".includes(letter) && !has.has(letter));
   assert.deepEqual(missing, [], "add these to website/make-font.sh and run it");
 });
