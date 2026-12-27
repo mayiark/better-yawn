@@ -1,5 +1,5 @@
 #!/bin/bash
-# Breaks a built Yawn on purpose, in ways that matter, and expects check-app.sh to notice. Runs and installs nothing.
+# Breaks a built Yawn on purpose and expects check-app.sh to notice. Runs and installs nothing.
 #   scripts/test-check-app.sh <Yawn.app>
 set -uo pipefail
 

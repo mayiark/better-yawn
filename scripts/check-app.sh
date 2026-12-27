@@ -1,5 +1,5 @@
 #!/bin/bash
-# Proves that a built Yawn is well formed and safe to publish. Never runs it.
+# Checks a built Yawn for mistakes and private information. Never runs it.
 #   scripts/check-app.sh [--test] <Yawn.app or Yawn-x.y.z.zip>
 # With --test the app may lack the key for updates and the addresses in Config. What gets published may not.
 # Put extra words that must never be published in PRIVATE_WORDS, separated by commas.

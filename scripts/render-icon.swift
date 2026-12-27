@@ -1,7 +1,7 @@
 import ImageIO
 import SwiftUI
 
-// The Yawn logo. Every icon and picture of it is drawn here, so change it here and nowhere else.
+// Draws the app icon and the pictures in design/logo. The pillow in Yawn's windows is in Sources/YawnUI/Artwork.swift.
 //   swift render-icon.swift <folder.iconset>       the app icon, ready for iconutil
 //   swift render-icon.swift --pictures <folder>    the same drawing for GitHub and a website
 
