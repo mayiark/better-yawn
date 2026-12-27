@@ -35,8 +35,8 @@ for file in "$zip" install.sh; do
         --deny-self-hosted-runners --signer-workflow "$repo/.github/workflows/release.yml"
 done
 "$root/scripts/check-app.sh" "$work/$zip" > "$work/report" || { grep FAIL "$work/report"; stop "the app isn't right."; }
-# GitHub's Macs don't have this SDK, so this is the only place where a function macOS 14 lacks would be noticed.
-! grep -q "no macOS 14 SDK here" "$work/report" || stop "this Mac has no macOS 14 SDK, so nobody checked that Yawn still opens on macOS 14."
+# GitHub's Macs don't have this SDK, so this is the only place where a function macOS 15 lacks would be noticed.
+! grep -q "no macOS 15 SDK here" "$work/report" || stop "this Mac has no macOS 15 SDK, so nobody checked that Yawn still opens on macOS 15."
 # People run install.sh in Terminal, so it must be the script from the tag, with this version and this zip's checksum
 # filled in like in make-release.sh.
 git -C "$root" show "$tag:scripts/install.sh" | sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(shasum -a 256 < "$work/$zip" | cut -d ' ' -f 1)/" \

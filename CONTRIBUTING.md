@@ -1,6 +1,6 @@
 # Contributing
 
-You need an Apple Silicon Mac and Xcode 27. Older Xcode versions aren't tested. The finished app runs on macOS 14 and newer, but Xcode 27.1 itself needs macOS 26.6 or newer. `xcode-select -p` must show a folder in Xcode, not the Command Line Tools. Some tests also need Node 24 or newer.
+You need an Apple Silicon Mac and Xcode 27. Older Xcode versions aren't tested. The finished app runs on macOS 15 and newer, but Xcode 27.1 itself needs macOS 26.6 or newer. `xcode-select -p` must show a folder in Xcode, not the Command Line Tools. Some tests also need Node 24 or newer.
 
 ## Build and try
 

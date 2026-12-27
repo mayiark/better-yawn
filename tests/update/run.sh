@@ -54,7 +54,7 @@ make() {   # version, folder it goes in, public key
 	<key>CFBundleShortVersionString</key><string>$1</string>
 	<key>CFBundleVersion</key><string>$1</string>
 	<key>LSBackgroundOnly</key><true/>
-	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
 	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 	<key>SUFeedURL</key><string>$address/appcast.xml</string>
 	<key>SUPublicEDKey</key><string>$3</string>

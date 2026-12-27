@@ -37,7 +37,7 @@ check_mac() {
     # Asks the chip itself, because a Terminal running under Rosetta claims to be Intel.
     [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || stop "It needs a Mac with Apple silicon (M1 or newer)."
     local macos; macos=$(sw_vers -productVersion)
-    [ "${macos%%.*}" -ge 14 ] 2>/dev/null || stop "It needs macOS 14 or newer. This Mac has $macos."
+    [ "${macos%%.*}" -ge 15 ] 2>/dev/null || stop "It needs macOS 15 or newer. This Mac has $macos."
     [ "$(id -u)" -ne 0 ] || stop "Please run this without sudo."
 }
 

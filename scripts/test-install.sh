@@ -121,8 +121,8 @@ expect "never even downloads" [ ! -e "$lab/requests" ]
 
 stub intel sysctl 'echo 0'
 begin "Intel Mac" good; run intel; expect "refused" says "Apple silicon"; expect "changes nothing" nothing
-stub old-macos sw_vers 'echo 13.7.1'
-begin "macOS 13" good; run old-macos; expect "refused" says "macOS 14 or newer"; expect "changes nothing" nothing
+stub old-macos sw_vers 'echo 14.8.1'
+begin "macOS 14" good; run old-macos; expect "refused" says "macOS 15 or newer"; expect "changes nothing" nothing
 stub root id '[ "$1" = -u ] && echo 0'
 begin "sudo" good; run root; expect "refused" says "without sudo"; expect "changes nothing" nothing
 

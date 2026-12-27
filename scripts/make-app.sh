@@ -36,7 +36,7 @@ add() {
     "${build[@]}" --product "$name" "$@"
     cp "$built/$name" "$binary"
     strip -S -x "$binary"
-    # Swift's libraries are part of macOS 14, so the program must not look for them inside Xcode.
+    # Swift's libraries are part of macOS 15, so the program must not look for them inside Xcode.
     otool -l "$binary" | awk '/LC_RPATH/ {r = 1} r && $1 == "path" {print $2; r = 0}' | while read -r path; do
         case $path in /usr/lib/swift) ;; *) install_name_tool -delete_rpath "$path" "$binary" 2>/dev/null ;; esac
     done

@@ -132,7 +132,7 @@ difference=$(diff <(echo "$original") <(listed "$contents/Frameworks/Sparkle.fra
 [ -n "$original" ] && [ -z "$difference" ] && good "the same as Sparkle's own release" || bad "differs from Sparkle's own release: $difference"
 
 echo "Programs"
-sdk14=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX14*.sdk "$(xcode-select -p)"/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14*.sdk 2>/dev/null | first)
+sdk15=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX15*.sdk "$(xcode-select -p)"/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15*.sdk 2>/dev/null | first)
 for name in Yawn YawnHook YawnHelper; do
     binary=$contents/MacOS/$name
     [ -x "$binary" ] || { bad "$name can't be run"; continue; }
@@ -144,8 +144,8 @@ for name in Yawn YawnHook YawnHelper; do
     search=$(otool -l "$binary" | awk '/LC_RPATH/ {r = 1} r && $1 == "path" {print $2; r = 0}' | grep -vx /usr/lib/swift)
     if [ $name = Yawn ]; then same "where else $name looks for code" "$search" @executable_path/../Frameworks
     else [ -z "$search" ] && good "$name looks nowhere else for code" || bad "$name searches $search"; fi
-    if [ -n "$sdk14" ]; then
-        # Every macOS function and class that the program can't start without must be listed in Apple's macOS 14 SDK.
+    if [ -n "$sdk15" ]; then
+        # Every macOS function and class that the program can't start without must be listed in Apple's macOS 15 SDK.
         missing=$(perl -e '
             my ($sdk, $binary) = @ARGV; my %need;
             open my $in, "-|", "/usr/bin/dyld_info", "-imports", $binary or die "dyld_info: $!";
@@ -159,10 +159,10 @@ for name in Yawn YawnHook YawnHelper; do
                 my $text = <$file>; delete $left{$1} while $text =~ /([\w\$.]+)/g;
             }
             print join " ", (sort keys %left)[0 .. ($#{[keys %left]} > 4 ? 4 : $#{[keys %left]})];
-        ' "$sdk14" "$binary" 2>&1)
-        [ -z "$missing" ] && good "$name needs nothing newer than macOS 14" || bad "$name needs things macOS 14 lacks: $missing"
+        ' "$sdk15" "$binary" 2>&1)
+        [ -z "$missing" ] && good "$name needs nothing newer than macOS 15" || bad "$name needs things macOS 15 lacks: $missing"
     else
-        note "no macOS 14 SDK here, so $name's needs weren't compared with it"
+        note "no macOS 15 SDK here, so $name's needs weren't compared with it"
     fi
 done
 

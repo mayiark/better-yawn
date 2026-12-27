@@ -7,7 +7,7 @@ let updates = Context.environment["YAWN_UPDATES"] == "1"
 
 let package = Package(
     name: "Yawn",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     targets: [
         // YawnHelper runs as root, so it depends on nothing else here. YawnPower and YawnPowerTests need some of its files
         // too: those are symbolic links into Sources/YawnHelper, so there is only one copy to change.

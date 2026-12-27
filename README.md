@@ -30,7 +30,7 @@ Yawn is able to wake up your MacBook because while a MacBook is asleep, its Wi-F
 ## Compatibility
 Yawn works with Codex and Claude Code. Antigravity support is planned in the future.
 
-Currently, Yawn only works on MacBooks with macOS 14 or newer, with an M1 chip or newer.
+Currently, Yawn only works on MacBooks with macOS 15 or newer, with an M1 chip or newer.
 
 Your iPhone and MacBook must be signed in to the same Apple Account.
 
