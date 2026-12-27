@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import YawnCore
 @testable import Yawn
 
@@ -58,3 +59,22 @@ final class PretendLogin: LoginItem {
     func turnOff() { state = .off }
     func openSystemSettings() {}
 }
+
+/// For tests that hold up `refresh`. Each takes one of Swift's few threads until it goes on, and on a Mac with three cores
+/// three of them at once would leave none for anybody. So only one at a time.
+struct HoldsAThread: TestTrait, TestScoping {
+    private static let turn = Turn()
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        await Self.turn.take()
+        do { try await function() } catch { await Self.turn.pass(); throw error }
+        await Self.turn.pass()
+    }
+
+    private actor Turn {
+        private var taken = false, waiting: [CheckedContinuation<Void, Never>] = []
+        func take() async { if taken { await withCheckedContinuation { waiting.append($0) } } else { taken = true } }
+        func pass() { if waiting.isEmpty { taken = false } else { waiting.removeFirst().resume() } }
+    }
+}
+extension Trait where Self == HoldsAThread { static var holdsAThread: Self { Self() } }

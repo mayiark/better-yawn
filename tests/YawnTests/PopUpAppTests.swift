@@ -211,7 +211,7 @@ private let silent = BlockerStatus.unavailable("Not answering.")
     mac.end()
 }
 
-@MainActor @Test func onlyAnAgentThatWorkedIsMissed() async {
+@MainActor @Test(.holdsAThread) func onlyAnAgentThatWorkedIsMissed() async {
     let mac = Launches()
     mac.parts.hooks[.codex] = .needsTrust
     #expect(await mac.popUp(within: 5) { $0.opensAtLogin = true } == nil)

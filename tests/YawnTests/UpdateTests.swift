@@ -92,7 +92,7 @@ private struct Phone: PhonePairing {
 
     enum Busy: CaseIterable { case agentWorks, agentHasNoPower, question, lidClosed, window, setupStep, sleepComesBack, agentsAreUpdated, noPassword, switchedOff }
 
-    @Test(arguments: Busy.allCases) func itWaitsWhile(_ busy: Busy) async {
+    @Test(.holdsAThread, arguments: Busy.allCases) func itWaitsWhile(_ busy: Busy) async {
         let w = World(), slow = DispatchSemaphore(value: 0)
         var step: Task<Void, Never>?
         switch busy {

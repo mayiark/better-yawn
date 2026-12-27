@@ -22,11 +22,14 @@ private struct Still: AgentMonitoring, MacSensing {
 private actor Blocker: RemovableBlocking {
     var now = BlockerStatus.notInstalled, afterPrepare = BlockerStatus.ready
     var prepared = 0, held = false, removed = false, looks = 0
+    /// `prepare` takes until this is false.
+    private var isPreparing = false
+    func keepPreparing(_ keeps: Bool) { isPreparing = keeps }
     var prepareError: (any Error)?, removeError: (any Error)?
     func status() -> BlockerStatus { looks += 1; return now }
     func prepare() async throws {
         prepared += 1
-        try await Task.sleep(for: .milliseconds(5))
+        repeat { try await Task.sleep(for: .milliseconds(5)) } while isPreparing
         if let prepareError { throw prepareError }
         now = afterPrepare
     }
@@ -559,10 +562,12 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     /// The helper would come onto the Mac after Yawn is gone.
     @Test func nothingIsRemovedWhileTheHelperIsOnItsWay() async {
         let w = World()
+        await w.blocker.keepPreparing(true)
         let run = Task { await w.app.run(.keepAwake) }
         #expect(await w.until { await w.blocker.prepared == 1 })
         await w.app.remove()
         #expect(w.app.removal == .no)
+        await w.blocker.keepPreparing(false)
         await run.value
         #expect(await w.blocker.uninstalls == 0 && w.app.steps[.keepAwake] == .done)
         await w.app.remove()
@@ -2212,7 +2217,7 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     }
 
     /// Bringing the agents' settings up to date may take long. Until then nothing waits, complains or changes them.
-    @Test(arguments: [false, true]) func aSlowUpdateOfTheAgentsHoldsNothingUp(removes: Bool) async {
+    @Test(.holdsAThread, arguments: [false, true]) func aSlowUpdateOfTheAgentsHoldsNothingUp(removes: Bool) async {
         let w = World(), slow = DispatchSemaphore(value: 0)
         w.hooks.slow = slow
         w.hooks.states[.claude] = .installed
