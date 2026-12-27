@@ -13,6 +13,7 @@ import YawnCore
     var steps: [SetupStep: StepState]
     var helperIsOutdated = false
     var phoneLink: URL?
+    var hasPhoneCode = true
     var phoneShortcut: PhoneShortcut?
     /// What each run of the iPhone step sets `phoneShortcut` to, one after another. The last one repeats.
     var shortcuts: [PhoneShortcut] = [.open(mayReplace: false)]

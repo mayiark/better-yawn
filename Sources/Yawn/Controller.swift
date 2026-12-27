@@ -10,8 +10,8 @@ struct Pieces {
     var installedAgents: @MainActor () -> [AgentKind: AgentForm]
     var sensors: any MacSensing
     var blocker: any RemovableBlocking
-    /// Nil if this copy has no server or no link to the shared Wake Mac shortcut.
-    var phone: (link: any PhonePairing, shortcut: URL)?
+    /// Nil if this copy has no server. `shortcut` is the link to the shared Wake Mac. Without it, there is no QR code.
+    var phone: (link: any PhonePairing, shortcut: URL?)?
     /// Without it, there is only Yawn's server.
     var servers: (any ServerChoosing)?
     /// Makes a Wake Mac shortcut with the keys inside. If nil, the iPhone gets the shared Wake Mac through the QR code.
@@ -140,6 +140,7 @@ struct NoPhone: PhoneLinking {
     private(set) var helperIsOutdated = false
     private(set) var phoneLink: URL?
     private(set) var phoneShortcut: PhoneShortcut?
+    var hasPhoneCode: Bool { pieces.phone?.shortcut != nil }
     private(set) var sawShortcut = false
     var lastPhoneAutomation: Date? { coordinator.lastAutomation }
     var phoneShowsList: Bool { coordinator.lastWasFirst }
@@ -751,9 +752,9 @@ struct NoPhone: PhoneLinking {
     /// deletes them again, and Wake Mac on the iPhone then says to finish setup. If Yawn quit during the step, this
     /// happens when Yawn is opened again.
     ///
-    /// After taking over from another Mac the keys stay, because the iPhone already has the shortcut. They also stay if
-    /// the user added the Wake Mac that Yawn made, or may have added it. Without its key that shortcut would never
-    /// work, and nobody would know why.
+    /// After taking over from another Mac with the code, the keys stay, because the iPhone already has the shortcut. They
+    /// also stay if the user added the Wake Mac that Yawn made, or may have added it. Without its key that shortcut would
+    /// never work, and nobody would know why.
     private func forgetUnusedKeys() {
         guard coordinator.madePhoneKeys, !coordinator.heardFromPhone, forgetting == nil, let link = pieces.phone?.link, removal == .no,
               running[.phone, default: 0] == 0, !phoneStepIsOpen else { return }
@@ -901,7 +902,8 @@ struct NoPhone: PhoneLinking {
         defer {
             running[step, default: 1] -= 1
             openAtLoginOnce()
-            if step == .phone, Task.isCancelled { Task { forgetUnusedKeys(); await checkSteps() } }
+            let hasFailed = if case .failed = steps[step] { true } else { false }
+            if step == .phone, Task.isCancelled || hasFailed { Task { forgetUnusedKeys(); await checkSteps() } }
             if !isSetUp { checkForAWhile() }
         }
         show(.working, for: step)
@@ -985,9 +987,11 @@ struct NoPhone: PhoneLinking {
         await forgetting?.value
         phoneShortcut = nil
         defer { if running[.phone] == 1 { pieces.ownShortcut?.clean() } }     // a newer try has a file of its own
-        let replacing = mayReplacePhone, usesCode = usesPhoneCode || replacing, isFirst = !phone.link.isPaired
+        let replacing = mayReplacePhone && hasPhoneCode, usesCode = usesPhoneCode && hasPhoneCode || replacing, isFirst = !phone.link.isPaired
         let addsShortcut = addsShortcut
-        var newKey = makesNewKey
+        // Without the code, this Mac gets a Wake Mac of its own instead, and the other Mac's file stays as it is. With a new
+        // key, only a tap on that Wake Mac counts.
+        var newKey = makesNewKey || mayReplacePhone && !hasPhoneCode
         (mayReplacePhone, usesPhoneCode, makesNewKey, self.addsShortcut) = (false, false, false, false)
         // If the user has Wake Mac already, another one would only be in the way. But they may have clicked "Next"
         // without adding it, or deleted it since. So look for it.
@@ -1026,9 +1030,11 @@ struct NoPhone: PhoneLinking {
             } catch {
                 try Task.checkCancellation()
                 phoneShortcut = nil         // use the QR code instead. What went wrong here wouldn't help the user
+                if !hasPhoneCode { throw error }
             }
         }
         if phoneShortcut == nil {
+            guard let code = phone.shortcut else { return show(.failed(""), for: .phone) }
             phoneShortcut = .code
             do {
                 try await phone.link.pairIfNeeded(replacing: replacing, newKey: newKey)
@@ -1037,7 +1043,7 @@ struct NoPhone: PhoneLinking {
                 phoneIsTaken = true
                 return show(.needsYou(""), for: .phone)
             }
-            phoneLink = phone.shortcut
+            phoneLink = code
         }
         if phoneShortcut != .added { coordinator.addedWakeMac() }
         try Task.checkCancellation()        // the user may have left the step during a slow pairing
@@ -1120,7 +1126,10 @@ struct NoPhone: PhoneLinking {
 
     func useCodeForPhone() { usesPhoneCode = true }
 
-    func replaceOtherMac() { mayReplacePhone = true }
+    func replaceOtherMac() {
+        mayReplacePhone = true
+        if !hasPhoneCode { phoneIsTaken = false }       // nothing is left to ask, and `checkPhone` looks again
+    }
 
     func setUpPhoneAgain(newKey: Bool) {
         guard pieces.phone != nil, removal == .no else { return }
@@ -1135,7 +1144,7 @@ struct NoPhone: PhoneLinking {
     func closePhoneStep() {
         guard phoneStepIsOpen else { return }
         phoneStepIsOpen = false
-        makesNewKey = false
+        (makesNewKey, mayReplacePhone) = (false, false)
         if let turnedPhoneOn, (coordinator.lastPress ?? .distantPast) < turnedPhoneOn { settings.wakesFromPhone = false }
         turnedPhoneOn = nil
         Task { forgetUnusedKeys(); await checkSteps() }

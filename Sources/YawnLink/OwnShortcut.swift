@@ -15,7 +15,18 @@ public final class OwnShortcut: Sendable {
     /// Runs macOS's `shortcuts` with these arguments. Answers what it printed, or nil if it failed or took longer than `seconds`.
     typealias Run = @Sendable (_ arguments: [String], _ seconds: Double) async -> Data?
 
-    enum Problem: Error { case template, address, signing, opening }
+    enum Problem: LocalizedError {
+        case template, address, signing, opening
+
+        /// Shown to the user as it is.
+        var errorDescription: String? {
+            switch self {
+            case .signing: "Check that you're signed in to your Apple Account in System Settings, then try again."    // macOS can't sign without one
+            case .opening: "Open the Shortcuts app once, then try again."
+            case .template, .address: nil
+            }
+        }
+    }
 
     static let name = "Wake Mac"
     static let prefix = "yawn-wake-mac."

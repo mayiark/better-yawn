@@ -213,12 +213,14 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     }
     var off: Bool? = false, forgot = false, trashed = 0, quits = 0, trashFails = false
     var installed: [AgentKind: AgentForm] = [.claude: .app], phone: Phone?, own: Own?, airDrop: (@MainActor (URL) async -> PhoneSending)?
-    var realBlocker: (any RemovableBlocking)?
+    var realBlocker: (any RemovableBlocking)?, realPhone: (any PhonePairing)?
+    /// Whether there is a link to the shared Wake Mac.
+    var hasLink = true
     /// Never this Mac's own, so that the tests are the same on every Mac.
     var macOS = 27
     lazy var app = Controller(Pieces(
         agents: Still(), hooks: hooks, installedAgents: { self.installed }, sensors: Still(), blocker: realBlocker ?? blocker,
-        phone: phone.map { ($0, URL(filePath: "/")) }, ownShortcut: own, airDrop: airDrop, login: login, macOS: macOS, thisMac: thisMac, clock: clock, folder: folder,
+        phone: (realPhone ?? phone).map { ($0, hasLink ? URL(filePath: "/") : nil) }, ownShortcut: own, airDrop: airDrop, login: login, macOS: macOS, thisMac: thisMac, clock: clock, folder: folder,
         sleepIsOff: { self.off }, open: { _ in }, forgetPreferences: { self.forgot = true },
         trashYawn: { if self.trashFails { throw Failure() }; self.trashed += 1 }, quit: { self.quits += 1 },
         keepPhoneReachable: { [phoneNews] tell in for await news in phoneNews.stream { await tell(news) } }, isOnline: { self.online }))
@@ -1453,6 +1455,86 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
         await w.end()
     }
 
+    /// Without a link there is no code to fall back to.
+    @Test(arguments: [true, false]) func withoutALinkItSaysThatItsOwnFailed(triesAgain: Bool) async {
+        let (w, phone, own) = World.own()
+        (w.hasLink, own.fails) = (false, true)
+        await w.app.start()
+        let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)))
+        flow.start(at: .phone)
+        #expect(await w.until { flow.problem != nil })
+        #expect(w.app.phoneShortcut != .code && w.app.phoneLink == nil && flow.phonePart == .add)
+        #expect(await w.until { !phone.isPaired }, "nobody has a Wake Mac with these keys")
+        if triesAgain {
+            own.fails = false
+            flow.retry()
+            #expect(await w.until { own.opened == 1 && w.needsYou(.phone) && w.app.phoneShortcut == .open(mayReplace: false) })
+            #expect(flow.problem == nil && phone.isPaired)
+            phone.press(byHand: true)
+            #expect(await w.until { w.app.steps[.phone] == .done && w.app.phoneIsPaired })
+        }
+        flow.close()
+        await w.end()
+    }
+
+    @Test func withoutALinkAndAirDropThePageStays() async {
+        let (w, phone, own) = World.own()
+        (w.hasLink, w.airDrop) = (false, { _ in .notPossible })
+        await w.app.start()
+        let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)))
+        flow.start(at: .phone)
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        own.isAdded = true
+        #expect(await w.until { flow.phonePart == .press })
+        flow.sendShortcut()
+        #expect(await w.until { flow.airDrop == .notPossible })
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(flow.phonePart == .press && !flow.usesCode && w.app.phoneShortcut == .added && own.opened == 1 && own.left.isEmpty)
+        phone.press(byHand: true)
+        #expect(await w.until { flow.phonePart == .automate })
+        flow.close()
+        await w.end()
+    }
+
+    /// With the real link: this Mac was paired through the file in iCloud Drive, and then another Mac took it over.
+    @Test(arguments: [true, false]) func withoutALinkThisMacGetsItsOwnWakeMacInstead(leaves: Bool) async throws {
+        let w = World(), own = Own(), cloud = FileManager.default.temporaryDirectory.appending(path: "yawn-icloud-test-\(UUID())"), relay = URL(string: "http://127.0.0.1:9")!
+        defer { try? FileManager.default.removeItem(at: cloud) }
+        for folder in [cloud, w.folder] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data(#"{"heardFromPhone":true,"setupWasFinished":true,"stepsThatWorked":["phone"]}"#.utf8).write(to: w.folder.appending(path: "state.json"))
+        let link = try PhoneLink(relay: relay, pairingFolder: cloud, supportFolder: w.folder)
+        let other = try PhoneLink(relay: relay, pairingFolder: cloud, supportFolder: cloud.appending(path: "other Mac"))
+        try await link.pair()
+        try await other.pair(takingOver: true)
+        let file = cloud.appending(path: "yawn-pairing.json"), before = try Data(contentsOf: file)
+        (w.hasLink, w.own, w.realPhone) = (false, own, link)
+        await w.app.start()
+        await w.app.run(.keepAwake)
+        w.app.cameToFront()
+        #expect(await w.until { w.app.phoneIsTaken && w.app.phoneIsPaired })
+
+        let flow = SetupFlow(controller: w.app, pace: .init(look: .zero, done: .milliseconds(20)), phoneAgain: true)
+        flow.start()
+        #expect(flow.page == .phone && flow.phonePart == .again)
+        flow.useThisMac()
+        #expect(!w.app.phoneIsTaken && flow.phonePart == .add)
+        #expect(await w.until { own.opened == 1 && w.needsYou(.phone) })
+        #expect(w.app.phoneShortcut == .open(mayReplace: false) && !w.app.phoneIsPaired, "the iPhone doesn't have the new key yet")
+        if !leaves { own.isAdded = true; #expect(await w.until { flow.phonePart == .press }) }
+        flow.close()
+        if leaves { #expect(await w.until { !link.isPaired }) } else {
+            w.app.cameToFront()
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(await link.owner() == .thisMac && link.isPaired)
+        }
+        #expect(!w.app.phoneIsTaken)
+        #expect(try Data(contentsOf: file) == before)
+        #expect(await other.owner() == .thisMac)
+        await w.app.remove()
+        #expect(try Data(contentsOf: file) == before, "removing Yawn here leaves it alone too")
+        await w.end()
+    }
+
     @Test func leavingWhileItsOwnIsMadeDoesNotLeadToTheCode() async {
         let (w, phone, own) = await withOwn()
         (own.isSlow, phone.isFree) = (true, true)
@@ -1664,8 +1746,10 @@ private final class StoppedClock: TimeKeeping, @unchecked Sendable {
     }
 
     /// The iPhone gets the new key only with the new shortcut, unless it reads the file.
-    @Test(arguments: [false, true]) func aNewKeyNeedsTheNewShortcut(hasFile: Bool) async {
-        let (w, phone, own) = await withOwn()
+    @Test(arguments: [false, true], [false, true]) func aNewKeyNeedsTheNewShortcut(hasFile: Bool, hasLink: Bool) async {
+        let (w, phone, own) = World.own()
+        w.hasLink = hasLink
+        await w.app.start()
         phone.isPaired = true
         phone.hasFile = hasFile
         phone.press()

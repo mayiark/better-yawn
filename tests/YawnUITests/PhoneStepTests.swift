@@ -279,6 +279,53 @@ import YawnCore
         try await wait { flow.page == .finish }
     }
 
+    /// Without a link there is no code either. What iCloud needs is there at once, and AirDrop can be tried again.
+    @Test func withoutAirDropAndTheCodeThePageSaysWhatICloudNeeds() async throws {
+        let (flow, fake) = try await start { ($0.hasPhoneCode, $0.sendings) = (false, [.notPossible, .sent]) }
+        fake.shortcutWasAdded()
+        try await wait { flow.phonePart == .press }
+        var said: [String] = []
+        flow.announce = { said.append($0) }
+        flow.sendShortcut()
+        try await wait { flow.phonePart != .send }
+        #expect(flow.phonePart == .press && !flow.usesCode && fake.usedCode == 0 && fake.ran == [.phone])
+        #expect(words(flow).contains(PhoneWords.noAirDrop) && words(flow).contains(PhoneWords.notThere) && said.last?.hasSuffix(PhoneWords.noAirDrop) == true)
+        flow.sendShortcut()
+        try await wait { flow.airDrop == .sent && flow.phonePart == .press }
+        #expect(!words(flow).contains(PhoneWords.noAirDrop))
+        fake.steps[.phone] = .done
+        try await wait { flow.phonePart == .automate }
+        flow.close()
+    }
+
+    /// Only without a link. The page has to offer the same as after a first try that worked.
+    @Test func ifItCannotBeMadeItCanBeTriedAgain() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done])
+        (fake.delay, fake.hasPhoneCode, fake.results[.phone]) = (.zero, false, [.failed("Do this."), .needsYou("")])
+        let flow = SetupFlow(controller: fake, pace: slow)
+        flow.start()
+        try await wait { flow.problem != nil }
+        #expect(words(flow).contains(SetupFlow.failed) && words(flow).contains("Do this.") && words(flow).contains("Try again"))
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(!flow.isSlow)
+        flow.retry()
+        try await wait { fake.ran == [.phone, .phone] && flow.problem == nil && flow.isSlow }
+        #expect(words(flow).contains("Click Add Shortcut") && words(flow).contains(PhoneWords.openAgain))
+        flow.close()
+    }
+
+    @Test func withoutTheCodeUsingThisMacOpensItsOwnWakeMac() async throws {
+        let fake = FakeController(steps: [.keepAwake: .done, .claude: .done, .codex: .done, .phone: .done])
+        (fake.delay, fake.hasPhoneCode, fake.phoneIsPaired, fake.phoneIsTaken, fake.results[.phone]) = (.zero, false, true, true, [.needsYou("")])
+        let flow = SetupFlow(controller: fake, pace: quick, phoneAgain: true)
+        flow.start()
+        #expect(flow.phonePart == .again && words(flow).contains("Use this Mac") && fake.ran.isEmpty)
+        flow.useThisMac()
+        #expect(flow.phonePart == .add && !flow.usesCode && fake.usedCode == 0 && words(flow).contains("Click Add Shortcut"))
+        try await wait { fake.steps[.phone] == .needsYou("") && flow.sentTo == .shortcuts }
+        flow.close()
+    }
+
     /// The iPhone left its list of automations, and shows a pop-up after another press. The page always says what comes next there.
     @Test func whoeverMissesTheListIsShownTheWay() async throws {
         let (flow, fake) = try await start()
@@ -544,6 +591,7 @@ import YawnCore
             ("2c press, no server", Self.view(.press, isSlow: true, trouble: .noServer, scale: scale)),
             ("2d I don't see it", Self.view(.send, scale: scale)), ("2e I don't see it, later", Self.view(.send, isSlow: true, scale: scale)),
             ("2f AirDrop was closed", Self.view(.press, isSlow: true, sent: .closed, scale: scale)),
+            ("2f2 AirDrop isn't possible, no link", Self.view(.press, isSlow: true, sent: .notPossible, scale: scale)),
             ("2g press, only the user said it was added", Self.view(.press, seen: false, scale: scale)),
             ("2h press, only the user said it was added, later", Self.view(.press, isSlow: true, seen: false, scale: scale)),
             ("3 works", Self.view(.press, works: true, scale: scale)),
@@ -557,6 +605,8 @@ import YawnCore
             ("7b new key", Self.view(.again, again: true, newKey: .asking, scale: scale)),
             ("8 another Mac", Self.view(.code, code: true, taken: true, scale: scale)),
             ("9 failed", Self.view(.code, code: true, failed: "Turn on iCloud Drive in System Settings, open the Shortcuts app once, then try again.", scale: scale)),
+            ("9b can't sign, no link", Self.view(.add, failed: "Check that you're signed in to your Apple Account in System Settings, then try again.", scale: scale)),
+            ("9c Shortcuts doesn't open, no link", Self.view(.add, failed: "Open the Shortcuts app once, then try again.", scale: scale)),
         ]
     }
 

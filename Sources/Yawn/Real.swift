@@ -8,8 +8,9 @@ import YawnMac
 import YawnPower
 
 enum Config {
-    /// Both are needed for waking from the iPhone. Without them, setup doesn't show that step.
+    /// Without it, setup doesn't show the step about the iPhone.
     static let relay: URL? = nil
+    /// The iCloud link of the shared Wake Mac, for the QR code. Without it, there is only the Wake Mac that Yawn makes.
     static let shortcut: URL? = nil
     /// Counts how many Macs use Yawn, see counter/. Without it nothing is sent, and nothing on the screens mentions it.
     static let counter: URL? = nil
@@ -84,11 +85,11 @@ extension Pieces {
         keyWindow != nil || windows.contains { ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled) }
     }
 
-    private static func phone() -> (link: PhoneLink, shortcut: URL)? {
-        guard let relay = Config.relay, let shortcut = Config.shortcut else { return nil }
+    private static func phone() -> (link: PhoneLink, shortcut: URL?)? {
+        guard let relay = Config.relay else { return nil }
         let shortcuts = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents")
-        return (try? PhoneLink(relay: relay, pairingFolder: shortcuts)).map { ($0, shortcut) }
+        return (try? PhoneLink(relay: relay, pairingFolder: shortcuts)).map { ($0, Config.shortcut) }
     }
 
     /// Uses Apple's Shortcuts, even if another app opens such files on this Mac.

@@ -264,8 +264,9 @@ struct SetupView: View {
     }
 
     /// Whether the button for a missing Wake Mac is the main one. At first it is a quiet one, because iCloud may just
-    /// need more time. If Yawn isn't connected to its server, it stays quiet, because another Wake Mac wouldn't help.
-    private var sendsNow: Bool { flow.canSend && flow.isSlow && flow.help != PhoneTrouble.noServer.text }
+    /// need more time. If Yawn isn't connected to its server, it stays quiet, because another Wake Mac wouldn't help, and
+    /// also after AirDrop didn't work.
+    private var sendsNow: Bool { flow.canSend && flow.isSlow && flow.airDrop != .notPossible && flow.help != PhoneTrouble.noServer.text }
 
     /// Only once a part takes long: what to press if it doesn't work.
     private var wayOut: (String, () -> Void)? {
@@ -442,6 +443,7 @@ enum PhoneWords {
     static let add = "Add Wake Mac", openAgain = "Open it again", addAgain = "Add it again", scanAgain = "Scan again", notThere = "I don’t see it"
     /// Without the same Apple Account, the iPhone may not open what this Mac made.
     static let needs = "Your iPhone needs this Mac’s Apple Account, and Wi-Fi and Bluetooth on."
+    static let noAirDrop = "AirDrop didn’t work. Your iPhone needs this Mac’s Apple Account, and both need iCloud Sync on in Shortcuts."
 
     static let newKey = "Do this if someone else could have your key. The old Wake Mac stops working right away. Delete it, then add the new one. Remove a lost iPhone from your Apple Account first."
 

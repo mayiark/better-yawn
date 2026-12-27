@@ -28,7 +28,7 @@ macOS signs the shortcut with `shortcuts sign --mode people-who-know-me`, which 
 
 If iCloud doesn't bring it, setup makes the same shortcut again and opens macOS's AirDrop window with it, where the user picks the iPhone. So it goes straight to that device, with both secrets inside, and the file on the Mac is deleted once that window is closed. If the file was sent, it can stay about 90 seconds longer, because macOS may still be reading it.
 
-If that doesn't work either, setup shows a QR code for a shared Wake Mac. That shortcut has no secrets inside and reads the pairing file.
+If Yawn was built with an iCloud link in `Config.shortcut`, there is one more way: setup shows a QR code for a shared Wake Mac. That shortcut has no secrets inside and reads the pairing file.
 
 ## Pairing file
 

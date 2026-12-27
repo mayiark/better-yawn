@@ -78,7 +78,8 @@ private let template = [OwnShortcut.Place.address + "/send?region=", OwnShortcut
     @Test(arguments: ["sign", "open"]) func whateverFailsNoFileStays(what: String) async throws {
         try await link.makeKeys()
         if what == "sign" { mac.signs = false } else { mac.opens = false }
-        await #expect(throws: OwnShortcut.Problem.self) { try await own.add() }
+        let problem = await #expect(throws: OwnShortcut.Problem.self) { try await own.add() }
+        #expect(problem?.errorDescription?.contains(what == "sign" ? "Apple Account" : "Shortcuts app") == true)
         #expect(left == [])
     }
 

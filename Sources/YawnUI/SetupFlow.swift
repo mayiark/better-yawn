@@ -18,7 +18,7 @@ import YawnCore
         case again
         /// On this Mac, in Shortcuts.
         case add
-        /// Instead of `add`, if macOS can't make or send Wake Mac.
+        /// Instead of `add`, if macOS can't make or send Wake Mac. Only with `hasPhoneCode`.
         case code
         case press
         /// If iCloud doesn't bring Wake Mac to the iPhone. The user clicks the iPhone in macOS's AirDrop window.
@@ -211,7 +211,8 @@ import YawnCore
     var help: String? {
         guard isSlow, !movesOn else { return nil }
         return switch phonePart {
-        case .press: controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : usesCode ? PhoneWords.nothing : airDrop != nil ? PhoneWords.needs : nil
+        case .press: controller.phoneTrouble == .noServer ? PhoneTrouble.noServer.text : usesCode ? PhoneWords.nothing
+            : airDrop == .notPossible ? PhoneWords.noAirDrop : airDrop != nil ? PhoneWords.needs : nil
         case .send: PhoneWords.needs
         case .automate where showsList: PhoneWords.pressAgain
         case .find, .automate: PhoneWords.noSwitch
@@ -330,13 +331,15 @@ import YawnCore
     /// Runs what failed on this page again.
     func retry() {
         if page == .password || page == .finish { return enterPassword() }
+        if page == .phone, phonePart == .add { show(.add) }     // "Open it again" comes later here too
         run()
         said = nil      // it may end the same way
     }
 
     func useThisMac() {
         controller.replaceOtherMac()
-        if phonePart == .again { showCode() } else { run() }       // from Settings nothing has begun yet
+        guard phonePart == .again else { return run() }     // from Settings nothing has begun yet
+        if controller.hasPhoneCode { showCode() } else { addShortcut() }
     }
 
     func next() {
@@ -379,7 +382,7 @@ import YawnCore
             let end = await controller.sendShortcut()
             guard !Task.isCancelled, let self, phonePart == .send, !movesOn else { return }
             cameBack()
-            if end == .notPossible { showCode() } else { sent(end) }
+            if end == .notPossible, controller.hasPhoneCode { showCode() } else { sent(end) }
         }
     }
 
@@ -401,7 +404,8 @@ import YawnCore
         if part != .send { sending?.cancel() }
         phonePart = part
         if part != .add, part != .send { sentTo = nil }
-        isSlow = part == .press && airDrop == .closed       // the iPhone may not have been there, so say at once what it needs
+        // The iPhone may not have been there, or this Mac can't send anything. So say at once what is needed.
+        isSlow = part == .press && (airDrop == .closed || airDrop == .notPossible)
         // VoiceOver goes to the new title by itself, and would read it twice.
         let words = [news, PhoneWords.all(part, phoneApp, present), help].compactMap { $0 }.joined(separator: ". ")
         if words != PhoneWords.long(part, phoneApp) { announce(words) }
@@ -589,7 +593,7 @@ import YawnCore
             phoneBegan = false
             automationBefore = controller.lastPhoneAutomation
             // Shortcuts comes by itself, so there is a moment to read this first.
-            let wait = phonePart == .add && sentTo == nil ? pace.look : .zero
+            let wait = phonePart == .add && sentTo == nil && problem == nil ? pace.look : .zero
             work.append(Task { [weak self, controller] in
                 if wait > .zero { try? await Task.sleep(for: wait) }
                 guard !Task.isCancelled else { return }

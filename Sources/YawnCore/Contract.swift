@@ -367,6 +367,8 @@ public enum PhoneTrouble: Sendable {
     var helperIsOutdated: Bool { get }
     /// The link behind the iPhone QR code, once there is one.
     var phoneLink: URL? { get }
+    /// Whether this copy has that link. Without it, there is only the Wake Mac that Yawn makes.
+    var hasPhoneCode: Bool { get }
     /// Nil until the iPhone step has run, unless Wake Mac was added earlier and only the first wake
     /// request is missing.
     var phoneShortcut: PhoneShortcut? { get }
