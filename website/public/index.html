@@ -202,7 +202,7 @@ g:not(.done) > .check, .done > .prompt { display: none }
 
 /* On a phone or tablet there is nothing to install, so GitHub is the button. The same where the install line has no room. */
 @media (max-width: 400px), (hover: none) and (pointer: coarse) {
-  .install, .download { display: none }
+  .install, .download, .wide { display: none }
   .github {
     flex: 1;
     padding: 1em;
@@ -226,6 +226,7 @@ g:not(.done) > .check, .done > .prompt { display: none }
                    "scene" minmax(min(170px, 27svh), var(--picture))
                    "about" auto
                    "get"   auto / 100%;
+    align-content: space-between;
   }
   .words { display: contents }
   h1 { grid-area: words }
@@ -253,7 +254,7 @@ g:not(.done) > .check, .done > .prompt { display: none }
 <div class="words">
   <h1>Yawn</h1>
   <p class="slogan">Vibe code anywhere, anytime</p>
-  <p class="about">Open Claude or ChatGPT on your iPhone, wherever you are, and your closed MacBook wakes up. It stays awake while Claude Code or Codex works, then goes back to sleep.</p>
+  <p class="about">Open Claude or ChatGPT on your iPhone,<span class="wide"> wherever you are,</span> and your closed MacBook wakes up. It stays awake while Claude Code or Codex works, then goes back to sleep.</p>
 </div>
 
 <svg viewBox="-196 -326 426 382" aria-hidden="true">
@@ -293,7 +294,7 @@ g:not(.done) > .check, .done > .prompt { display: none }
 <div class="get">
   <div class="install"><code>curl -fsSL <span>https://getyawn.dev/install | bash</span></code><button aria-live="polite">Copy</button></div>
   <p class="links"><a class="download" href="https://github.com/starlit-sh/yawn/releases/latest">Download</a><a class="github" href="https://github.com/starlit-sh/yawn">GitHub</a></p>
-  <p class="needs">Free and open source. macOS&nbsp;14 or newer, Apple&nbsp;silicon. Your iPhone needs the same Apple&nbsp;Account. Waking by opening Claude or ChatGPT needs macOS&nbsp;27 and iOS&nbsp;27. Made&nbsp;by&nbsp;<a href="https://starlit.sh">starlit.sh</a></p>
+  <p class="needs">Free and open source. <span class="wide">macOS&nbsp;14 or newer, Apple&nbsp;silicon. Your iPhone needs the same Apple&nbsp;Account. Waking by opening Claude or ChatGPT needs macOS&nbsp;27 and iOS&nbsp;27. </span>Made&nbsp;by&nbsp;<a href="https://starlit.sh">starlit.sh</a></p>
 </div>
 
 <script>
