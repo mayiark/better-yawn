@@ -1,4 +1,6 @@
 # Yawn
+https://github.com/user-attachments/assets/2d600098-ebf2-479c-8a31-37a2172f2047
+
 ## What is Yawn?
 Yawn is a Mac app that wakes up your closed MacBook when you open Claude or ChatGPT on your iPhone, so you can keep vibe coding.
 
