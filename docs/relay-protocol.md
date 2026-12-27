@@ -45,7 +45,7 @@ Both secrets are readable in it. iCloud Drive brings it to every device with the
     proof(K, m) = sha256hex(K + sha256hex(K + m))
 
 A nested hash is used instead of HMAC because Apple Shortcuts can hash text but has no HMAC action.
-Compare proofs in constant time.
+The Mac compares proofs in constant time.
 
 - Request text: `yawn1\n<type>\n<ts>\n<nonce>\n<lane>`
 - Reply text: `yawn1-reply\n<nonce>\n<body>`, where `body` is the exact reply string
@@ -67,7 +67,7 @@ Every endpoint except `GET /` needs `Authorization: Bearer <R>`. Secrets never g
 `region` is optional: one of Cloudflare's location hints (`wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, `apac-ne`, `apac-se`, `oc`, `afr`, `me`). If it is left out or empty, the object is placed near the device that connects first. The same Mac has a different object in each region, and another one without a region. So the iPhone and the Mac must use the same `region`.
 
 - `GET /`: plain text, so people can see the relay is up. The first line is always `Yawn relay`.
-- `GET /mac?lane=&region=`: WebSocket upgrade for the Mac. A new connection on a lane replaces the old one, which is closed with code 4000. Requests that still wait on that lane are sent again on the new one.
+- `GET /mac?lane=&region=`: WebSocket upgrade for the Mac. A new connection on a lane replaces the old one, which is closed with code 4000.
 - `POST /send?region=`: body `{"v":1,"type","ts","nonce","lane","proof"}`, at most 1 KB.
 - `POST /rounds`, `GET /rounds`: timed test wakes and their results. `GET /time?region=`: `{"now":<ms>}`, the object's clock. All three only work if `TEST_MODE` is `"1"`. It is off unless a deploy turns it on, and the public server (`scripts/wake-server.jsonc`) ignores it.
 
@@ -77,7 +77,7 @@ It then forwards the message to the Mac and waits up to 20 s for the reply befor
 
 A connection can die without the relay noticing. So if the Mac connects while a request is waiting, the relay sends that request again on the new connection, exactly as before, `forwarded` included. This doesn't make the wait longer and doesn't count towards the limits. The first reply with the right nonce is the answer, on either connection. If the Mac isn't connected when a request arrives, nothing waits: the answer is `mac_not_connected` at once.
 
-A waiting request is only kept with the open connection to the iPhone, never in storage. It is gone once it is answered or the 20 s are over, and the object can sleep in the meantime. If the iPhone hangs up, the relay still waits, so that a Mac that is just reconnecting gets the wake.
+A waiting request is never put in storage. It is gone once it is answered or the 20 s are over. If the iPhone hangs up, the relay still waits, so that a Mac that is just reconnecting gets the wake.
 
 Success:
 
@@ -90,7 +90,7 @@ Failure: `{"ok":false,"error":"<code>","t":{...}}`, where `t` can be missing. Th
 - `too_big` (413): over 32 KB. A message over 1 KB is a `bad_request`.
 - `unavailable` (503): the object didn't answer, try again later
 
-Before a request reaches a Mac's object, the relay refuses it if it has no pass. Such a request doesn't count towards any limit, because any web page can make a browser send one. The relay also refuses more than 60 wake requests and 60 other requests a minute from one internet address (an IPv6 /64 counts as one), more than 600 requests from one IPv6 /48, and more than 30 with one pass, new connections included. All of these answer `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
+Before a request reaches a Mac's object, the relay refuses it with `unauthorized` if it has no pass. Such a request doesn't count towards any limit, because any web page can make a browser send one. The relay also refuses more than 60 wake requests and 60 other requests a minute from one internet address (an IPv6 /64 counts as one), more than 600 requests from one IPv6 /48, and more than 30 with one pass, new connections included. Whatever is over one of these limits gets `rate_limited`. Cloudflare counts them roughly, and separately in each of its locations.
 
 ### Told once
 
@@ -100,8 +100,6 @@ The iPhone is told again after one of these:
 
 - The Mac has answered a wake since then. For a Mac on bad Wi-Fi there is an exception: less than 10 minutes after the iPhone was last told, a failure still has `again`.
 - The Mac was connected for at least 10 minutes since then, counted up to its last `yawn-ping`. A shorter connection isn't enough, because a closed Mac in a bag may find a network for a few seconds.
-
-A relay from before `again` never sends it, and the automation then shows every failure.
 
 The Mac's own answer (see below) can also have `"again":true`. It means that `awake` is false and that an earlier answer already said so. Once an answer says that the Mac stays awake, the lid is opened or the limit is over, the next such answer comes without it. The automation shows a notification for the first such answer and nothing for the others. A press by hand always shows it, and also counts as told. The Mac remembers this.
 
@@ -118,30 +116,30 @@ Mac to relay:
 - `{"t":"ack","id":"<text>"}`: the answer to a poke. Test mode only.
 - the exact text `yawn-ping`: answered with `yawn-pong` without waking the object
 
-The relay never sends anything without a request, because any packet can wake the Mac. It only sends a waiting request again when the Mac itself has just connected.
+The relay never sends anything without a request, because any packet can wake the Mac.
 
 ## The Mac's checks
 
 The Mac ignores a message unless the type is allowed, the proof matches, `ts` is within 60 s and the nonce is new.
 Right after the Mac wakes, its clock may be wrong for a moment. So it compares `ts` with `forwarded` as well as with its own clock, and accepts the message if either is within 60 s.
-`forwarded` comes from the relay and could be false, so the Mac also keeps the newest `ts` it has accepted. It refuses any message that is 60 s or more older than that, and any nonce it has already seen within that minute. Both are saved, so they survive a restart of the app. Right after pairing, or if the saved values were lost, there is no newest `ts` yet, and only the Mac's own clock counts. If that clock is more than a minute fast then, the Mac ignores every press until it is right.
+`forwarded` comes from the relay and could be false, so the Mac also keeps the newest `ts` it has accepted. It refuses any message that is 60 s or more older than that, and any nonce it has already seen within that minute. Both are saved, so they survive a restart of the app. Right after pairing, or if the saved values were lost, there is no newest `ts` yet, so the Mac starts with the time of its own clock. If that clock is more than a minute fast then, the Mac ignores every press until it is right.
 The relay may send the same message twice. For a minute, the Mac gives an exact repeat the same answer again, without counting it as another wake. After that it ignores the repeat. One weakness remains: a dishonest relay can hold back a genuine wake and deliver it hours later, if the Mac has accepted nothing newer since.
-The Mac may send at most 20 messages a minute. The relay closes a connection that sends more (code 4008). It also counts all messages on one connection that answer no waiting wake request, no matter how long that takes. After more than 60 of them, it cuts off every connection of that Mac at once, without a closing message. Each answer starts this count again. `yawn-ping` doesn't count. If an error page isn't JSON, the Mac treats it as "try again later" and waits longer each time.
+The Mac may send at most 20 messages a minute. The relay closes a connection that sends more (code 4008). It also counts all messages on one connection that answer no waiting wake request, no matter how long that takes. After more than 60 of them, it cuts off every connection of that Mac at once, without a closing message. Each answer starts this count again. `yawn-ping` doesn't count. If the relay refuses a connection, the Mac tries again and waits longer each time, up to about 5 minutes.
 
-Anything that arrives can wake a closed Mac. So after more than 100 useless arrivals in an hour, the Mac stays away from the relay for 5 to 6 minutes. A connection that the relay closes counts too, and so does a `yawn-pong` that comes while the Mac sleeps.
+Anything that arrives can wake a closed Mac for a moment, but only a genuine `wake` makes Yawn keep it awake. After more than 100 useless arrivals in an hour, the Mac stays away from the relay for 5 to 6 minutes. A connection that the relay closes counts too, and so does a `yawn-pong` that comes while the Mac sleeps.
 
 ## The Mac's answer
 
 A `wake` keeps the Mac awake for 15 minutes after a tap and 5 minutes after opening an app, or for as long as the user chose in Settings. If the Mac is awake already, that time starts again.
 `body` is a JSON string with only: `awake` (bool, false if a limit like a low battery sends the Mac back to sleep), `battery` (0-100), `charging` (bool), `agents` (list of `claude`, `codex`), `lastSleep` (`agentsDone`, `batteryFloor`, `heat`, `turnedOff`, `yawnFailed`, `choseSleep`, or left out when unknown), `first` and `again`. More reasons may be added, so ignore one you don't know.
-`again` (true) is only there if an earlier answer already said that the Mac can't stay awake, see "Told once".
+`again` is explained in "Told once".
 `first` (true) is only in one answer: the one to the first marked press while setup waits for it. The shortcut then opens the iPhone's list of automations, where the switch is, instead of the pop-up. Later answers leave it out, but if the relay repeats that request, the Mac repeats that answer. The Mac remembers that `first` was sent until it makes a new Wake Mac. If this answer gets lost, setup on the Mac explains how to get to the list as soon as the next press arrives. The relay can read `first`, so it learns that someone has just set up an iPhone with iOS 27 or newer.
 
 ## What the server stores and sees
 
 - **Stored**, under the Mac's private name: when its latest wakes came, at most 60, and their nonces. This is deleted an hour after the last wake. While the Mac can't be reached, the relay also stores that the iPhone was told so, see "Told once". That is deleted a week after the iPhone last asked. Cloudflare keeps a history of such storage for up to 30 days, so it may still be possible to restore it.
 - **Kept with the Mac's open connection**: since when it is open, when the last `yawn-ping` came, and how many messages in a row answered no waiting wake request. All of this is gone once it closes.
-- **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address. While a wake waits for its answer, at most 20 s, it is kept with the open connection to the iPhone.
+- **Seen in passing**, but not stored or logged by Yawn: the pass, the internet address, whether the Mac is connected, the wake, and the Mac's answer in readable form. An object never gets the pass or the address. While a wake waits for its answer, at most 20 s, the relay keeps it, but not in storage.
 - **In test mode** it also stores the planned wakes and when connections opened and closed, for a day.
 - Cloudflare carries the traffic and sees what any host sees. For a domain of one's own, like Yawn's, it also [keeps samples of the requests](https://developers.cloudflare.com/waf/analytics/security-analytics/) for up to 31 days. The person who runs the server can look through those, also by internet address, and gets totals such as the number of requests. They could also watch requests live or change the code. That's why `K` never goes there.
 
