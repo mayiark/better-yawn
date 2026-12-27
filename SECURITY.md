@@ -4,7 +4,7 @@
 
 Please don't open a public issue. Use "Report a vulnerability" in this repository's Security tab, so it stays private.
 
-Say which versions of Yawn and macOS you have, and how to make it happen. Leave out your key: don't attach Wake Mac, a screenshot of its steps, or `yawn-pairing.json`.
+Say which versions of Yawn and macOS you have, and how to make it happen. Leave out your key: don't attach Wake Mac, a screenshot of its steps, `yawn-pairing.json`, or files from `~/Library/Application Support/Yawn`.
 
 What counts: anything that lets somebody else wake or control your Mac, get your key, misuse the part of Yawn that runs as root, or get a changed Yawn installed. Only the newest version gets fixes.
 
