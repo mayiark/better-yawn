@@ -8,6 +8,10 @@ It also:
 - keeps your MacBook awake while agents are working, even with the lid closed
 - puts your closed MacBook to sleep once your agents are done
 - lets you wake it up by pressing a button on your iPhone
+
+Currently, Yawn only works on MacBooks with macOS 15 or newer, with an M1 chip or newer.
+
+Waking up your Mac by opening Claude/ChatGPT requires iOS 27 and macOS 27 or newer.
 ## Install
 You can install Yawn by going to [releases](https://github.com/starlit-sh/yawn/releases/latest) and installing the newest version. macOS will block it the first time you open Yawn because I don't have a paid developer account.
 
@@ -32,13 +36,9 @@ Yawn is able to wake up your MacBook because while a MacBook is asleep, its Wi-F
 ## Compatibility
 Yawn works with Codex and Claude Code. Antigravity support is planned in the future.
 
-Currently, Yawn only works on MacBooks with macOS 15 or newer, with an M1 chip or newer.
-
 Your iPhone and MacBook must be signed in to the same Apple Account.
 
 Your Mac needs to be on Wi-Fi, without a VPN or a network cable, for your iPhone to wake it up.
-
-Waking up your Mac by opening Claude/ChatGPT requires iOS 27 and macOS 27 or newer.
 ## Heat and battery
 Yawn lets your Mac sleep even if agents are working when it gets very hot, or when it's unplugged and at 20% battery. You can change these values in Settings.
 
@@ -49,6 +49,7 @@ Once a day, Yawn sends its version number so I can see how many people use it. T
 You can turn this off in Settings with "Count this Mac".
 ## Yawn's server
 Yawn has a server that is used so that your iPhone can wake up your Mac. All of the server's code is in the repo, and everything else works without it.
+
 **Your chats, code, and files are never sent to the server.**
 ### What's sent to Yawn's server?
 Your iPhone sends:
