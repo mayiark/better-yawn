@@ -5,7 +5,7 @@ You need an Apple Silicon Mac and Xcode 27. Older Xcode versions aren't tested. 
 ## Build and try
 
     swift build
-    YAWN_DEMO=1 swift run Yawn    # the demo: nothing real happens, your Mac and your agents' settings stay as they are
+    YAWN_DEMO=1 swift run Yawn    # the demo: your Mac and your agents' settings stay as they are
     scripts/make-app.sh           # the real app, in .build/package/Yawn.app
 
 Of these, only `make-app.sh` downloads something: Sparkle, the framework that installs updates. It compares the download with a fixed checksum.
@@ -44,10 +44,10 @@ GitHub runs all of these on pull requests, except the tests that need Codex.
 - `Sources/YawnAgents`: whether Claude Code or Codex is working. `Sources/YawnHook`: the small command they run to tell Yawn.
 - `Sources/YawnPower`: keeps the Mac awake or lets it sleep. `Sources/YawnHelper`: the part of it that runs as root.
 - `Sources/YawnMac`: what Yawn reads from macOS: lid, screen, battery, heat and network.
-- `Sources/YawnCrash`: if Yawn crashes, tells a small shell process on the same Mac, which then opens Yawn again.
+- `Sources/YawnCrash`: notices when Yawn crashes, so that a small shell script can open it again.
 - `Sources/YawnLink`: the connection to the server. `relay/`: the server. Their protocol is in [docs/relay-protocol.md](docs/relay-protocol.md).
 - `counter/`: a second server, which counts how many Macs use Yawn.
-- `tests/`: the tests of the app, and tools for trying things on a real Mac. `docs/`: the protocol between the iPhone, the server and the Mac.
+- `tests/`: the tests of the app, and tools for trying things on a real Mac.
 - `iphone/`: the iPhone shortcut. `website/`: the website. `design/`: the logo and pictures for installing. `scripts/`: packing, installing and releasing.
 
 ## Tests you can leave out
@@ -56,7 +56,7 @@ These tools check a real Mac, and you run them by hand. You have to close the li
 `tests/battery/battery.mjs`, `tests/lid/run.mjs`, `tests/server-wake/run.mjs` and `tests/sleep-keepalive/run.mjs`.
 Each says at the top what it does. Their own `*.test.mjs` files run without any of that.
 
-`scripts/make-app.sh && tests/update/run.sh` and `tests/update/again.sh` test updates with small stand-ins for Yawn. You don't have to close the lid for them.
+`scripts/make-app.sh && tests/update/run.sh` and `tests/update/again.sh` test updates with small stand-ins for Yawn.
 If a wake from the iPhone didn't work, `node tests/phone/why.mjs` says why. It only reads macOS's logs.
 
 ## Pull requests

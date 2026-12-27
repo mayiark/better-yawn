@@ -24,7 +24,7 @@ If setup showed you a QR code instead, the key isn't in the shortcut but in `yaw
 
 ## What the server sees
 
-Yawn only uses this server for waking your Mac from the iPhone. The server never gets the key, so it can't make up a wake request.
+Yawn's server is only for waking your Mac from the iPhone. It never gets the key, so it can't make up a wake request.
 
 - It sees your internet address, when your Mac is connected, when you wake it, and your Mac's answer: whether it stays awake, the battery, whether it's charging, which agents work, why it last slept, whether this was the first press of a new Wake Mac, and whether an earlier answer already said that it can't stay awake.
 - It stores when your latest wakes came and the random number of each, and deletes all of this an hour after the last one. While your Mac can't be reached, it also stores that your iPhone was told so, and deletes that a week after your iPhone last asked. The server runs at Cloudflare, which can restore deleted data for up to 30 days.
