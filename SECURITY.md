@@ -29,8 +29,6 @@ If setup sends Wake Mac with AirDrop, pick your own iPhone. Whoever accepts it h
 
 If someone else might have it, open Yawn's Settings and click "Set up again" beside iPhone, then "Make a new key". The old Wake Mac stops working right away. Delete it and add the new one. If you lost the iPhone, remove it from your Apple Account first.
 
-If setup showed you a QR code instead, the key isn't in the shortcut but in `yawn-pairing.json` in iCloud Drive > Shortcuts. Don't share that file either. "Make a new key" also puts the new key into this file, so the Wake Mac from the QR code keeps working.
-
 ## What the server sees
 
 Yawn's server is only for waking your Mac from the iPhone. It never gets the key, so it can't make up a wake request.
