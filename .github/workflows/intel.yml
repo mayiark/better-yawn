@@ -59,6 +59,7 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: |
+            .build/package/install.sh
             .build/package/Yawn-*.zip
             .build/package/Yawn-*.zip.sha256
           if-no-files-found: error

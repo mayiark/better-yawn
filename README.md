@@ -25,7 +25,7 @@ Waking up your Mac by opening Claude/ChatGPT requires iOS 27 and macOS 27 or new
 
 ### Intel MacBooks
 
-Open the [Intel macOS builds](https://github.com/mayiark/better-yawn/actions/workflows/intel.yml), select a successful run on `port/intel-macos`, and download **Yawn-Intel** while signed in to GitHub. Extract the artifact, open the Yawn zip inside it, and move Yawn.app to `/Applications`. Install each new Intel build manually. You can also [build from source](CONTRIBUTING.md#build-and-try).
+Open [Actions](https://github.com/mayiark/better-yawn/actions?query=branch%3Aport%2Fintel-macos), choose a successful Intel macOS run, and download **Yawn-Intel** while signed in to GitHub. Extract the artifact and run `bash install.sh` in that folder. The installer checks the adjacent Yawn zip before replacing the app. You can also open the inner zip and move Yawn.app to `/Applications`. Install each new Intel build manually or [build from source](CONTRIBUTING.md#build-and-try).
 
 Use the Wake Mac button on the iPhone. Automatic wake when opening an app requires macOS 27. Closed-lid operation and wake from sleep still need testing on a physical Intel MacBook.
 

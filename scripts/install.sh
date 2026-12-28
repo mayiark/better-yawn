@@ -54,14 +54,25 @@ check_place() {
 download() {
     work=$(mktemp -d) || stop "Couldn't make a temporary folder."
     local zip=$work/Yawn-$version.zip
+    if [ "$downloads" = local ]; then
+        # The Intel workflow supplies the matching zip beside this script.
+        [ -n "${BASH_SOURCE[0]:-}" ] || stop "Run install.sh from the extracted Intel artifact."
+        cp "$(dirname "${BASH_SOURCE[0]}")/Yawn-$version.zip" "$zip" || stop "Keep Yawn-$version.zip beside install.sh."
+    else
+        fetch_zip "$zip"
+    fi
+    [ "$(shasum -a 256 < "$zip" | cut -d ' ' -f 1)" = "$checksum" ] \
+        || stop "The download is damaged or isn't the right file. Try again."
+    ditto -x -k "$zip" "$work/new" || stop "The download couldn't be unpacked."
+}
+
+fetch_zip() {
+    local zip=$1
     say "Downloading Yawn $version..."
     # Tries again if nothing arrives for about 20 seconds.
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
         --retry 2 --connect-timeout 15 --speed-time 20 --max-time 600 --output "$zip" "$downloads/v$version/Yawn-$version.zip" \
         || stop "The download failed, see above."
-    [ "$(shasum -a 256 < "$zip" | cut -d ' ' -f 1)" = "$checksum" ] \
-        || stop "The download is damaged or isn't the right file. Try again."
-    ditto -x -k "$zip" "$work/new" || stop "The download couldn't be unpacked."
 }
 
 # Finds the programs of this user's running Yawn, wherever it was opened from, but no other programs with the same

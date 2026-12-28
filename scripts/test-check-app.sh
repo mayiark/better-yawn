@@ -23,11 +23,14 @@ expect() {   # what was done, the only complaint allowed
 fresh "$1"
 expect "untouched app passes" ""
 
+feed=
 case "$YAWN_ARCH" in
     x86_64) other=arm64 ;;
-    arm64) other=x86_64 ;;
+    arm64)
+        other=x86_64
+        if [ -n "$UPDATE_KEY" ]; then feed=$'Intel builds must not use the Apple silicon update feed\n'; fi ;;
 esac
-YAWN_ARCH=$other expect "wrong target is noticed for all programs" "Yawn chip is '$YAWN_ARCH', expected '$other'
+YAWN_ARCH=$other expect "wrong target is noticed for all programs" "${feed}Yawn chip is '$YAWN_ARCH', expected '$other'
 YawnHook chip is '$YAWN_ARCH', expected '$other'
 YawnHelper chip is '$YAWN_ARCH', expected '$other'"
 

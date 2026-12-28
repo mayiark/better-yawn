@@ -122,6 +122,20 @@ expect "never even downloads" [ ! -e "$lab/requests" ]
 
 stub intel uname 'echo x86_64'
 stub intel sysctl 'exit 1'
+begin "local Intel package" good
+prepare "$lab/intel:" | sed 's|^downloads=.*|downloads=local|' > "$lab/files/install.sh"
+local_install() { HOME=$lab/home TMPDIR=$lab/tmp bash "$lab/files/install.sh" > "$lab/output" 2>&1; result=$?; }
+local_install
+expect "installed the adjacent zip" is_version "$lab/Applications" "$VERSION"
+expect "never contacted the server" [ ! -e "$lab/requests" ]
+begin "wrong local Intel zip" good; pretend "$lab/Applications" 0.0.1 "$lab/bin/polite"
+cp "$lab/files/$zip" "$lab/original.zip"
+printf x >> "$lab/files/$zip"
+local_install
+expect "checks the local zip" says "isn't the right file"
+expect "keeps the old copy" old_kept
+mv "$lab/original.zip" "$lab/files/$zip"
+
 begin "Intel Mac" good; run intel
 expect "works without hw.optional.arm64" [ $result -eq 0 ]
 expect "installed" is_version "$lab/Applications" "$VERSION"

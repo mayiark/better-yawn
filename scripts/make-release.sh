@@ -25,7 +25,10 @@ TZ=UTC find Yawn.app -exec touch -h -t 202601010000 {} +
 find Yawn.app | LC_ALL=C sort | TZ=UTC zip -q -X -y "$zip" -@
 shasum -a 256 "$zip" > "$zip.sha256"
 
-sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(cut -d ' ' -f 1 "$zip.sha256")/" "$root/scripts/install.sh" > install.sh
+installer=
+if [ "$YAWN_ARCH" = x86_64 ]; then installer='s|^downloads=.*|downloads=local|'; fi
+sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(cut -d ' ' -f 1 "$zip.sha256")/" \
+    -e "$installer" "$root/scripts/install.sh" > install.sh
 
 # The same checks again, on what people will really download.
 report=$("$root/scripts/check-app.sh" "$@" "$zip") || { echo "$report"; exit 1; }
