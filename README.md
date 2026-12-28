@@ -1,6 +1,6 @@
 <div align="center">
   <h1>Better Yawn</h1>
-  <img src="design/logo/github-512.png" width="40%" alt="Better Yawn logo">
+  <img src="design/readme/betteryawn.svg" width="40%" alt="Better Yawn logo">
   <br><br>
   <a href="#install"><img src="design/readme/install.svg" height="40" alt="Install"></a>&nbsp;
   <a href="https://github.com/starlit-sh/yawn/releases/latest"><img src="design/readme/release.svg" height="40" alt="Latest release"></a>&nbsp;
