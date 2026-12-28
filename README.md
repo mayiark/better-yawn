@@ -1,5 +1,5 @@
 # Yawn
-<a href="https://github.com/user-attachments/assets/2d600098-ebf2-479c-8a31-37a2172f2047"><img src="design/readme/yawn.gif" width="100%" alt="Yawn wakes up when Claude is opened on an iPhone, stays awake with the lid closed while Claude Code and Codex work, and goes back to sleep when they're done"></a>
+<img src="design/readme/yawn.gif" width="100%" alt="Yawn wakes up when Claude is opened on an iPhone, stays awake with the lid closed while Claude Code and Codex work, and goes back to sleep when they're done">
 
 <a href="#install"><img src="design/readme/install.svg" height="40" alt="Install"></a>&nbsp; <a href="https://github.com/starlit-sh/yawn/releases/latest"><img src="design/readme/release.svg" height="40" alt="Latest release"></a>&nbsp; <a href="https://getyawn.dev"><img src="design/readme/website.svg" height="40" alt="Website"></a>
 
