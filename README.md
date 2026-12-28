@@ -1,15 +1,10 @@
-# Yawn
+# Better Yawn
 <img src="design/readme/yawn.gif" width="100%" alt="Yawn wakes up when Claude is opened on an iPhone, stays awake with the lid closed while Claude Code and Codex work, and goes back to sleep when they're done">
 
 <a href="#install"><img src="design/readme/install.svg" height="40" alt="Install"></a>&nbsp; <a href="https://github.com/starlit-sh/yawn/releases/latest"><img src="design/readme/release.svg" height="40" alt="Latest release"></a>&nbsp; <a href="https://getyawn.dev"><img src="design/readme/website.svg" height="40" alt="Website"></a>
 
 ## What is Yawn?
 Yawn is a Mac app that wakes up your closed MacBook when you open Claude or ChatGPT on your iPhone, so you can keep vibe coding.
-
-It also:
-- keeps your MacBook awake while agents are working, even with the lid closed
-- puts your closed MacBook to sleep once your agents are done
-- lets you wake it up by pressing a button on your iPhone
 
 ## Requirements
 - a MacBook with an M1 chip or newer, and macOS 15 or newer
