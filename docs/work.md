@@ -40,3 +40,6 @@ Your MacBook sends:
   - why it last slept, and if it has to go right back to sleep
 
 [How all of this works](docs/relay-protocol.md)
+
+### Server safety
+The server can only pass on your iPhone's message. Keeping your Mac awake needs a key, which the server does not have or store.
