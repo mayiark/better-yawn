@@ -1,10 +1,11 @@
 <div align="center">
   <h1>Better Yawn</h1>
   <p>A Mac app that wakes up your closed MacBook when you open Claude or ChatGPT on your iPhone, so you can keep vibe coding.</p>
-  <img src="design/readme/betteryawn.svg" width="260" alt="Better Yawn logo" />
-  <br /><br />
-  <a href="#install"><img src="design/readme/install.svg" height="40" alt="Install" /></a>&nbsp;
-  <a href="https://github.com/mayiark/better-yawn/releases/latest"><img src="design/readme/release.svg" height="40" alt="Latest release" /></a>
+  <p><img src="design/readme/betteryawn.svg" width="260" alt="Better Yawn logo" /></p>
+  <p>
+    <a href="#install"><img src="design/readme/install.svg" height="40" alt="Install" /></a>&nbsp;
+    <a href="https://github.com/mayiark/better-yawn/releases/latest"><img src="design/readme/release.svg" height="40" alt="Latest release" /></a>
+  </p>
 </div>
 
 ## Requirements
