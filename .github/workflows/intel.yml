@@ -1,0 +1,53 @@
+name: Intel macOS
+
+on:
+  push:
+    branches: [port/intel-macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      YAWN_ARCH: x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the Intel toolchain
+        run: |
+          test "$(uname -m)" = x86_64
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Package and verify the Intel app
+        run: scripts/make-release.sh --test
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Yawn-Intel
+          path: |
+            .build/package/Yawn-*.zip
+            .build/package/Yawn-*.zip.sha256
+          if-no-files-found: error
+          include-hidden-files: true
+
+      - name: Test package validation
+        run: scripts/test-check-app.sh .build/package/Yawn.app
+
+      - name: Test the installer
+        run: scripts/test-install.sh
+
+      - name: Run Swift tests
+        run: scripts/swift-tests.sh

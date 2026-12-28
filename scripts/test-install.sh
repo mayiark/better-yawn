@@ -27,11 +27,12 @@ pretend() {   # folder, version, program to use as Yawn
     codesign --force --sign - --options runtime --identifier "$BUNDLE_ID" "$1/Yawn.app" 2>/dev/null
 }
 echo '#include <unistd.h>
-int main(void) { sleep(300); }' | clang -arch arm64 -x c - -o "$lab/bin/polite"
+int main(void) { sleep(300); }' > "$lab/polite.c"
+clang -arch arm64 -arch x86_64 "$lab/polite.c" -o "$lab/bin/polite"
 echo '#include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
-int main(int count, char **words) { signal(SIGTERM, SIG_IGN); alarm(60); if (count > 1) close(creat(words[1], 0600)); for (;;) pause(); }' | clang -arch arm64 -x c - -o "$lab/bin/stubborn"
+int main(int count, char **words) { signal(SIGTERM, SIG_IGN); alarm(60); if (count > 1) close(creat(words[1], 0600)); for (;;) pause(); }' | clang -x c - -o "$lab/bin/stubborn"
 pretend "$lab/build" "$VERSION" "$lab/bin/polite"
 zip=Yawn-$VERSION.zip
 (cd "$lab/build" && zip -q -r -X "$lab/files/$zip" Yawn.app)
@@ -119,8 +120,23 @@ for ((n = 1; n < size - 12; n += 41)); do head -c $n "$lab/whole" | HOME=$lab/ho
 expect "does nothing at $((size / 41)) different lengths" nothing
 expect "never even downloads" [ ! -e "$lab/requests" ]
 
-stub intel sysctl 'echo 0'
-begin "Intel Mac" good; run intel; expect "refused" says "Apple silicon"; expect "changes nothing" nothing
+stub intel uname 'echo x86_64'
+stub intel sysctl 'exit 1'
+begin "Intel Mac" good; run intel
+expect "works without hw.optional.arm64" [ $result -eq 0 ]
+expect "installed" is_version "$lab/Applications" "$VERSION"
+
+stub intel file 'case $2 in */YawnHelper) echo "Mach-O 64-bit executable arm64" ;; *) /usr/bin/file "$@" ;; esac'
+begin "Intel app with an ARM-only helper" good; pretend "$lab/Applications" 0.0.1 "$lab/bin/polite"; run intel
+expect "refused" says "no x86_64 version of YawnHelper"
+expect "keeps the old copy" old_kept
+expect "never opened" [ ! -e "$lab/opened" ]
+
+stub rosetta uname 'echo x86_64'
+stub rosetta sysctl 'echo 1'
+stub rosetta file 'echo "Mach-O 64-bit executable arm64"'
+begin "Apple silicon under Rosetta" good; run rosetta
+expect "takes the native app" [ $result -eq 0 ]
 stub old-macos sw_vers 'echo 14.8.1'
 begin "macOS 14" good; run old-macos; expect "refused" says "macOS 15 or newer"; expect "changes nothing" nothing
 stub root id '[ "$1" = -u ] && echo 0'
@@ -149,7 +165,7 @@ echo '#include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
 int main(int count, char **words) { alarm(60); while (!kill(atoi(words[1]), 0)) usleep(50000); sleep(1); return system(words[2]); }' \
-    | clang -arch arm64 -x c - -o "$lab/bin/autoupdate"
+    | clang -x c - -o "$lab/bin/autoupdate"
 updating() {   # the program it waits for. Without one it waits for Yawn.
     local app=$lab/Applications/Yawn.app sparkle=Contents/Frameworks/Sparkle.framework/Versions/B
     pretend "$lab/Applications" 0.0.1 "$lab/bin/polite"

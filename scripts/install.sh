@@ -34,8 +34,10 @@ clean_up() {
 }
 
 check_mac() {
-    # Asks the chip itself, because a Terminal running under Rosetta claims to be Intel.
-    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || stop "It needs a Mac with Apple silicon (M1 or newer)."
+    # A Terminal running under Rosetta reports x86_64 even on Apple silicon.
+    chip=$(uname -m)
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then chip=arm64; fi
+    case "$chip" in arm64|x86_64) ;; *) stop "Unsupported Mac architecture: $chip." ;; esac
     local macos; macos=$(sw_vers -productVersion)
     [ "${macos%%.*}" -ge 15 ] 2>/dev/null || stop "It needs macOS 15 or newer. This Mac has $macos."
     [ "$(id -u)" -ne 0 ] || stop "Please run this without sudo."
@@ -103,6 +105,12 @@ put_in_place() {
     stage=$(mktemp -d "$applications/.yawn-install.XXXXXX") || stop "Couldn't write to $applications."
     ditto "$work/new/Yawn.app" "$stage/new.app" || stop "Couldn't copy Yawn to $applications. Is the disk full?"
     codesign --verify --strict --deep "$stage/new.app" || stop "The new copy is damaged. Try again."
+    # file ships with macOS. Check all three programs before asking a working copy to quit.
+    local name
+    for name in Yawn YawnHook YawnHelper; do
+        file -b "$stage/new.app/Contents/MacOS/$name" | grep -qw "$chip" \
+            || stop "This download has no $chip version of $name. Get a build for this Mac."
+    done
     quit_old
     wait_for_update
     quit_old    # that update may have opened Yawn again

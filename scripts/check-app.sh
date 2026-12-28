@@ -86,9 +86,11 @@ same "icon" "$(value "$info" CFBundleIconFile)" Yawn
 if [ -z "$(value "$info" SUPublicEDKey)" ]; then
     left=$(plutil -p "$info" | grep '"SU' | first)
     [ -z "$left" ] || bad "has settings for updates but no key: $left"
-    if [ -n "$test" ]; then note "no key for updates, so this copy can't update itself. Fine for a test, never publish it"
+    if [ "$YAWN_ARCH" = x86_64 ]; then note "Intel builds update manually"
+    elif [ -n "$test" ]; then note "no key for updates, so this copy can't update itself. Fine for a test, never publish it"
     else bad "no key for updates, so nobody would ever get the next version. Put it into UPDATE_KEY in app.conf"; fi
 else
+    [ "$YAWN_ARCH" != x86_64 ] || bad "Intel builds must not use the Apple silicon update feed"
     same "update key" "$(value "$info" SUPublicEDKey)" "$UPDATE_KEY"
     same "update key length" "$(value "$info" SUPublicEDKey | base64 -d 2>/dev/null | wc -c | tr -d ' ')" 32
     same "update feed" "$(value "$info" SUFeedURL)" "$UPDATE_FEED"
@@ -136,7 +138,7 @@ sdk15=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX15*.sdk "$(xcode-se
 for name in Yawn YawnHook YawnHelper; do
     binary=$contents/MacOS/$name
     [ -x "$binary" ] || { bad "$name can't be run"; continue; }
-    same "$name chip" "$(lipo -archs "$binary")" arm64
+    same "$name chip" "$(lipo -archs "$binary")" "$YAWN_ARCH"
     same "$name oldest macOS" "$(vtool -show-build "$binary" | awk '$1 == "minos" {print $2}')" "$MIN_MACOS"
     outside=$(otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)')
     if [ $name = Yawn ]; then same "$name's only library that isn't macOS's" "$outside" @rpath/Sparkle.framework/Versions/B/Sparkle

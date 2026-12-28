@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Yawn.app for Apple Silicon.
+# Builds Yawn.app for the selected Mac architecture.
 #   scripts/make-app.sh
 # The app lands in .build/package/Yawn.app. Set SIGN_AS to a certificate name to use that instead of ad-hoc signing.
 set -euo pipefail
@@ -14,13 +14,16 @@ sign_as=${SIGN_AS:--}
 
 fail() { echo "make-app: $*" >&2; exit 1; }
 [ $# -eq 0 ] || fail "usage: scripts/make-app.sh"
-[ "$(uname -m)" = arm64 ] || fail "needs an Apple Silicon Mac"
+case "$YAWN_ARCH" in
+    x86_64|arm64) ;;
+    *) fail "YAWN_ARCH must be x86_64 or arm64" ;;
+esac
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION in app.conf must look like 1.2.3"
 
 # Debug info is left out, because it would make the result depend on the name of this folder. The two --disable switches
 # keep Swift from asking for the keychain. It has nothing to download, but might still ask.
 export YAWN_UPDATES=1
-build=(swift build --disable-keychain --disable-netrc --package-path "$root" --scratch-path "$out/swift" -c release --arch arm64 -debug-info-format none)
+build=(swift build --disable-keychain --disable-netrc --package-path "$root" --scratch-path "$out/swift" -c release --arch "$YAWN_ARCH" -debug-info-format none)
 built=$("${build[@]}" --show-bin-path)
 # Arguments: the identifier, any more options, and last the file to sign.
 sign() { codesign --force --sign "$sign_as" --options runtime --timestamp=none --identifier "$@"; }
@@ -72,7 +75,8 @@ swift "$scripts/render-icon.swift" "$out/Yawn.iconset"
 iconutil -c icns "$out/Yawn.iconset" -o "$app/Contents/Resources/Yawn.icns"
 
 updates=
-if [ -n "$UPDATE_KEY" ]; then
+# The upstream feed distributes Apple silicon binaries. Intel packages update manually.
+if [ "$YAWN_ARCH" = arm64 ] && [ -n "$UPDATE_KEY" ]; then
     # New versions are looked for and installed silently. The feed and the zip must both be signed, and be for this app.
     updates="
 	<key>SUFeedURL</key><string>$UPDATE_FEED</string>
