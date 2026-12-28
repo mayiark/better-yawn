@@ -5,16 +5,14 @@
 name: Checks
 
 on:
-  push:
-    branches: ["**"]
-  pull_request:
+  pull_request: # from other people's copies
   workflow_dispatch: # by hand
   workflow_call: # release.yml runs the same checks first
 
 permissions:
   contents: read
 
-# A newer push to the same branch replaces a run that is still going.
+# A newer push to the same pull request replaces a run that is still going.
 concurrency:
   group: checks-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -22,7 +20,7 @@ concurrency:
 jobs:
   mac:
     name: App, scripts and test tools
-    # By hand always, otherwise only if public. A pull request from this repository was already checked when it was pushed.
+    # By hand always, otherwise only if public. A pull request from this repository can be checked by hand.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.repository.visibility == 'public' &&
