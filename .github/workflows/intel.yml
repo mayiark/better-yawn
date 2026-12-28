@@ -8,25 +8,36 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: intel-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   intel:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            xcode: '26.3'
+            host: x86_64
+            artifact: Yawn-Intel
+          - runner: xcode-27
+            xcode: '27.1'
+            host: arm64
+            artifact: Yawn-Intel-cross
+    runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: intel-${{ matrix.runner }}-${{ github.ref }}
+      cancel-in-progress: true
     timeout-minutes: 40
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
       YAWN_ARCH: x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check the Intel toolchain
+      - name: Check the build host
         run: |
-          test "$(uname -m)" = x86_64
+          test "$(uname -m)" = "${{ matrix.host }}"
           sw_vers
           xcodebuild -version
           swift --version
@@ -34,9 +45,19 @@ jobs:
       - name: Package and verify the Intel app
         run: scripts/make-release.sh --test
 
+      - name: Launch the packaged demo and ask it to quit
+        if: matrix.host == 'x86_64'
+        timeout-minutes: 2
+        run: |
+          YAWN_DEMO=1 .build/package/Yawn.app/Contents/MacOS/Yawn &
+          pid=$!
+          sleep 8
+          kill -TERM "$pid"
+          wait "$pid"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Yawn-Intel
+          name: ${{ matrix.artifact }}
           path: |
             .build/package/Yawn-*.zip
             .build/package/Yawn-*.zip.sha256
@@ -47,7 +68,9 @@ jobs:
         run: scripts/test-check-app.sh .build/package/Yawn.app
 
       - name: Test the installer
+        if: matrix.host == 'x86_64'
         run: scripts/test-install.sh
 
       - name: Run Swift tests
+        if: matrix.host == 'x86_64'
         run: scripts/swift-tests.sh

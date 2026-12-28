@@ -1,12 +1,14 @@
 # Contributing
 
-You need an Apple Silicon Mac and Xcode 27. Older Xcode versions aren't tested. The finished app runs on macOS 15 and newer, but Xcode 27.1 itself needs macOS 26.6 or newer. `xcode-select -p` must show a folder in Xcode, not the Command Line Tools. Some tests also need Node 24 or newer.
+The Intel workflow uses Xcode 26.3 on macOS 15. The Apple silicon release workflow uses Xcode 27.1 on macOS 27. The deployment target is macOS 15. Select a full Xcode installation with `xcode-select`. Some tests also need Node 24 or newer.
 
 ## Build and try
 
     swift build
     YAWN_DEMO=1 swift run Yawn    # the demo: your Mac and your agents' settings stay as they are
     scripts/make-app.sh           # the real app, in .build/package/Yawn.app
+
+Packaging defaults to the current architecture. On Apple silicon, run `YAWN_ARCH=x86_64 scripts/make-release.sh --test` to cross-build and check the Intel zip. Use the same variable if running the package checker separately. Intel builds omit automatic updates because the upstream feed serves Apple silicon builds.
 
 Of these, only `make-app.sh` downloads something: Sparkle, the framework that installs updates. It compares the download with a fixed checksum.
 

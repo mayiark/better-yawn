@@ -12,7 +12,7 @@ It also:
 - lets you wake it up by pressing a button on your iPhone
 
 ## Requirements
-- a MacBook with an M1 chip or newer, and macOS 15 or newer
+- a MacBook running macOS 15 or newer. This branch adds an experimental Intel build for Sequoia 15 and Tahoe 26 on supported models.
 - Codex or Claude Code (Antigravity support is planned)
 
 To wake up your Mac from your iPhone:
@@ -22,6 +22,15 @@ To wake up your Mac from your iPhone:
 Waking up your Mac by opening Claude/ChatGPT requires iOS 27 and macOS 27 or newer.
 
 ## Install
+
+### Intel MacBooks
+
+Open the [Intel macOS builds](https://github.com/mayiark/better-yawn/actions/workflows/intel.yml), select a successful run on `port/intel-macos`, and download **Yawn-Intel** while signed in to GitHub. Extract the artifact, open the Yawn zip inside it, and move Yawn.app to `/Applications`. Install each new Intel build manually. You can also [build from source](CONTRIBUTING.md#build-and-try).
+
+Use the Wake Mac button on the iPhone. Automatic wake when opening an app requires macOS 27. Closed-lid operation and wake from sleep still need testing on a physical Intel MacBook.
+
+### Apple silicon
+
 1. Download the Yawn zip from [releases](https://github.com/starlit-sh/yawn/releases/latest), open it, and move Yawn to your Applications folder
 2. Open Yawn. macOS will block it the first time because I don't have a paid developer account
 3. Go to **System Settings > Privacy & Security > Open Anyway**, then the app will guide you through setup

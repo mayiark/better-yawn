@@ -23,6 +23,14 @@ expect() {   # what was done, the only complaint allowed
 fresh "$1"
 expect "untouched app passes" ""
 
+case "$YAWN_ARCH" in
+    x86_64) other=arm64 ;;
+    arm64) other=x86_64 ;;
+esac
+YAWN_ARCH=$other expect "wrong target is noticed for all programs" "Yawn chip is '$YAWN_ARCH', expected '$other'
+YawnHook chip is '$YAWN_ARCH', expected '$other'
+YawnHelper chip is '$YAWN_ARCH', expected '$other'"
+
 fresh "$1"; perl -pi -e 's/__yawn_helper/__yawn_nobody/g' "$app/Contents/MacOS/Yawn"; seal
 expect "missing hash is noticed" "Yawn holds no helper hash, so it would refuse to install the helper"
 
