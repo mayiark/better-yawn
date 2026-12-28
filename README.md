@@ -1,10 +1,11 @@
-<div style="center">
-  Better Yawn
-  ---
-  <img src="design/logo/github-512.png" width="20%">
+<div align="center">
+  <h1>Better Yawn</h1>
+  <img src="design/logo/github-512.png" width="20%" alt="Better Yawn logo">
+  <br><br>
+  <a href="#install"><img src="design/readme/install.svg" height="40" alt="Install"></a>&nbsp;
+  <a href="https://github.com/starlit-sh/yawn/releases/latest"><img src="design/readme/release.svg" height="40" alt="Latest release"></a>&nbsp;
+  <a href="https://getyawn.dev"><img src="design/readme/website.svg" height="40" alt="Website"></a>
 </div>
-
-<a href="#install"><img src="design/readme/install.svg" height="40" alt="Install"></a>&nbsp; <a href="https://github.com/starlit-sh/yawn/releases/latest"><img src="design/readme/release.svg" height="40" alt="Latest release"></a>&nbsp; <a href="https://getyawn.dev"><img src="design/readme/website.svg" height="40" alt="Website"></a>
 
 ## What is Yawn?
 Yawn is a Mac app that wakes up your closed MacBook when you open Claude or ChatGPT on your iPhone, so you can keep vibe coding.
