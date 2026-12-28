@@ -10,14 +10,14 @@
 Yawn is a Mac app that wakes up your closed MacBook when you open Claude or ChatGPT on your iPhone, so you can keep vibe coding.
 
 ## Requirements
-- a MacBook with an M1 chip or newer, and macOS 15 or newer
+- a MacBook with macOS 15 or newer
 - Codex or Claude Code (Antigravity support is planned)
 
 To wake up your Mac from your iPhone:
-- your iPhone and MacBook must be signed in to the same Apple Account
-- your Mac needs to be on Wi-Fi, without a VPN or a network cable. Your iPhone can be anywhere
+- your iPhone and MacBook must be signed in to the **same Apple Account**
+- your Mac needs **to be on Wi-Fi,** **without** a VPN or a network cable. Your iPhone can be anywhere
 
-Waking up your Mac by opening Claude/ChatGPT requires iOS 27 and macOS 27 or newer.
+Waking up your Mac by opening Claude/ChatGPT requires **iOS 27 and macOS 27 or newer.**
 
 ## Install
 1. Download the Yawn zip from [releases](https://github.com/mayiark/better-yawn/releases/latest), open it, and move Yawn to your Applications folder
