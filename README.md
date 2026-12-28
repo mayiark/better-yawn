@@ -36,8 +36,8 @@ curl -fsSL https://getyawn.dev/install | bash
 
 [How does Yawn Work?](docs/work.md)
 **Your chats, code, and files are never sent to the server.**
-
 <br>
+
 ## Your own server
 If you don't want to use my server, you can run your own. It's free, and you need a Cloudflare account and a GitHub account.
 
